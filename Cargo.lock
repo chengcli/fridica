@@ -2340,9 +2340,9 @@ dependencies = [
 
 [[package]]
 name = "interleaf"
-version = "0.5.0"
+version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "277b606ea61c71f5c77d6122889389c02e7708948489276018d7f806ffb58d3f"
+checksum = "a76367352b9dbf7b79e250678d32deaa3900892dc4ad8479fcd83d1077ed9c92"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
