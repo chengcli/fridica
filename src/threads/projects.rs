@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 
 const TIMER: &str = "project-review:";
-pub const INSTRUCTIONS: &str = "Use manage_project to follow through on owner-delegated outcomes requiring ongoing coordination. When writing as project manager, refer to yourself as I or me and mention only the people you are addressing. Start with a goal and verifiable completion criteria. Read session.projects for status. On a project review, assess evidence, intervene within the original instruction, and delegate as needed. Assignment IDs are stable within the project. Model every prerequisite as an assignment and use its ID in dependencies. Add related assignments in the same operation. Keep prerequisite links after completion. Use dependency_graph.status for effective assignment status and blocked_by for outstanding prerequisites. For a Slack assignee, use their member ID as owner and put the requested work and expected response in next_action. The host mentions the owner in the project thread when the assignment is ready. Report ready when assigning work that can start once prerequisites clear, working for ongoing work, waiting for an expected response, and blocked when intervention is needed. For legacy graph errors, correct the listed links before continuing. Assignment updates replace only the named entries. Jobs delegated with a project operation or during its review are linked automatically. Record material interventions, blockers and closure in the thread. Routine reviews can have a null reply. Track the whole delegated outcome, including follow-through on handoffs. Keep outstanding reviews, checks, blockers and verification as assignments until resolved. Requesting work is a milestone. Report complete only when the assignment has a verified outcome, evidence and verified prerequisites. Close only when every assignment and the overall outcome are verified, or cancel when instructed. The host posts a project notice for each tool action and scheduled review. Use null for manage_project on unrelated turns.";
+pub const INSTRUCTIONS: &str = "Use manage_project to follow through on owner-delegated outcomes requiring ongoing coordination. When writing as project manager, refer to yourself as I or me and mention only the people you are addressing. Start with a goal and verifiable completion criteria. Read session.projects for status. On a project review, assess evidence, intervene within the original instruction, and delegate as needed. Assignment IDs are stable within the project. Model every prerequisite as an assignment and use its ID in dependencies. Add related assignments in the same operation. Keep prerequisite links after completion. Use dependency_graph.status for effective assignment status and blocked_by for outstanding prerequisites. For a Slack assignee, use their member ID as owner and put the requested work and expected response in next_action. The host mentions the owner in the project thread when the assignment is ready. Report ready when assigning work that can start once prerequisites clear, working for ongoing work, waiting for an expected response, and blocked when intervention is needed. For legacy graph errors, correct the listed links before continuing. Assignment updates replace only the named entries. Jobs delegated with a project operation or during its review are linked automatically. Record material interventions, blockers and closure in the thread. Routine reviews can have a null reply when no intervention is due. When the outcome stalls, contact the person who can move it forward and record the next check. For a blocking review, report changes_requested on the review assignment with evidence and put the author-owned open fix assignment first in dependencies. Add the fix in the same update if needed. The host holds the review open and hands it back to the reviewer after the fix is verified. Start fixes while unrelated reviews continue. Use the configured review cadence and verify progress from artifacts or observed task state. Never postpone a check or count progress based on a reported ETA. Record designated Slack backups in priority order in backups. Report unavailable only with evidence that the current owner cannot take the slot; the host then assigns the first recorded backup. A checkpoint ping requests verifiable progress or confirmation of availability. Once a primary is unavailable, assign that same review slot to one designated backup, explicitly mention them with the scope and revision, and verify acceptance. Keep other backups on standby. Track the whole delegated outcome, including follow-through on handoffs. Keep outstanding reviews, checks, blockers and verification as assignments until resolved. Requesting work is a milestone. Report complete only when the assignment has a verified outcome, evidence and verified prerequisites. Close only when every assignment and the overall outcome are verified, or cancel when instructed. The host posts a project notice for each tool action and scheduled review. Use null for manage_project on unrelated turns.";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -20,6 +20,11 @@ struct Assignment {
     owner: String,
     status: String,
     dependencies: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backups: Option<Vec<String>>,
+    // A review keeps its repair edge when an assignment snapshot omits it.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    required_repair: Option<String>,
     evidence: String,
     next_action: String,
     #[serde(default)]
@@ -84,8 +89,13 @@ pub fn extend_schema(schema: &mut Value) {
         let keys: Vec<_> = props.as_object().unwrap().keys().collect();
         json!({"type":"object","properties":props,"required":keys,"additionalProperties":false})
     };
+    let reports = [
+        graph::statuses().as_slice(),
+        &["unavailable", "changes_requested"],
+    ]
+    .concat();
     let assignment = object(
-        json!({"id":string,"owner":string,"status":{"type":"string","enum":graph::statuses()},"dependencies":strings,"evidence":string,"next_action":string}),
+        json!({"id":string,"owner":string,"status":{"type":"string","enum":reports},"dependencies":strings,"backups":strings,"evidence":string,"next_action":string}),
     );
     let command = object(
         json!({"op":{"type":"string","enum":["start","update","inspect","pause","resume","close","cancel"]},"project_id":string,"goal":string,"criteria":string,"evidence":string,"assignments":{"type":"array","items":assignment}}),
@@ -191,6 +201,8 @@ pub fn command(raw: &Value, r: &ParentRequest, owner: &str) -> Result<Option<Com
             "inspect is read-only"
         );
     }
+    let p = &r.session["projects"][&c.project_id];
+    let mut repairs = Vec::new();
     let mut ids = std::collections::HashSet::new();
     for a in &mut c.assignments {
         ensure!(
@@ -200,6 +212,58 @@ pub fn command(raw: &Value, r: &ParentRequest, owner: &str) -> Result<Option<Com
                 && ids.insert(&a.id),
             "assignments need unique IDs, owners and status"
         );
+        let previous = &p["assignments"][&a.id];
+        let registered: Vec<String> = serde_json::from_value(
+            previous["backups"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into(),
+        )?;
+        if a.status == "unavailable" {
+            ensure!(
+                previous["owner"] == a.owner
+                    && !a.evidence.trim().is_empty()
+                    && previous["finished"] != true,
+                "unavailability requires an open assignment, its current owner and confirmation"
+            );
+            let (backup, remaining) = registered
+                .split_first()
+                .context("no designated backup; obtain a replacement from the manager")?;
+            a.owner.clone_from(backup);
+            a.backups = Some(remaining.to_vec());
+            a.status = "ready".into();
+        } else if a.backups.is_none() {
+            a.backups = Some(registered);
+        }
+        if let Some(backups) = &a.backups {
+            let mut seen = std::collections::HashSet::new();
+            ensure!(
+                backups
+                    .iter()
+                    .all(|b| crate::config::loader::slack_id(b, "UW")
+                        && b != &a.owner
+                        && format!("<@{b}>") != a.owner
+                        && seen.insert(b)),
+                "backups must be distinct Slack member IDs other than the current owner"
+            );
+        }
+        if a.status == "changes_requested" {
+            ensure!(
+                !a.evidence.trim().is_empty(),
+                "a blocking review requires evidence of its findings"
+            );
+            let fix = a.dependencies.first().context("assign an open repair to the code author and put its ID first in the review prerequisites")?;
+            a.required_repair = Some(fix.clone());
+            repairs.push(fix.clone());
+            a.status = "ready".into();
+        }
+        if let Some(fix) = previous["required_repair"].as_str() {
+            if !a.dependencies.iter().any(|d| d == fix) {
+                a.dependencies.push(fix.to_owned());
+            }
+            a.required_repair.get_or_insert_with(|| fix.to_owned());
+        }
         // Old callers may send descriptive status text and a completion flag.
         let state = graph::reported(&a.status, a.finished);
         if state == "blocked" && a.status.trim().eq_ignore_ascii_case("complete") {
@@ -207,7 +271,20 @@ pub fn command(raw: &Value, r: &ParentRequest, owner: &str) -> Result<Option<Com
         }
         a.finished = Some(state == "complete");
     }
-    let p = &r.session["projects"][&c.project_id];
+    for fix in repairs {
+        let open = c.assignments.iter().find(|a| a.id == fix).map_or_else(
+            || {
+                p["assignments"]
+                    .get(&fix)
+                    .is_some_and(|a| a["finished"] != true && a["status"] != "complete")
+            },
+            |a| a.finished != Some(true),
+        );
+        ensure!(
+            open,
+            "changes requested requires an open author-owned repair assignment: {fix}"
+        );
+    }
     if c.op == Operation::Close {
         validate_graph(&c, p)
             .and_then(|()| verify_completion(&c, p, raw))
@@ -475,6 +552,24 @@ pub fn commit(
                 .and_then(|v| v.get("handoff_to"))
                 .cloned()
                 .unwrap_or(Value::Null);
+            if let Some(previous) = p.assignments.get(&a.id) {
+                if previous["owner"] == a.owner
+                    && previous["status"] == a.status
+                    && previous["dependencies"] == json!(a.dependencies)
+                {
+                    record["state_since"] = previous
+                        .get("state_since")
+                        .unwrap_or(&previous["reported_at"])
+                        .clone();
+                    record["checkpoint_at"] = previous["checkpoint_at"].clone();
+                    record["escalated"] = previous["escalated"].clone();
+                }
+            }
+            if !record["state_since"].is_number() {
+                record["state_since"] = json!(now);
+                record["checkpoint_at"] = Value::Null;
+                record["escalated"] = Value::Null;
+            }
             record["reported_at"] = json!(now);
             p.assignments.insert(a.id.clone(), record);
         }
@@ -615,7 +710,7 @@ pub fn commit(
         notice(u, r, &p, action, &detail, owner, now)?;
     }
     if p.status == "active" {
-        handoffs::queue(u, r, &mut p, owner, now)?;
+        handoffs::queue(u, r, &mut p, owner, now, interval)?;
     }
     u.patch_context(session, &json!({"projects":{id:p}}).to_string())
 }

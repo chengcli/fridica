@@ -6721,3 +6721,106 @@ async fn project_manager_waits_for_reviewers_without_mentioning_self() {
         "<@UREVIEWER> please review. I will track it. Send findings to me."
     );
 }
+
+#[tokio::test]
+async fn project_checkpoints_ignore_etas_and_handoff_confirmed_unavailability() {
+    let review = json!({"id":"review","owner":"UPRIMARY","status":"waiting","backups":["UBACKUP","UOTHER"],"dependencies":[],"evidence":"","next_action":"Verify changes"});
+    let start = json!({"manage_project":{"op":"start","goal":"Deliver","criteria":"Approved","assignments":[review]}});
+    let h = Harness::new(vec![start], false).await;
+    h.open_project_thread().await;
+    h.project_instruction("Manage this review").await;
+    let projects = h.projects().await;
+    let id = projects.as_object().unwrap().keys().next().unwrap();
+    let update = |assignments: Vec<Value>| json!({"manage_project":{"op":"update","project_id":id,"assignments":assignments}});
+    let mut estimate = review.clone();
+    estimate["evidence"] = json!("Owner estimates completion tomorrow");
+    h.parent
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(update(vec![estimate]));
+    h.clock.set(920.);
+    h.runtime.pass().await.unwrap();
+    assert_eq!(h.projects().await[id]["next_review_at"], 1820.);
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UPRIMARY> please report verifiable progress%'").await,"1");
+    let h = h.restart().await;
+    h.parent.responses.lock().unwrap().push_back(json!({}));
+    h.clock.set(1820.);
+    h.runtime.pass().await.unwrap();
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE 'Manager follow-up needed for review.%'").await,"1");
+    assert_eq!(
+        h.projects().await[id]["assignments"]["review"]["owner"],
+        "UPRIMARY"
+    );
+
+    let mut unavailable = review.clone();
+    unavailable["status"] = json!("unavailable");
+    unavailable["evidence"] = json!("Primary explicitly declined in the thread.");
+    h.parent
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(update(vec![unavailable]));
+    h.project_instruction("Activate the designated replacement")
+        .await;
+    let assigned = &h.projects().await[id]["assignments"]["review"];
+    assert_eq!(assigned["owner"], "UBACKUP");
+    assert_eq!(assigned["backups"], json!(["UOTHER"]));
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UBACKUP> please take assignment review.%'").await,"1");
+
+    let mut rejected = review;
+    rejected["owner"] = json!("UBACKUP");
+    rejected["backups"] = json!(["UOTHER"]);
+    rejected["status"] = json!("changes_requested");
+    rejected["evidence"] = json!("Regression found on reviewed head");
+    rejected["dependencies"] = json!(["fix"]);
+    let mut fix = json!({"id":"fix","owner":"UAUTHOR","status":"ready","dependencies":[],"evidence":"","next_action":"Correct regression"});
+    h.parent.responses.lock().unwrap().extend([
+        update(vec![rejected.clone()]),
+        update(vec![rejected, fix.clone()]),
+    ]);
+    h.project_instruction("Handle the blocking review").await;
+    assert_eq!(
+        h.parent.calls.lock().unwrap().last().unwrap().call,
+        "repair"
+    );
+    assert_eq!(
+        h.projects().await[id]["assignments"]["review"]["finished"],
+        false
+    );
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UAUTHOR> please take assignment fix.%'").await,"1");
+    let mut premature = json!({"id":"review","owner":"UBACKUP","status":"complete","dependencies":[],"evidence":"Submitted the change request","next_action":""});
+    let attempt = update(vec![premature.clone()]);
+    premature["status"] = json!("ready");
+    h.parent
+        .responses
+        .lock()
+        .unwrap()
+        .extend([attempt, update(vec![premature])]);
+    h.project_instruction("Refresh the review assignment").await;
+    assert!(h
+        .parent
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|call| call.call == "repair"
+            && call
+                .errors
+                .iter()
+                .any(|error| error.contains("verified prerequisites before it can finish"))));
+    assert_eq!(
+        h.projects().await[id]["assignments"]["review"]["dependencies"],
+        json!(["fix"])
+    );
+    fix["status"] = json!("complete");
+    fix["evidence"] = json!("Patch and CI verified at the revised head");
+    h.parent
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(update(vec![fix]));
+    h.project_instruction("Verify the fix and ask for re-review")
+        .await;
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UBACKUP> please take assignment review.%'").await,"2");
+}
