@@ -61,6 +61,14 @@ fn bundled_bridge_reports_missing_credentials_without_leaking_secrets() {
 }
 
 #[test]
+fn overleaf_instructions_include_tool_guidance_and_project_scope() {
+    let prompt = fridica::research::Service::Overleaf.instructions();
+    assert!(prompt.contains(fridica_agent::overleaf::INSTRUCTIONS));
+    assert!(prompt.contains("host-confirmed project"));
+    assert!(prompt.contains("git.overleaf.com"));
+}
+
+#[test]
 fn ads_and_overleaf_follow_placement_policy() {
     use fridica::research::Service::{Overleaf, Scix};
     let config = config();
