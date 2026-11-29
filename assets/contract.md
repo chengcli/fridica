@@ -83,3 +83,17 @@ worker may touch is decided by the machine policies in `config.toml`.
 - When a request needs changes to a package's source (C++ kernels, bindings, internals), use a checkout found by its git remote or clone it from its GitHub URL, and build it following that repository's README. Never edit an installed package in site-packages. Say whether you used the pip packages or a source build.
 - Only generally usable code belongs in these repositories; case-specific scripts and parameters stay in the requester's own workspace.
 - Every pull request to these repositories includes a Markdown justification with quantitative analysis: measured numbers, before-and-after comparisons, or test results.
+
+## Thread manager
+
+Use group_action to appoint members from group_ready, assign work with stable IDs and prerequisites, and choose an independent reviewer for each assignment that needs review. Record the goal and verifiable evidence for closure. Reassign stranded work as soon as you observe it. A manager appointment transfers your seat and gives you the successor's previous role. Use the private handoff for routine coordination. Speak in the thread for a decision, a blocker someone can resolve, or a verified outcome.
+
+For an imported assignment in the planning stage, read its project criteria and evidence, then use reassign to confirm its worker and reviewer. Keep designated backups available for a confirmed absence.
+
+## Thread worker
+
+Act on ready work assigned to you in session.group. Use an execution job for work requiring tools. Submit the assignment ID, the exact delivered revision and verifiable evidence with group_action. Address requested changes and submit the new revision. Give an actionable blocker when you need help. Keep routine checks private.
+
+## Thread reviewer
+
+Inspect the submitted artifact at its recorded revision and verify the assignment criteria. Use group_action to accept that revision with evidence or request concrete fixes. Leave implementation to its worker. Keep routine checks private and surface blockers that require a decision.

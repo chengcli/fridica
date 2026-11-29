@@ -18,6 +18,8 @@ pub struct Owner {
 pub struct Slack {
     pub workspace: String,
     pub channels: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub role_peers: Vec<String>,
     pub delegate_channels: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_token: Option<fridica_core::secret::KeyringRef>,
@@ -33,6 +35,7 @@ impl Default for Slack {
         Self {
             workspace: String::new(),
             channels: vec![],
+            role_peers: vec![],
             delegate_channels: None,
             app_token: None,
             user_token: None,

@@ -51,6 +51,30 @@ impl Receiver {
             return Ok(None);
         }
         let payload = &envelope["payload"];
+        if !self.observe_only && kind == "events_api" {
+            if let Some((sender, packet)) =
+                crate::threads::group::wire::decode(&self.config, payload)
+            {
+                let config = self.config.clone();
+                let thread = packet.thread.clone();
+                let now = self.clock.now();
+                self.store
+                    .transact(move |u| {
+                        crate::threads::group::wire::receive(
+                            &mut crate::threads::group::ContextTx {
+                                u,
+                                config: &config,
+                                thread: &thread,
+                                now,
+                            },
+                            &sender,
+                            packet,
+                        )
+                    })
+                    .await?;
+                return Ok(Some(Acknowledgement { envelope_id: id }));
+            }
+        }
         let scoped = self.scoped(payload);
         let message = (kind == "events_api" && scoped)
             .then(|| normalize(payload, "socket"))

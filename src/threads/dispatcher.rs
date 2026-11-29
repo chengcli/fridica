@@ -111,24 +111,34 @@ impl<D: Delivery> Dispatcher<D> {
             let mut progressed = false;
             for id in batch {
                 let now = self.clock.now();
-                let Some(post) = self
+                let Some((post, obsolete)) = self
                     .store
-                    .transact(move |u| u.claim_post(now, Some(id)))
+                    .transact(move |u| {
+                        let Some(post) = u.claim_post(now, Some(id))? else {
+                            return Ok(None);
+                        };
+                        let obsolete = super::group::wire::private_notice(&post.post)
+                            && !super::group::wire::deliverable(u, &post.post)?;
+                        Ok(Some((post, obsolete)))
+                    })
                     .await?
                 else {
                     continue;
                 };
                 attempted += 1;
                 // Old durable posts must not revive the retired channel debrief workflow.
-                if post.post.kind == "debrief_root" {
+                if obsolete || post.post.kind == "debrief_root" {
+                    let code = if obsolete {
+                        "role_epoch_inactive"
+                    } else {
+                        "debrief_removed"
+                    };
                     let owner = self.owner.clone();
                     self.store
                         .transact(move |u| {
                             u.finish_delivery(
                                 &post,
-                                &DeliveryOutcome::Rejected {
-                                    code: "debrief_removed".into(),
-                                },
+                                &DeliveryOutcome::Rejected { code: code.into() },
                                 &owner,
                                 now,
                             )
@@ -141,7 +151,9 @@ impl<D: Delivery> Dispatcher<D> {
                 let meta = post.post.meta.as_ref().map(|m| m["review"].clone());
                 let review: Vec<String> =
                     serde_json::from_value(meta.unwrap_or_default()).unwrap_or_default();
-                sending.post.text = if post
+                sending.post.text = if crate::threads::group::wire::private_notice(&post.post) {
+                    post.post.text.clone()
+                } else if post
                     .post
                     .meta
                     .as_ref()
@@ -197,6 +209,19 @@ impl<D: Delivery> Dispatcher<D> {
                                     attachments: "[]".into(),
                                     mentions_owner: false,
                                 })?;
+                            }
+                        }
+                        if crate::threads::group::wire::private_notice(p) {
+                            if let DeliveryOutcome::Sent { reference } = &result {
+                                if u.thread_posts(&p.session_id)?.iter().any(|row| {
+                                    row.id == post.id
+                                        && row.state == "sending"
+                                        && row.attempts == i64::from(post.attempt)
+                                }) {
+                                    u.confirm_post(post.id, reference, now)?;
+                                    return Ok(PostOutcome::Sent);
+                                }
+                                return Ok(PostOutcome::Stale);
                             }
                         }
                         let outcome = u.finish_delivery(&post, &result, &owner, now)?;

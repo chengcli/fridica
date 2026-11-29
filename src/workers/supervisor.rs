@@ -266,6 +266,31 @@ impl Supervisor {
             };
             let mut view = w.clone();
             view.slot = slot;
+            let session = j.session_id.clone();
+            let job_id = j.id.clone();
+            let member = config.owner.slack_user.clone();
+            let appointment = self
+                .store
+                .transact(move |u| {
+                    let row = u.thread(&session)?.context("worker thread missing")?;
+                    let ctx: serde_json::Value = serde_json::from_str(&row.context_json)?;
+                    let saved = &ctx["role_jobs"][&job_id];
+                    if saved.is_null() {
+                        return Ok(None);
+                    }
+                    let binding: fridica_agent::Appointment =
+                        serde_json::from_value(saved.clone())?;
+                    let current = &ctx["role_state"][0]["group"]["members"][&member];
+                    anyhow::ensure!(
+                        binding.thread == session
+                            && binding.member == member
+                            && current["generation"] == binding.generation
+                            && current["role"] == serde_json::to_value(binding.role)?,
+                        "worker appointment superseded"
+                    );
+                    Ok(Some(binding))
+                })
+                .await;
             let spec = make_spec(
                 &config,
                 &view,
@@ -274,6 +299,15 @@ impl Supervisor {
             )
             .and_then(|mut spec| {
                 spec.instructions = self.factory.instructions(&config, &view)?;
+                if let Some(binding) = appointment? {
+                    let role = serde_json::to_value(binding.role)?;
+                    spec.instructions.push('\n');
+                    spec.instructions.push_str(
+                        crate::config::contract::load(config.owner.contract.as_deref())?
+                            .role(role.as_str().unwrap()),
+                    );
+                    spec.appointment = Some(binding);
+                }
                 if spec.instructions.trim().is_empty() {
                     bail!("worker instructions are empty");
                 }
@@ -611,6 +645,7 @@ fn make_spec(
     let same_backend = w.backend == config.parent.backend;
     let workspace = space.for_slot(w.slot);
     let mut spec = WorkerSpec {
+        appointment: None,
         python_env: config.python_envs.get(&m.name).cloned().unwrap_or_default(),
         mcp_servers: crate::github::mcp::servers(config, &m.name, &space.policy)
             .into_iter()
@@ -788,8 +823,13 @@ async fn fresh_unless_same_instructions(t: &Task, resume: String) -> Result<Stri
         digest.update(b"\0python_env\0");
         digest.update(t.spec.python_env.as_bytes());
     }
+    if let Some(a) = &t.spec.appointment {
+        digest.update(serde_json::to_vec(a).unwrap());
+    }
     let fingerprint = format!("{:x}", digest.finalize());
-    let legacy_without_tools = t.spec.mcp_servers.is_empty() && t.spec.python_env.is_empty();
+    let legacy_without_tools = t.spec.appointment.is_none()
+        && t.spec.mcp_servers.is_empty()
+        && t.spec.python_env.is_empty();
     let worker = t.record.id.clone();
     t.store
         .transact(move |u| {

@@ -351,6 +351,48 @@ impl<P: Parent> Actor<P> {
             // parent-driven thread's recorded requests stay as they were.
             request.session["driver"] = json!("external");
         }
+        if !external && !self.observe_only && request.session["control"] == "active" {
+            let timer = request.trigger["ref"]
+                .as_str()
+                .filter(|s| kind == "obligation_due" && s.starts_with(super::group::TIMER));
+            let start = request.trigger["payload"]["text"]
+                .as_str()
+                .filter(|_| {
+                    kind == "owner_instruction" && request.session["project_manager"] == self.owner
+                })
+                .and_then(|s| s.strip_prefix("group start "));
+            if let (Some(config), Some((text, is_timer))) = (
+                self.config.clone(),
+                timer
+                    .map(|s| (s, true))
+                    .or_else(|| start.map(|s| (s, false))),
+            ) {
+                let settled =
+                    settlement(id, &request, "internal thread coordination".into(), None)?;
+                let now = self.clock.now();
+                let text = text.to_owned();
+                return self
+                    .store
+                    .transact(move |u| {
+                        if !u.settle_turn(&settled)? {
+                            return Ok(Step::Stale);
+                        }
+                        let mut c = super::group::ContextTx {
+                            u,
+                            config: &config,
+                            thread: &session,
+                            now,
+                        };
+                        if is_timer {
+                            super::group::tick(&mut c, &text)?;
+                        } else {
+                            super::group::start(&mut c, &text)?;
+                        }
+                        Ok(Step::Observed)
+                    })
+                    .await;
+            }
+        }
         let timer = request.trigger["kind"] == "project_review";
         let kind = if timer { "project_review" } else { kind };
         match self.quiet(kind, external, &request) {
@@ -405,22 +447,27 @@ impl<P: Parent> Actor<P> {
                 }
             },
         };
-        if let Capacity::Deferred(_) = attention::reserve(
-            &self.store,
-            session.clone(),
-            id,
-            respond.class,
-            self.clock.now(),
-            self.ids.next("reply"),
-            self.limits.clone(),
-        )
-        .await?
-        {
+        let role_work = request.session["group"].is_object()
+            && (request.trigger["payload"]["role_version"].is_u64()
+                || matches!(kind, "worker_result" | "worker_interrupted"));
+        let reserve = || {
+            attention::reserve(
+                &self.store,
+                session.clone(),
+                id,
+                respond.class.clone(),
+                self.clock.now(),
+                self.ids.next("reply"),
+                self.limits.clone(),
+            )
+        };
+        if !role_work && matches!(reserve().await?, Capacity::Deferred(_)) {
             return Ok(Step::Deferred);
         }
         let reply_limit = self.config.as_ref().map_or(7000, |c| c.limits.reply_chars);
         let worker_result = matches!(kind, "worker_result" | "worker_interrupted");
-        let project_review = request.trigger["project_id"].is_string();
+        let project_review =
+            request.trigger["project_id"].is_string() || request.session["group"].is_object();
         let mut result = if worker_result && !project_review {
             super::results::direct(
                 &request,
@@ -439,8 +486,8 @@ impl<P: Parent> Actor<P> {
                 result = super::results::recover_local(&self.store, scope, &mut request).await?;
             }
         }
-        let (decision, project) = match result {
-            Some(decision) => (decision, None),
+        let (decision, project, group_action) = match result {
+            Some(decision) => (decision, None, None),
             None => {
                 self.attach_load(&mut request).await?;
                 match self.decide(&mut request, &mut calls).await? {
@@ -453,12 +500,33 @@ impl<P: Parent> Actor<P> {
                 }
             }
         };
-        let work = super::delegation::prepare(
+        // Private assignment handoffs can advance even when the thread has
+        // spent its public reply allowance. Reserve only an actual public reply.
+        if role_work
+            && decision.reply.as_ref().is_some_and(|r| r.send)
+            && matches!(reserve().await?, Capacity::Deferred(_))
+        {
+            return Ok(Step::Deferred);
+        }
+        let mut work = super::delegation::prepare(
             &decision,
             &request,
             delegation_scope(self.config.as_deref(), &request),
             Some(self.ids.as_ref()),
         )?;
+        if let Some(role) = request.session["group_role"]["role"].as_str() {
+            let binding = fridica_agent::Appointment {
+                thread: session.clone(),
+                member: self.owner.clone(),
+                role: serde_json::from_value(json!(role))?,
+                generation: request.session["group_role"]["generation"]
+                    .as_u64()
+                    .context("missing appointment")?,
+            };
+            for job in &work.jobs {
+                work.context["role_jobs"][&job.id] = json!(binding);
+            }
+        }
         commit(
             &self.store,
             id,
@@ -467,6 +535,7 @@ impl<P: Parent> Actor<P> {
                 request,
                 decision,
                 project,
+                group_action,
                 work,
                 calls,
                 verdict: respond.verdict,
@@ -478,6 +547,7 @@ impl<P: Parent> Actor<P> {
                 },
             },
             Rules {
+                config: self.config.clone(),
                 owner: self.owner.clone(),
                 now: self.clock.now(),
                 signal: self.limits.streak_signal,
@@ -495,9 +565,36 @@ impl<P: Parent> Actor<P> {
     /// Whether the item settles without a parent call, and how. The checks
     /// run in this order; the first that applies decides.
     fn quiet(&self, kind: &str, external: bool, request: &ParentRequest) -> Quiet {
+        if request.trigger["payload"]["role_version"].is_u64() && kind == "handoff" {
+            if request.session["group_pending"] == true
+                || request.trigger["payload"]["appointment"] != request.session["group_role"]
+                || request.trigger["payload"]["actions"] != request.session["group_actions"]
+            {
+                return Quiet::Settle {
+                    verdict: "observe: superseded role handoff",
+                    until: None,
+                };
+            }
+        }
+        if kind == "obligation_due"
+            && request.trigger["ref"]
+                .as_str()
+                .is_some_and(|id| id.starts_with(super::group::TIMER))
+        {
+            return Quiet::Settle {
+                verdict: "observe: inactive role clock",
+                until: Some(self.clock.now() + 60.),
+            };
+        }
         let worker_result = matches!(kind, "worker_result" | "worker_interrupted");
         let now = self.clock.now();
         if kind == "project_review" {
+            if request.session["group"].is_object() {
+                return Quiet::Settle {
+                    verdict: "observe: adopted project timer",
+                    until: None,
+                };
+            }
             if request.trigger["awaiting_thread_starter"] == true {
                 return Quiet::Settle {
                     verdict: "observe: missing Slack thread starter",
@@ -706,7 +803,14 @@ impl<P: Parent> Actor<P> {
         request: &mut ParentRequest,
         calls: &mut Vec<Call>,
     ) -> Result<
-        std::result::Result<(Decision, Option<super::projects::Command>), (&'static str, f64)>,
+        std::result::Result<
+            (
+                Decision,
+                Option<super::projects::Command>,
+                Option<super::group::Action>,
+            ),
+            (&'static str, f64),
+        >,
     > {
         for round in 0..2 {
             request.call = if round == 0 { "decide" } else { "repair" }.into();
@@ -719,13 +823,23 @@ impl<P: Parent> Actor<P> {
             let Some(raw) = raw else {
                 call.settlement_error = Some("parent_unavailable");
                 calls.push(call);
-                return Ok(Ok((super::failure::blocked(false), None)));
+                return Ok(Ok((super::failure::blocked(false), None, None)));
             };
             let mut action = raw.clone();
             if let Some(fields) = action.as_object_mut() {
                 fields.remove("manage_project");
+                fields.remove("group_action");
             }
             match validate(&action, request, now).and_then(|mut d| {
+                if request.session["group"].is_object() && !d.delegations.is_empty() {
+                    let role = request.session["group_role"]["role"].as_str();
+                    anyhow::ensure!(
+                        matches!(role, Some("worker" | "reviewer"))
+                            && request.session["group"]["closed"] != true,
+                        "only appointed workers and reviewers run assignment jobs"
+                    );
+                }
+                let group_action = super::group::validate_action(&raw, request, &self.owner)?;
                 let project = super::projects::command(&raw, request, &self.owner)?;
                 super::replies::check_manager_reply(
                     request,
@@ -734,7 +848,7 @@ impl<P: Parent> Actor<P> {
                     d.reply.as_ref(),
                 )?;
                 if let Err(question) = super::overleaf::check(&mut d, request) {
-                    return Ok((super::overleaf::clarify(question), None));
+                    return Ok((super::overleaf::clarify(question), None, None));
                 }
                 super::delegation::prepare(
                     &d,
@@ -742,7 +856,7 @@ impl<P: Parent> Actor<P> {
                     delegation_scope(self.config.as_deref(), request),
                     None,
                 )?;
-                Ok((d, project))
+                Ok((d, project, group_action))
             }) {
                 Ok(decision) => {
                     calls.push(call);
@@ -760,7 +874,11 @@ impl<P: Parent> Actor<P> {
                     call.validation_error = Some(reason.clone());
                     if let Some(project) = incomplete.filter(|_| round == 1) {
                         calls.push(call);
-                        return Ok(Ok((Decision::default(), Some(project.keep_active(reason)))));
+                        return Ok(Ok((
+                            Decision::default(),
+                            Some(project.keep_active(reason)),
+                            None,
+                        )));
                     }
                     request.previous = Some(raw);
                     request.errors = vec![reason];
@@ -771,7 +889,7 @@ impl<P: Parent> Actor<P> {
                 }
             }
         }
-        Ok(Ok((super::failure::blocked(true), None)))
+        Ok(Ok((super::failure::blocked(true), None, None)))
     }
     /// The parent hit its backend's usage limit (#107). That is temporary:
     /// the item stays pending and is retried after `failure::RATE_LIMIT_RETRY`, the
@@ -972,6 +1090,7 @@ async fn load(
             history:history.iter().rev().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,
             obligations:obligations.iter().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,previous:None,errors:vec![]};
         super::projects::attach(u, &mut result, &owner)?;
+        super::group::attach(u,&mut result,&owner)?;
         super::overleaf::attach(u, &mut result, &owner, &origin)?;
         Ok(result)
     }).await

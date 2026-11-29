@@ -1,6 +1,6 @@
 //! Durable project state in the owning thread's context. A private timed ask uses
 //! the store's indexed due queue and commits in the same transaction as dispatch.
-mod graph;
+pub(super) mod graph;
 mod handoffs;
 use crate::core::{parent::ParentRequest, worker::Job};
 use anyhow::{ensure, Context, Result};

@@ -24,10 +24,18 @@ use std::{ops::Deref, sync::Arc, time::Duration};
 /// history for catch-up, and links and files for parent context. A clone
 /// shares the client's validation state.
 #[derive(Clone)]
-pub struct SlackClient(WebClient);
+pub struct SlackClient(WebClient, Option<Arc<super::private::Private>>);
 impl From<WebClient> for SlackClient {
     fn from(web: WebClient) -> Self {
-        Self(web)
+        Self(web, None)
+    }
+}
+impl SlackClient {
+    pub(crate) fn with_private(mut self, token: String, config: &Config) -> Result<Self, Failure> {
+        if !config.slack.role_peers.is_empty() {
+            self.1 = Some(Arc::new(super::private::Private::new(token, config)?));
+        }
+        Ok(self)
     }
 }
 impl Deref for SlackClient {
@@ -168,7 +176,15 @@ async fn deliver(web: &WebClient, claim: ClaimedPost) -> Result<String, Failure>
 impl Delivery for SlackClient {
     fn send(&self, post: ClaimedPost) -> AdapterFuture<'_, DeliveryOutcome> {
         Box::pin(async move {
-            match deliver(self, post).await {
+            let result = if crate::threads::group::wire::private_notice(&post.post) {
+                match &self.1 {
+                    Some(private) if self.is_validated() => private.send(self.scope(), post).await,
+                    _ => Err(Failure::Scope),
+                }
+            } else {
+                deliver(self, post).await
+            };
+            match result {
                 Ok(reference) => DeliveryOutcome::Sent { reference },
                 Err(Failure::RateLimited { retry_after }) => {
                     DeliveryOutcome::RateLimited { retry_after }

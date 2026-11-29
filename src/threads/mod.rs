@@ -3,6 +3,7 @@ mod commit;
 pub mod configuration;
 pub mod controls;
 pub mod dispatcher;
+pub(crate) mod group;
 pub mod manager;
 
 use fridica_core::delegation;

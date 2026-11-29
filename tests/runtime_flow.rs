@@ -217,13 +217,34 @@ impl Harness {
         machines: &str,
         machine_load: Option<Arc<fridica::machines::probe::Monitor>>,
     ) -> Self {
+        Self::with_identity(
+            responses,
+            observe,
+            job_io,
+            machines,
+            machine_load,
+            "UOWNER",
+            &[],
+        )
+        .await
+    }
+    async fn with_identity(
+        responses: Vec<Value>,
+        observe: bool,
+        job_io: Arc<dyn JobIo>,
+        machines: &str,
+        machine_load: Option<Arc<fridica::machines::probe::Monitor>>,
+        owner: &str,
+        peers: &[&str],
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
         let source = format!(
             r#"
 [owner]
-slack_user="UOWNER"
+slack_user="{owner}"
 [slack]
+role_peers={peers:?}
 workspace="TTEAM"
 channels=["CROOM"]
 [machines.local]
@@ -6823,4 +6844,230 @@ async fn project_checkpoints_ignore_etas_and_handoff_confirmed_unavailability() 
     h.project_instruction("Verify the fix and ask for re-review")
         .await;
     assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UBACKUP> please take assignment review.%'").await,"2");
+}
+
+fn role_envelope(sender: &Harness, call: &fridica::core::delivery::ClaimedPost) -> Value {
+    use base64::Engine;
+    let packet = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&call.post.text);
+    json!({
+        "type":"events_api", "envelope_id":format!("role-{}",call.id),
+        "payload":{"team_id":"TTEAM","event":{
+            "type":"message","channel":"DPAIR","channel_type":"im",
+            "user":sender.config.owner.slack_user,"text":format!("fridica.group.v1 {packet}")
+        }}
+    })
+}
+
+async fn deliver_role(dest: &Harness, envelope: &Value) {
+    dest.runtime
+        .slack_receiver()
+        .receive(&serde_json::to_vec(envelope).unwrap())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn thread_roles_move_work_across_accounts_without_advancing_time() {
+    fn action(a: Value) -> Value {
+        json!({"group_action":a})
+    }
+    let manager=Harness::with_identity(vec![
+        action(json!({"op":"appoint","member":"UWORK","role":"worker"})),
+        action(json!({"op":"appoint","member":"UREVIEW","role":"reviewer"})),
+        action(json!({"op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]})),
+        action(json!({"op":"close","evidence":"revision B passed independent review"})),
+    ],false,Arc::new(NoJobIo),"",None,"UOWNER",&["UWORK","UREVIEW"]).await;
+    let worker = Harness::with_identity(
+        vec![
+            action(json!({"op":"submit","id":"paper","revision":"A","evidence":"first draft"})),
+            action(json!({"op":"submit","id":"paper","revision":"B","evidence":"corrected draft"})),
+        ],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        "UWORK",
+        &["UOWNER"],
+    )
+    .await;
+    let reviewer=Harness::with_identity(vec![
+        action(json!({"op":"review","id":"paper","revision":"A","accept":false,"findings":"fix reference"})),
+        action(json!({"op":"review","id":"paper","revision":"B","accept":true,"findings":"verified reference"})),
+    ],false,Arc::new(NoJobIo),"",None,"UREVIEW",&["UOWNER"]).await;
+    for h in [&manager, &worker, &reviewer] {
+        h.open_project_thread().await;
+    }
+    manager
+        .project_instruction("group start UWORK UREVIEW -- Verify the paper")
+        .await;
+    let mut manager = manager;
+    let mut restarted = false;
+    for _ in 0..30 {
+        let accounts = [&manager, &worker, &reviewer];
+        let mut delivered = 0;
+        for h in accounts {
+            h.runtime.pass().await.unwrap();
+            let calls = std::mem::take(&mut *h.sink.calls.lock().unwrap());
+            for call in calls {
+                assert_eq!(call.post.meta.as_ref().unwrap()["kind"], "role_dm");
+                let dest = accounts
+                    .iter()
+                    .find(|other| other.config.owner.slack_user == call.post.channel)
+                    .unwrap();
+                let envelope = role_envelope(h, &call);
+                // Slack may redeliver a committed event after a disconnect.
+                for _ in 0..2 {
+                    deliver_role(dest, &envelope).await;
+                }
+                delivered += 1;
+            }
+        }
+        // Interrupt the authority after submission committed and before its outbound
+        // receipt is delivered. Its reconstructed runtime must finish the same handoff.
+        if !restarted && manager.scalar("SELECT coalesce(json_extract(context_json,'$.role_state[0].group.tasks.paper.revision'),'') FROM threads").await=="A" {
+            manager=manager.restart().await;
+            restarted=true;
+        }
+        if delivered == 0 {
+            break;
+        }
+    }
+    assert!(restarted);
+    for h in [&manager, &worker, &reviewer] {
+        let board: Value = serde_json::from_str(
+            &h.scalar("SELECT json_extract(context_json,'$.role_state[0].group') FROM threads")
+                .await,
+        )
+        .unwrap();
+        assert_eq!(board["closed"], true, "{board}");
+        assert_eq!(board["tasks"]["paper"]["revision"], "B");
+        assert_eq!(board["tasks"]["paper"]["stage"], "accepted");
+        let calls = h.parent.calls.lock().unwrap().len();
+        h.clock.set(950.);
+        h.runtime.pass().await.unwrap();
+        assert_eq!(h.parent.calls.lock().unwrap().len(), calls);
+        assert!(h.sink.calls.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn thread_roles_clock_retries_a_lost_invitation_after_restart_without_a_model_turn() {
+    let h = Harness::with_identity(
+        vec![],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        "UOWNER",
+        &["UWORK"],
+    )
+    .await;
+    h.open_project_thread().await;
+    h.project_instruction("group start UWORK -- test recovery")
+        .await;
+    let first = h.sink.calls.lock().unwrap().pop().unwrap();
+    let h = h.restart().await;
+    h.clock.set(919.);
+    h.runtime.pass().await.unwrap();
+    assert!(h.sink.calls.lock().unwrap().is_empty());
+    h.clock.set(920.);
+    h.runtime.pass().await.unwrap();
+    let retry = h.sink.calls.lock().unwrap().pop().unwrap();
+    assert_eq!(first.post.text, retry.post.text);
+    assert!(h.parent.calls.lock().unwrap().is_empty());
+    assert_eq!(retry.post.channel, "UWORK");
+}
+
+#[tokio::test]
+async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confirmation() {
+    let start = json!({"manage_project":{
+        "op":"start","goal":"Release","criteria":"Check the signed tag","assignments":[
+            {"id":"build","owner":"UOWNER","status":"complete","evidence":"verified build","dependencies":[],"next_action":""},
+            {"id":"publish","owner":"UWORK","status":"waiting","evidence":"","dependencies":["build"],"next_action":"Check signed tag"}
+        ]
+    }});
+    let manager = Harness::with_identity(
+        vec![start],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        "UOWNER",
+        &["UWORK"],
+    )
+    .await;
+    let worker = Harness::with_identity(
+        vec![],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        "UWORK",
+        &["UOWNER"],
+    )
+    .await;
+    for host in [&manager, &worker] {
+        host.open_project_thread().await;
+    }
+    manager.project_instruction("Manage the release").await;
+    let projects = manager.projects().await;
+    let (project, details) = projects.as_object().unwrap().iter().next().unwrap();
+    let timer = details["timer"].as_str().unwrap();
+    let timer_state = format!("SELECT state FROM obligations WHERE id='{timer}'");
+    assert_eq!(manager.scalar(&timer_state).await, "open");
+    let hello = manager
+        .sink
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.post.channel == "UWORK")
+        .unwrap()
+        .clone();
+    let envelope = role_envelope(&manager, &hello);
+    for (key, value) in [
+        ("user", "UWRONG"),
+        ("channel", "CROOM"),
+        ("subtype", "message_changed"),
+    ] {
+        let mut altered = envelope.clone();
+        altered["payload"]["event"][key] = json!(value);
+        deliver_role(&worker, &altered).await;
+    }
+    assert_eq!(worker.scalar("SELECT count(*)||'' FROM outbox").await, "0");
+    deliver_role(&worker, &envelope).await;
+    worker.runtime.pass().await.unwrap();
+    let replies = std::mem::take(&mut *worker.sink.calls.lock().unwrap());
+    for call in replies {
+        deliver_role(&manager, &role_envelope(&worker, &call)).await;
+    }
+    let board: Value = serde_json::from_str(
+        &manager
+            .scalar("SELECT json_extract(context_json,'$.role_state[0].group') FROM threads")
+            .await,
+    )
+    .unwrap();
+    assert_eq!(
+        board["tasks"][format!("{project}/build")]["stage"],
+        "accepted"
+    );
+    assert_eq!(
+        board["tasks"][format!("{project}/publish")]["dependencies"],
+        json!([format!("{project}/build")])
+    );
+    assert!(board["project_criteria"][project]
+        .as_str()
+        .unwrap()
+        .contains("Check the signed tag"));
+    assert_eq!(manager.scalar(&timer_state).await, "answered");
+    // An old invitation delivered after clean and restore cannot revive the group.
+    for op in [Control::Clean, Control::Restore] {
+        worker
+            .runtime
+            .control(SESSION.into(), op, Authority::Owner)
+            .await
+            .unwrap();
+    }
+    deliver_role(&worker, &envelope).await;
+    assert_eq!(worker.scalar("SELECT CAST(json_extract(context_json,'$.role_state') IS NULL AS TEXT) FROM threads").await, "1");
 }

@@ -97,6 +97,9 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     }
     let owner = owner(root, base, context)?;
     let slack = slack(root)?;
+    if slack.role_peers.contains(&owner.slack_user) {
+        bail!("slack.role_peers must exclude the local owner");
+    }
     let mut parent = parent(root)?;
     let limits: Limits = decode(root.get("limits"))?;
     let placement = placement(root)?;
@@ -191,6 +194,12 @@ fn slack(root: &Table) -> Result<Slack> {
     let slack: Slack = decode(root.get("slack"))?;
     if !slack_id(&slack.workspace, "T") {
         bail!("slack.workspace must be a Slack team ID");
+    }
+    if slack.role_peers.len() > 64
+        || slack.role_peers.iter().any(|id| !slack_id(id, "UW"))
+        || slack.role_peers.iter().collect::<HashSet<_>>().len() != slack.role_peers.len()
+    {
+        bail!("slack.role_peers must list at most 64 unique Slack member IDs");
     }
     if slack.channels.is_empty() || !channel_ids(&slack.channels) {
         bail!("slack.channels must list unique channel IDs");

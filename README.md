@@ -337,3 +337,15 @@ Build a wheel with `maturin build --release --locked --out dist`. The wheel smok
 The [native Overleaf backend](src/overleaf/README.md) is bundled Rust
 through fridica-agent and MIT-licensed Interleaf. It preserves pending suggestions,
 strict versions, scoped authorization and durable no-replay receipts.
+
+### Thread coordination across accounts
+
+A coordinated Slack thread has one manager. Each participating Slack account holds one role in that thread and can hold a different role elsewhere. The starter's daemon records appointments, assignments, submissions and review decisions. It remains the authority when the manager changes.
+
+On each participating installation, list the trusted Slack member IDs in `[slack].role_peers`. For example, the starter can set `role_peers = ["UWORKER", "UREVIEWER"]`, and each peer can list the starter. Enable the original project channel for delegation on each account. Update and reinstall the Slack app with the user scopes `im:history` and `im:write` and the `message.im` user event, then restart the daemons.
+
+To start a group, the thread starter posts `!f group start @worker @reviewer -- Verify the release candidate` using Slack mentions or member IDs. Each daemon verifies the thread root and acknowledges a private invitation. The starter can also detect eligible participants from active managed assignments. Existing projects continue their current workflow while participants confirm support and outstanding jobs finish. On migration, the manager confirms the worker and review requirement for each open assignment. Verified prerequisites stay complete.
+
+The manager appoints members and assigns work. A worker submits an artifact revision with evidence. When an assignment names a reviewer, the reviewer accepts that revision or requests a fix. Appointing a successor as manager transfers the outgoing manager into the successor's previous role (worker for a first appointment). The thread starter can issue an owner instruction to recover a stalled appointment.
+
+Private Slack messages carry transitions, receipts and group snapshots to the invited accounts. A committed assignment or review wakes the next participant immediately. The internal clock uses `state.project_review_interval_seconds` (900 by default) to retry missing deliveries and reconsider outstanding work. The starter can be offline during a submission. Its peers retain their requests for delivery when it returns.
