@@ -93,7 +93,7 @@ impl Local {
                     old.actions_for(user) != after || old.members.get(user) != g.members.get(user)
                 }))
         {
-            wake(c, &g)?;
+            wake(c, &g, false)?;
         }
         if self.authority == *user {
             for peer in &self.ready.clone() {
@@ -120,13 +120,18 @@ pub(crate) struct ContextTx<'a> {
     pub thread: &'a str,
     pub now: f64,
 }
-fn wake(c: &mut ContextTx, g: &Group) -> Result<()> {
+fn wake(c: &mut ContextTx, g: &Group, from_clock: bool) -> Result<()> {
+    let member = &c.config.owner.slack_user;
+    let payload = json!({
+        "role_version":g.version, "role_clock":from_clock,
+        "appointment":g.members.get(member), "actions":g.actions_for(member),
+        "reason":"Process ready thread assignments"
+    });
     c.u.queue_handoffs(
         &[QueuedHandoff {
             target: c.thread.into(),
             from: c.thread.into(),
-            payload: json!({"role_version":g.version,"appointment":g.members.get(&c.config.owner.slack_user),"actions":g.actions_for(&c.config.owner.slack_user),"reason":"Process ready thread assignments"})
-                .to_string(),
+            payload: payload.to_string(),
             dedup_key: format!("role-wake:{}:{}:{}", c.thread, g.version, c.now.to_bits()),
             queued: "{}".into(),
             skipped: "{}".into(),
@@ -322,7 +327,7 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
                 .any(|p| matches!(p.body, Body::Request { .. }))
             && !c.u.jobs_running(c.thread)?
         {
-            wake(c, g)?;
+            wake(c, g, true)?;
         }
     }
     l.clock(c)

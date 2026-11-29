@@ -201,7 +201,7 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                     .as_ref()
                     .filter(|g| !g.actions_for(owner).is_empty())
                 {
-                    wake(c, g)?;
+                    wake(c, g, false)?;
                 }
                 if !accepted {
                     c.u.note(

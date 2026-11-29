@@ -7074,6 +7074,26 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
         .unwrap()
         .contains("Check the signed tag"));
     assert_eq!(manager.scalar(&timer_state).await, "answered");
+    manager.runtime.pass().await.unwrap();
+    manager.parent.responses.lock().unwrap().push_back(json!({
+        "reply":{"text":"Routine clock check completed.","status":"complete"}
+    }));
+    manager.clock.set(920.);
+    manager.runtime.pass().await.unwrap();
+    manager.runtime.pass().await.unwrap();
+    assert!(manager
+        .parent
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.trigger["payload"]["role_clock"] == true));
+    assert_eq!(
+        manager
+            .scalar("SELECT count(*)||'' FROM outbox WHERE text='Routine clock check completed.'")
+            .await,
+        "0"
+    );
     // An old invitation delivered after clean and restore cannot revive the group.
     for op in [Control::Clean, Control::Restore] {
         worker

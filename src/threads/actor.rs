@@ -80,6 +80,7 @@ fn respond_without_gate(kind: &str, request: &ParentRequest) -> Option<Respond> 
         ),
         "project_review" => ("human", turns),
         "owner_instruction" => ("owner", turns.saturating_add(1)),
+        "handoff" if request.trigger["payload"]["role_version"].is_u64() => ("peer", turns),
         // The class of the turn that handed off or whose post was refused,
         // so reply limits still hold.
         "handoff" | "post_refused" => (
@@ -847,6 +848,15 @@ impl<P: Parent> Actor<P> {
                     );
                 }
                 let group_action = super::group::validate_action(&raw, request, &self.owner)?;
+                if request.trigger["payload"]["role_clock"] == true
+                    && request.session["group"].is_object()
+                    && !matches!(&group_action, Some(super::group::Action::Close { .. }))
+                    && d.reply
+                        .as_ref()
+                        .is_some_and(|r| r.send && !matches!(r.status, ReplyStatus::Blocked))
+                {
+                    d.reply = None;
+                }
                 let project = super::projects::command(&raw, request, &self.owner)?;
                 super::replies::check_manager_reply(
                     request,
