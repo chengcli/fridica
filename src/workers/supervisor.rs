@@ -280,9 +280,11 @@ impl Supervisor {
                     }
                     let binding: fridica_agent::Appointment =
                         serde_json::from_value(saved.clone())?;
-                    let current = &ctx["role_state"][0]["group"]["members"][&member];
+                    let local = &ctx["role_state"][0];
+                    let current = &local["group"]["members"][&member];
+                    let epoch = local["epoch"].as_str().context("missing group epoch")?;
                     anyhow::ensure!(
-                        binding.thread == session
+                        binding.thread == format!("{session}/{epoch}")
                             && binding.member == member
                             && current["generation"] == binding.generation
                             && current["role"] == serde_json::to_value(binding.role)?,
@@ -306,6 +308,7 @@ impl Supervisor {
                         crate::config::contract::load(config.owner.contract.as_deref())?
                             .role(role.as_str().unwrap()),
                     );
+                    spec.instructions.push_str("\nFor this execution job, return the revision and evidence in your worker result. Your coordinating parent records the group action.");
                     spec.appointment = Some(binding);
                 }
                 if spec.instructions.trim().is_empty() {

@@ -516,7 +516,14 @@ impl<P: Parent> Actor<P> {
         )?;
         if let Some(role) = request.session["group_role"]["role"].as_str() {
             let binding = fridica_agent::Appointment {
-                thread: session.clone(),
+                // A cleaned and restarted group in the same Slack thread has
+                // its own appointment namespace, even if generations repeat.
+                thread: format!(
+                    "{session}/{}",
+                    request.session["group_epoch"]
+                        .as_str()
+                        .context("missing group epoch")?
+                ),
                 member: self.owner.clone(),
                 role: serde_json::from_value(json!(role))?,
                 generation: request.session["group_role"]["generation"]
@@ -565,16 +572,16 @@ impl<P: Parent> Actor<P> {
     /// Whether the item settles without a parent call, and how. The checks
     /// run in this order; the first that applies decides.
     fn quiet(&self, kind: &str, external: bool, request: &ParentRequest) -> Quiet {
-        if request.trigger["payload"]["role_version"].is_u64() && kind == "handoff" {
-            if request.session["group_pending"] == true
+        if request.trigger["payload"]["role_version"].is_u64()
+            && kind == "handoff"
+            && (request.session["group_pending"] == true
                 || request.trigger["payload"]["appointment"] != request.session["group_role"]
-                || request.trigger["payload"]["actions"] != request.session["group_actions"]
-            {
-                return Quiet::Settle {
-                    verdict: "observe: superseded role handoff",
-                    until: None,
-                };
-            }
+                || request.trigger["payload"]["actions"] != request.session["group_actions"])
+        {
+            return Quiet::Settle {
+                verdict: "observe: superseded role handoff",
+                until: None,
+            };
         }
         if kind == "obligation_due"
             && request.trigger["ref"]

@@ -74,6 +74,14 @@ impl Local {
     }
     fn update(&mut self, c: &mut ContextTx, g: Group) -> Result<()> {
         let user = &c.config.owner.slack_user;
+        if self.group.as_ref().is_some_and(|old| {
+            old.members.contains_key(user)
+                && (old.members.get(user) != g.members.get(user) || (!old.closed && g.closed))
+        }) {
+            // The supervisor consumes these durable stop requests before the next
+            // actor sweep. A role change also fences late results from these jobs.
+            c.u.queue_worker_stops(&[c.thread.to_owned()], c.now, false)?;
+        }
         let after = g.actions_for(user);
         if !self
             .pending
@@ -368,6 +376,7 @@ pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Res
             .values()
             .any(|p| matches!(p.body, Body::Request { .. })));
         r.session["group_authority"] = json!(l.authority);
+        r.session["group_epoch"] = json!(l.epoch);
         r.session["group"] = json!(g);
         r.session["group_actions"] = json!(g.actions_for(user));
         r.session["group_ready"] = json!(l.ready);

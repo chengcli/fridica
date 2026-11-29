@@ -129,6 +129,10 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
     let owner = c.config.owner.slack_user.as_str();
     match p.body {
         Body::Hello if sender == l.authority => {
+            if l.group.is_none() && c.u.jobs_running(c.thread)? {
+                // Leave the invitation outstanding until legacy work finishes.
+                return Ok(());
+            }
             if l.group.is_none() && !l.pending.values().any(|p| matches!(p.body, Body::Ready)) {
                 l.send(c, sender, Body::Ready)?;
             }
@@ -246,4 +250,38 @@ pub(crate) fn deliverable(u: &mut dyn Unit, post: &fridica_core::delivery::Post)
     Ok(thread.control == "active"
         && thread.driver != "external"
         && ctx["role_state"][0]["epoch"] == packet.epoch)
+}
+
+/// Seal the delivery ledger without inserting a private control into channel message history.
+pub(crate) fn confirm_delivery(
+    u: &mut dyn Unit,
+    claim: &fridica_core::delivery::ClaimedPost,
+    call: i64,
+    reference: &str,
+    now: f64,
+) -> Result<fridica_core::store::PostOutcome> {
+    use fridica_core::{delivery::DeliveryOutcome, store::PostOutcome};
+    let raw = DeliveryOutcome::Sent {
+        reference: reference.into(),
+    };
+    let current = u.thread_posts(&claim.post.session_id)?.iter().any(|row| {
+        row.id == claim.id && row.state == "sending" && row.attempts == i64::from(claim.attempt)
+    });
+    if !current {
+        u.record(
+            "delivery_late",
+            now,
+            &json!({"claim":claim,"result":raw}).to_string(),
+            true,
+        )?;
+        return Ok(PostOutcome::Stale);
+    }
+    u.confirm_post(claim.id, reference, now)?;
+    u.complete(call, true)?;
+    let event = json!({
+        "outbox_id":claim.id, "attempt":claim.attempt,
+        "result":{"outcome":"sent","reference":reference}, "raw_result":raw
+    });
+    u.record("delivery", now, &event.to_string(), true)?;
+    Ok(PostOutcome::Sent)
 }

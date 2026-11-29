@@ -6879,6 +6879,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
     ],false,Arc::new(NoJobIo),"",None,"UOWNER",&["UWORK","UREVIEW"]).await;
     let worker = Harness::with_identity(
         vec![
+            json!({"delegations":[{"brief":"Check the paper at revision A","machine":"local","workspace":"project"}]}),
             action(json!({"op":"submit","id":"paper","revision":"A","evidence":"first draft"})),
             action(json!({"op":"submit","id":"paper","revision":"B","evidence":"corrected draft"})),
         ],
@@ -6906,7 +6907,12 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         let accounts = [&manager, &worker, &reviewer];
         let mut delivered = 0;
         for h in accounts {
-            h.runtime.pass().await.unwrap();
+            let progress = h.runtime.pass().await.unwrap();
+            if progress.started > 0 {
+                assert_eq!(h.config.owner.slack_user, "UWORK");
+                h.finish(1, 1).await;
+                h.runtime.pass().await.unwrap();
+            }
             let calls = std::mem::take(&mut *h.sink.calls.lock().unwrap());
             for call in calls {
                 assert_eq!(call.post.meta.as_ref().unwrap()["kind"], "role_dm");
@@ -6933,6 +6939,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         }
     }
     assert!(restarted);
+    assert_eq!(worker.scalar("SELECT json_extract(payload_json,'$.spec.appointment.role') FROM replay_events WHERE kind='worker_call'").await, "worker");
     for h in [&manager, &worker, &reviewer] {
         let board: Value = serde_json::from_str(
             &h.scalar("SELECT json_extract(context_json,'$.role_state[0].group') FROM threads")
@@ -6942,6 +6949,13 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         assert_eq!(board["closed"], true, "{board}");
         assert_eq!(board["tasks"]["paper"]["revision"], "B");
         assert_eq!(board["tasks"]["paper"]["stage"], "accepted");
+        assert_eq!(
+            h.scalar(
+                "SELECT count(*)||'' FROM replay_events WHERE kind='delivery_call' AND complete=0"
+            )
+            .await,
+            "0"
+        );
         let calls = h.parent.calls.lock().unwrap().len();
         h.clock.set(950.);
         h.runtime.pass().await.unwrap();

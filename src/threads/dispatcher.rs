@@ -111,15 +111,20 @@ impl<D: Delivery> Dispatcher<D> {
             let mut progressed = false;
             for id in batch {
                 let now = self.clock.now();
-                let Some((post, obsolete)) = self
+                let Some((post, private_call, obsolete)) = self
                     .store
                     .transact(move |u| {
                         let Some(post) = u.claim_post(now, Some(id))? else {
                             return Ok(None);
                         };
-                        let obsolete = super::group::wire::private_notice(&post.post)
+                        let private_call = if super::group::wire::private_notice(&post.post) {
+                            Some(u.last_seq()?)
+                        } else {
+                            None
+                        };
+                        let obsolete = private_call.is_some()
                             && !super::group::wire::deliverable(u, &post.post)?;
-                        Ok(Some((post, obsolete)))
+                        Ok(Some((post, private_call, obsolete)))
                     })
                     .await?
                 else {
@@ -211,18 +216,12 @@ impl<D: Delivery> Dispatcher<D> {
                                 })?;
                             }
                         }
-                        if crate::threads::group::wire::private_notice(p) {
-                            if let DeliveryOutcome::Sent { reference } = &result {
-                                if u.thread_posts(&p.session_id)?.iter().any(|row| {
-                                    row.id == post.id
-                                        && row.state == "sending"
-                                        && row.attempts == i64::from(post.attempt)
-                                }) {
-                                    u.confirm_post(post.id, reference, now)?;
-                                    return Ok(PostOutcome::Sent);
-                                }
-                                return Ok(PostOutcome::Stale);
-                            }
+                        if let (Some(call), DeliveryOutcome::Sent { reference }) =
+                            (private_call, &result)
+                        {
+                            return super::group::wire::confirm_delivery(
+                                u, &post, call, reference, now,
+                            );
                         }
                         let outcome = u.finish_delivery(&post, &result, &owner, now)?;
                         if refused.is_empty()
