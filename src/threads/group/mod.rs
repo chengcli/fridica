@@ -307,14 +307,7 @@ pub(crate) fn start(c: &mut ContextTx, text: &str) -> Result<()> {
             && c.config.slack.may_delegate(&thread.channel.0),
         "thread outside delegation scope"
     );
-    let (roster, goal) = text
-        .split_once(" -- ")
-        .context("use group start @peer ... -- goal")?;
-    let invited = enrollment::command_peers(c.config, roster)?;
-    ensure!(
-        !goal.trim().is_empty() && goal.len() <= 1500,
-        "invalid group goal"
-    );
+    let (invited, goal) = enrollment::parse_start(&c.config.owner.slack_user, text)?;
     enrollment::invite(c, invited, goal.into())
 }
 pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
@@ -555,61 +548,4 @@ pub(crate) fn forget(u: &mut dyn Unit, thread: &str) -> Result<()> {
         patch["retired_role_epochs"][local.epoch] = json!(true);
     }
     u.patch_context(thread, &patch.to_string())
-}
-
-/// Upgrade a legacy manager thread only when every open assignee can be invited
-/// from this account. The original timers run throughout capability discovery.
-pub(crate) fn discover(c: &mut ContextTx) -> Result<()> {
-    if !Local::load(c.u, c.thread)?.epoch.is_empty() {
-        return Ok(());
-    }
-    let row = c.u.thread(c.thread)?.context("missing thread")?;
-    let context: Value = serde_json::from_str(&row.context_json)?;
-    let mut peers = BTreeSet::new();
-    let mut goals = Vec::new();
-    for project in context["projects"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(_, p)| p)
-        .filter(|p| p["status"] == "active")
-    {
-        let Some(assignments) = project["assignments"].as_object() else {
-            return Ok(());
-        };
-        let Ok(graph) = super::projects::graph::Graph::build(assignments) else {
-            return Ok(());
-        };
-        goals.push(project["goal"].as_str().unwrap_or(""));
-        for (id, a) in assignments {
-            if graph.verified.contains(id.as_str()) {
-                continue;
-            }
-            let member = a["owner"]
-                .as_str()
-                .unwrap_or("")
-                .trim_start_matches("<@")
-                .trim_end_matches('>');
-            if member == c.config.owner.slack_user {
-                continue;
-            }
-            if !c
-                .config
-                .slack
-                .configured_role_peers()
-                .iter()
-                .any(|p| p == member)
-            {
-                return Ok(());
-            }
-            peers.insert(member);
-        }
-    }
-    if !peers.is_empty() && peers.len() <= 12 {
-        let goal = goals.join("\n");
-        if !goal.is_empty() && goal.len() <= 1500 {
-            enrollment::invite(c, peers.into_iter().map(str::to_owned).collect(), goal)?;
-        }
-    }
-    Ok(())
 }

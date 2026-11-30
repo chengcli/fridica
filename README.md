@@ -342,13 +342,11 @@ strict versions, scoped authorization and durable no-replay receipts.
 
 A coordinated Slack thread has one manager. Each participating Slack account holds one role in that thread and can hold a different role elsewhere. The starter's daemon records appointments, assignments, submissions and review decisions. It remains the authority when the manager changes.
 
-To invite someone, the thread starter selects their Slack @mention in the root message or a reply. For example, “@Alex check the release and @Sam review it” invites Alex and Sam. The explicit command `!f group start @Alex @Sam -- Verify the release candidate` also works. The default setup uses the mentions directly. A group can invite up to 12 peers.
+To invite someone, the thread starter selects their Slack @mention in the root message or a reply. For example, “@Alex check the release and @Sam review it” invites Alex and Sam. The explicit command `!f group start @Alex @Sam -- Verify the release candidate` also works. A group can invite up to 12 peers.
 
 Each mentioned person's daemon checks the starter and the invitation against the original thread, then confirms by DM. The manager can appoint the first confirmed peer immediately. After one review interval (15 minutes by default), an unanswered invitation is marked **role unavailable** for that person in that thread. The check is private. A late confirmation enrolls the person, and a fresh mention can retry the invitation. Existing managed projects retain their previous workflow and timers until their unfinished assignments can migrate and outstanding jobs finish.
 
 Enable the project channel for delegation on each account. Install the Slack app with the `im:history` and `im:write` user scopes and the `message.im` user event. For a private channel, each account also needs access to that channel, the `groups:read` and `groups:history` user scopes, and the `message.groups` user event. Multiple threads can share a channel and the same DM conversation. Each control message identifies its originating thread and group.
-
-Omit `[slack].role_peers` for mention-based enrollment. An explicit list restricts eligible accounts and preserves discovery from existing managed assignments. Set `role_peers = []` to disable role coordination on that installation. Older installations can keep their existing configuration.
 
 The manager appoints members and assigns work. A worker submits an artifact revision with evidence. When an assignment names a reviewer, the reviewer accepts that revision or requests a fix. Appointing a successor as manager transfers the outgoing manager into the successor's previous role (worker for a first appointment). The thread starter can issue an owner instruction to recover a stalled appointment.
 

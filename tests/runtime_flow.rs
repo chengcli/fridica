@@ -224,7 +224,7 @@ impl Harness {
             machines,
             machine_load,
             "UOWNER",
-            ("CROOM", Some(&[])),
+            "CROOM",
         )
         .await
     }
@@ -235,17 +235,15 @@ impl Harness {
         machines: &str,
         machine_load: Option<Arc<fridica::machines::probe::Monitor>>,
         owner: &str,
-        (channel, peers): (&str, Option<&[&str]>),
+        channel: &str,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
-        let role_config = peers.map_or_else(String::new, |ids| format!("role_peers={ids:?}"));
         let source = format!(
             r#"
 [owner]
 slack_user="{owner}"
 [slack]
-{role_config}
 workspace="TTEAM"
 channels=["{channel}"]
 [machines.local]
@@ -6867,6 +6865,22 @@ async fn deliver_role(dest: &Harness, envelope: &Value) {
         .unwrap();
 }
 
+async fn post_group_invitation(accounts: &[&Harness], text: &str) {
+    let message = json!({"type":"events_api","envelope_id":"invite","payload":{
+        "type":"event_callback","event_id":"group-invite","team_id":"TTEAM","event":{
+            "type":"message","channel":"CROOM","ts":"100.2","thread_ts":"100.1","user":"UOWNER","text":text
+        }
+    }});
+    for account in accounts {
+        deliver_role(account, &message).await;
+        account.runtime.pass().await.unwrap();
+        if account.config.owner.slack_user != "UOWNER" {
+            assert!(account.parent.calls.lock().unwrap().is_empty());
+            assert!(account.sink.calls.lock().unwrap().is_empty());
+        }
+    }
+}
+
 #[tokio::test]
 async fn thread_roles_move_work_across_accounts_without_advancing_time() {
     fn action(a: Value) -> Value {
@@ -6877,7 +6891,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         action(json!({"op":"appoint","member":"UREVIEW","role":"reviewer"})),
         action(json!({"op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]})),
         action(json!({"op":"close","evidence":"revision B passed independent review"})),
-    ],false,Arc::new(NoJobIo),"",None,"UOWNER",("CROOM",Some(&["UWORK","UREVIEW"]))).await;
+    ],false,Arc::new(NoJobIo),"",None,"UOWNER","CROOM").await;
     let worker = Harness::with_identity(
         vec![
             json!({"delegations":[{"brief":"Check the paper at revision A","machine":"local","workspace":"project"}]}),
@@ -6889,19 +6903,21 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         "",
         None,
         "UWORK",
-        ("CROOM", Some(&["UOWNER"])),
+        "CROOM",
     )
     .await;
     let reviewer=Harness::with_identity(vec![
         action(json!({"op":"review","id":"paper","revision":"A","accept":false,"findings":"fix reference"})),
         action(json!({"op":"review","id":"paper","revision":"B","accept":true,"findings":"verified reference"})),
-    ],false,Arc::new(NoJobIo),"",None,"UREVIEW",("CROOM",Some(&["UOWNER"]))).await;
+    ],false,Arc::new(NoJobIo),"",None,"UREVIEW","CROOM").await;
     for h in [&manager, &worker, &reviewer] {
         h.open_project_thread().await;
     }
-    manager
-        .project_instruction("group start UWORK UREVIEW -- Verify the paper")
-        .await;
+    post_group_invitation(
+        &[&manager, &worker, &reviewer],
+        "!f group start <@UWORK> <@UREVIEW> -- Verify the paper",
+    )
+    .await;
     let mut manager = manager;
     let mut restarted = false;
     for _ in 0..30 {
@@ -6974,12 +6990,11 @@ async fn thread_roles_clock_retries_a_lost_invitation_after_restart_without_a_mo
         "",
         None,
         "UOWNER",
-        ("CROOM", Some(&["UWORK"])),
+        "CROOM",
     )
     .await;
     h.open_project_thread().await;
-    h.project_instruction("group start UWORK -- test recovery")
-        .await;
+    post_group_invitation(&[&h], "!f group start <@UWORK> -- test recovery").await;
     let first = h.sink.calls.lock().unwrap().pop().unwrap();
     let h = h.restart().await;
     h.clock.set(919.);
@@ -7017,19 +7032,11 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
         "",
         None,
         "UOWNER",
-        ("CROOM", Some(&["UWORK"])),
+        "CROOM",
     )
     .await;
-    let worker = Harness::with_identity(
-        vec![],
-        false,
-        Arc::new(NoJobIo),
-        "",
-        None,
-        "UWORK",
-        ("CROOM", Some(&["UOWNER"])),
-    )
-    .await;
+    let worker =
+        Harness::with_identity(vec![], false, Arc::new(NoJobIo), "", None, "UWORK", "CROOM").await;
     for host in [&manager, &worker] {
         host.open_project_thread().await;
     }
@@ -7039,6 +7046,14 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
     let timer = details["timer"].as_str().unwrap();
     let timer_state = format!("SELECT state FROM obligations WHERE id='{timer}'");
     assert_eq!(manager.scalar(&timer_state).await, "open");
+    assert!(manager
+        .sink
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .all(|call| call.post.channel != "UWORK"));
+    post_group_invitation(&[&manager, &worker], "!f group start <@UWORK> -- Release").await;
     let hello = manager
         .sink
         .calls
@@ -7058,7 +7073,12 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
         altered["payload"]["event"][key] = json!(value);
         deliver_role(&worker, &altered).await;
     }
-    assert_eq!(worker.scalar("SELECT count(*)||'' FROM outbox").await, "0");
+    assert_eq!(
+        worker
+            .scalar("SELECT count(*)||'' FROM outbox WHERE channel='UOWNER'")
+            .await,
+        "0"
+    );
     deliver_role(&worker, &envelope).await;
     worker.runtime.pass().await.unwrap();
     let replies = std::mem::take(&mut *worker.sink.calls.lock().unwrap());
@@ -7126,7 +7146,7 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
             "",
             None,
             owner,
-            ("GPRIVATE", None),
+            "GPRIVATE",
         )
         .await
     }

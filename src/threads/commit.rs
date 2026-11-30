@@ -450,21 +450,6 @@ pub(super) async fn commit(
                 now,
                 rules.review_interval,
             )?;
-            if let Some(config) = rules.config.as_ref().filter(|cfg| {
-                !cfg.slack.configured_role_peers().is_empty()
-                    && request.session["project_manager"] == rules.owner
-                    && request.session["channel"]
-                        .as_str()
-                        .is_some_and(|ch| cfg.slack.may_delegate(ch))
-                    && (outcome.project.is_some() || request.trigger["kind"] == "project_review")
-            }) {
-                super::group::discover(&mut super::group::ContextTx {
-                    u,
-                    thread: &session,
-                    config,
-                    now,
-                })?;
-            }
             u.queue_worker_controls(request, &decision.worker_control, now)?;
             if is_result(request) {
                 let jobs: Vec<Option<String>> = request.trigger["results"]

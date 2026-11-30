@@ -1,7 +1,7 @@
 //! Send coordination controls to thread-authorized one-to-one conversations.
 use super::web::Failure;
 use crate::{
-    config::Config,
+    config::{loader::slack_id, Config},
     core::{delivery::ClaimedPost, ids::ThreadId},
     threads::group::wire::{Packet, PREFIX},
 };
@@ -75,7 +75,8 @@ impl Private {
             || packet.to != p.channel
             || packet.to == scope.owner
             || !scope.channel(&thread.channel.0)
-            || !self.slack.allows_role_peer(&packet.to)
+            || !self.slack.may_delegate(&thread.channel.0)
+            || !slack_id(&packet.to, "UW")
         {
             return Err(Failure::Scope);
         }
@@ -84,7 +85,7 @@ impl Private {
             .await?;
         let channel = data["channel"]["id"]
             .as_str()
-            .filter(|s| crate::config::loader::slack_id(s, "D"))
+            .filter(|s| slack_id(s, "D"))
             .ok_or(Failure::InvalidResponse)?;
         let text = format!(
             "{PREFIX}{}",

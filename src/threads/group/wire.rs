@@ -1,6 +1,6 @@
 //! Authenticated private Slack transport. Control contents never enter ordinary message intake.
 use super::*;
-use crate::core::ids::ThreadId;
+use crate::{config::loader::slack_id, core::ids::ThreadId};
 pub const PREFIX: &str = "fridica.group.v1 ";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(
@@ -38,8 +38,8 @@ pub(crate) struct Packet {
 }
 pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     ensure!(
-        c.config.slack.allows_role_peer(&p.to) && p.to != c.config.owner.slack_user,
-        "unconfigured coordination peer"
+        slack_id(&p.to, "UW") && p.to != c.config.owner.slack_user,
+        "invalid coordination recipient"
     );
     let mut post = crate::threads::posts::post(
         format!("role-dm:{}", uuid::Uuid::new_v4()),
@@ -71,7 +71,7 @@ pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet
         return None;
     }
     let sender = e["user"].as_str()?;
-    if !config.slack.allows_role_peer(sender) || sender == config.owner.slack_user {
+    if !slack_id(sender, "UW") || sender == config.owner.slack_user {
         return None;
     }
     let raw = e["text"].as_str()?.strip_prefix(PREFIX)?;
@@ -116,7 +116,7 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
             c.u.thread_messages(c.thread, -1)?
                 .into_iter()
                 .find(|m| m.ts == view.root_ts);
-        if (c.config.slack.role_peers.is_none() && ctx["role_mention_from"] != sender)
+        if ctx["role_mention_from"] != sender
             || !starter.is_some_and(|m| m.sender == sender)
             || (!l.epoch.is_empty() && l.epoch != p.epoch)
         {

@@ -140,8 +140,10 @@ pub(crate) fn intake_tx(
         return Ok(None);
     }
     u.open_thread(&session, &msg.workspace, &msg.channel, root, created)?;
+    // The channel ledger (#108): what this message refers to.
+    u.record_links(&msg.workspace, &msg.channel, &session, &msg.text, created)?;
     if let Some(config) = enrollment {
-        crate::threads::group::observe_mentions(
+        if crate::threads::group::observe_mentions(
             &mut crate::threads::group::ContextTx {
                 u,
                 config,
@@ -149,10 +151,10 @@ pub(crate) fn intake_tx(
                 now,
             },
             &msg,
-        )?;
+        )? {
+            return Ok(None);
+        }
     }
-    // The channel ledger (#108): what this message refers to.
-    u.record_links(&msg.workspace, &msg.channel, &session, &msg.text, created)?;
     if let Intake::OwnerInstruction(text) = route {
         let client_id = format!("slack-{}", msg.ts.replace('.', "-"));
         return match crate::threads::controls::instruct_tx(
