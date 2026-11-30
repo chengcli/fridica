@@ -33,7 +33,7 @@ pub(super) fn reported(status: &str, legacy_finished: Option<bool>) -> &'static 
 }
 
 #[derive(Serialize)]
-pub(super) struct Graph<'a> {
+pub(crate) struct Graph<'a> {
     pub status: BTreeMap<&'a str, &'static str>,
     pub ready: BTreeSet<&'a str>,
     pub blocked_by: BTreeMap<&'a str, Vec<&'a str>>,

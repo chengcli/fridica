@@ -51,6 +51,30 @@ impl Receiver {
             return Ok(None);
         }
         let payload = &envelope["payload"];
+        if !self.observe_only && kind == "events_api" {
+            if let Some((sender, packet)) =
+                crate::threads::group::wire::decode(&self.config, payload)
+            {
+                let config = self.config.clone();
+                let thread = packet.thread.clone();
+                let now = self.clock.now();
+                self.store
+                    .transact(move |u| {
+                        crate::threads::group::wire::receive(
+                            &mut crate::threads::group::ContextTx {
+                                u,
+                                config: &config,
+                                thread: &thread,
+                                now,
+                            },
+                            &sender,
+                            packet,
+                        )
+                    })
+                    .await?;
+                return Ok(Some(Acknowledgement { envelope_id: id }));
+            }
+        }
         let scoped = self.scoped(payload);
         let message = (kind == "events_api" && scoped)
             .then(|| normalize(payload, "socket"))
@@ -58,6 +82,7 @@ impl Receiver {
         let instruction = message
             .as_ref()
             .and_then(|msg| self.owner_instruction(msg, &payload["event"]));
+        let enrollment = self.can_enroll(&payload["event"]);
         let dropped = kind == "events_api"
             && scoped
             && message.is_none()
@@ -82,7 +107,7 @@ impl Receiver {
             u.record("slack_envelope",now,&record.to_string(),true)?;
             if let Some(message) = message {
                 let route = instruction.map_or(attention::Intake::Message, attention::Intake::OwnerInstruction);
-                attention::intake_tx(u,message,&config.owner.slack_user,now,config.attention.mention_grace,&obligation,route)?;
+                attention::intake_tx(u,message,&config.owner.slack_user,now,config.attention.mention_grace,&obligation,(route,enrollment.then_some(config.as_ref())))?;
             }
             if dropped {
                 u.note("slack_dropped_mention",&json!({"event_id":record["envelope"]["payload"]["event_id"],"reason":"unsupported_message"}).to_string(),now)?;
@@ -91,6 +116,17 @@ impl Receiver {
         }).await?;
         Ok(Some(Acknowledgement { envelope_id: id }))
     }
+    pub(crate) fn can_enroll(&self, event: &serde_json::Value) -> bool {
+        !self.observe_only
+            && event["bot_id"].is_null()
+            && event["app_id"].is_null()
+            && event["edited"].is_null()
+            && event["metadata"].is_null()
+            && event["channel"]
+                .as_str()
+                .is_some_and(|ch| self.config.slack.may_delegate(ch))
+    }
+
     pub(crate) fn owner_instruction(
         &self,
         msg: &attention::Message,

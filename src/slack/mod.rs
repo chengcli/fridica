@@ -5,6 +5,7 @@ pub mod ingress;
 pub mod journal;
 pub mod links;
 pub mod names;
+mod private;
 pub mod receiver;
 pub mod socket;
 pub mod web;

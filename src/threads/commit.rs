@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 pub(super) struct Outcome {
     pub(super) request: ParentRequest,
     pub(super) decision: Decision,
+    pub(super) group_action: Option<super::group::Action>,
     pub(super) project: Option<super::projects::Command>,
     pub(super) work: super::delegation::Work,
     pub(super) calls: Vec<Call>,
@@ -27,6 +28,7 @@ pub(super) struct Outcome {
 }
 /// The actor's settings a commit applies.
 pub(super) struct Rules {
+    pub(super) config: Option<std::sync::Arc<crate::config::Config>>,
     pub(super) owner: String,
     pub(super) now: f64,
     /// The wait or no-progress streak that opens a signal.
@@ -82,7 +84,8 @@ fn superseded(
         .fold(f64::NEG_INFINITY, f64::max);
     let Arrival { arrived, reread } =
         u.arrival(session, id, seen.is_finite().then_some(seen), owner)?;
-    Ok(Some(version) != request.session["version"].as_i64()
+    Ok(!super::group::current(u, request)?
+        || Some(version) != request.session["version"].as_i64()
         || !active
         || result_stale
         || notes_changed
@@ -361,10 +364,12 @@ pub(super) async fn commit(
                     return Ok(Step::Deferred);
                 }
             }
+            let internal = request.trigger["payload"]["role_version"].is_u64()
+                && request.session["group"].is_object();
             let mut progress = Progress {
                 waiting: request.session["wait_streak"].as_i64().unwrap_or(0),
                 quiet: request.session["no_progress"].as_i64().unwrap_or(0)
-                    + i64::from(request.trigger["kind"] != "project_review"),
+                    + i64::from(!internal && request.trigger["kind"] != "project_review"),
                 status: request.session["status"]
                     .as_str()
                     .unwrap_or("new")
@@ -416,6 +421,22 @@ pub(super) async fn commit(
             // successful turn with no text still delivers its approved files.
             if decision.reply.as_ref().is_none_or(|r| r.send) {
                 files.queue(u, request, posted, &session, id, now)?;
+            }
+            if let Some(a) = &outcome.group_action {
+                progress.quiet = 0;
+                super::group::propose(
+                    &mut super::group::ContextTx {
+                        u,
+                        thread: &session,
+                        config: rules
+                            .config
+                            .as_deref()
+                            .context("missing coordination config")?,
+                        now,
+                    },
+                    request,
+                    a.clone(),
+                )?;
             }
             let work = &outcome.work;
             u.add_workers(&work.workers, now)?;
@@ -494,13 +515,17 @@ pub(super) async fn commit(
                 .collect();
             u.open_asks(&session, &asks, now)?;
             let signal = rules.signal as i64;
-            if request.trigger["kind"] != "project_review"
+            if !internal
+                && request.trigger["kind"] != "project_review"
                 && (progress.waiting == signal || progress.quiet == signal)
             {
                 let key = format!("streak:{session}:{id}");
                 u.open_streak_signal(&key, &session, &json!({"inbox_id":id}).to_string(), now)?;
             }
             let mut action = serde_json::to_value(decision)?;
+            if let Some(a) = &outcome.group_action {
+                action["group_action"] = json!(a);
+            }
             if let Some(project) = &outcome.project {
                 action["manage_project"] = json!(project);
             }
