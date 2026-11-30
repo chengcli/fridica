@@ -1063,7 +1063,8 @@ dependencies = [
 [[package]]
 name = "fridica-agent"
 version = "0.5.0"
-source = "git+https://github.com/chengcli/fridica-agent.git?rev=ad4c8b7c4a14034019d173c1ce2d3dd3782f93d9#ad4c8b7c4a14034019d173c1ce2d3dd3782f93d9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce13dc8464b6b9ba953de4a525dee3eedd3786da4f1848224c90197c7204fcdd"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

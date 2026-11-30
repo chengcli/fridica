@@ -18,7 +18,7 @@ path = "src/bin/fridica.rs"
 [dependencies]
 fridica-core = { version = "0.6.2", features = ["native-secrets"] }
 fridica-store-sqlite = "0.4.0"
-fridica-agent = { version = "0.5.0", git = "https://github.com/chengcli/fridica-agent.git", rev = "ad4c8b7c4a14034019d173c1ce2d3dd3782f93d9", features = ["github", "alphaxiv", "scix", "overleaf"] }
+fridica-agent = { version = "0.5.0", features = ["github", "alphaxiv", "scix", "overleaf"] }
 fridica-slack = "0.2.3"
 anyhow = "1"
 base64 = "0.22"
