@@ -1,7 +1,7 @@
 //! A thread's starter owns its state. Replicas receive numbered snapshots and
 //! submit conditional transitions. State and outgoing requests commit together.
 mod enrollment;
-pub(crate) use enrollment::observe_mentions;
+pub(crate) use enrollment::{observe_message, Enrollment};
 mod state;
 pub(crate) mod wire;
 use crate::{config::Config, core::parent::ParentRequest};
@@ -26,6 +26,9 @@ pub(crate) struct Local {
     unavailable: BTreeSet<String>,
     #[serde(default)]
     waiting_for_jobs: bool,
+    /// App-started threads appoint their manager even before any peer is ready.
+    #[serde(default)]
+    manager_pending: bool,
     goal: String,
     #[serde(default)]
     receipts: BTreeMap<String, bool>,
@@ -66,7 +69,7 @@ impl Local {
                 || self.waiting_for_jobs
                 || (self.authority == c.config.owner.slack_user
                     && self.group.is_none()
-                    && !self.ready.is_empty())
+                    && (self.manager_pending || !self.ready.is_empty()))
                 || self.group.as_ref().is_some_and(|g| !g.closed))
         {
             let id = format!("{TIMER}{}", uuid::Uuid::new_v4());
@@ -175,7 +178,7 @@ fn wake(c: &mut ContextTx, g: &Group, from_clock: bool) -> Result<()> {
     )
 }
 fn activate(c: &mut ContextTx, l: &mut Local) -> Result<()> {
-    if l.ready.is_empty() || l.group.is_some() {
+    if l.group.is_some() || (!l.manager_pending && l.ready.is_empty()) {
         return Ok(());
     }
     if c.u.jobs_running(c.thread)? {
@@ -195,6 +198,7 @@ fn activate(c: &mut ContextTx, l: &mut Local) -> Result<()> {
     for timer in timers {
         answer(c, &timer)?;
     }
+    l.manager_pending = false;
     l.update(c, g)
 }
 fn migrate(ctx: &Value, peers: &BTreeSet<String>, g: &mut Group) -> Result<Option<Vec<String>>> {
@@ -308,7 +312,7 @@ pub(crate) fn start(c: &mut ContextTx, text: &str) -> Result<()> {
         "thread outside delegation scope"
     );
     let (invited, goal) = enrollment::parse_start(&c.config.owner.slack_user, text)?;
-    enrollment::invite(c, invited, goal.into())
+    enrollment::invite(c, invited, goal.into(), Enrollment::Member)
 }
 pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
     let mut l = Local::load(c.u, c.thread)?;
@@ -317,7 +321,7 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
     }
     answer(c, id)?;
     l.timer = None;
-    if l.authority == c.config.owner.slack_user && !l.invited.is_empty() && l.group.is_none() {
+    if l.authority == c.config.owner.slack_user && l.group.is_none() {
         activate(c, &mut l)?;
     }
     // Retry a lost Hello once at the deadline. A late Ready still counts.

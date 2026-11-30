@@ -57,7 +57,8 @@ pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     c.u.queue_post(&post, c.now)?;
     Ok(())
 }
-/// Reject edits, bot messages and other event shapes before reading their contents.
+/// Slack user-token posts can carry both an app ID and a bot ID. The sender is
+/// always the event's Slack member, checked against the thread in receive().
 pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet)> {
     let e = &payload["event"];
     if payload["team_id"] != config.slack.workspace
@@ -65,7 +66,7 @@ pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet
         || e["channel_type"] != "im"
         || !e["channel"].as_str()?.starts_with('D')
         || !e["subtype"].is_null()
-        || !e["bot_id"].is_null()
+        || (!e["bot_id"].is_null() && !e["app_id"].as_str().is_some_and(|id| slack_id(id, "A")))
         || !e["edited"].is_null()
     {
         return None;
