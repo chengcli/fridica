@@ -328,6 +328,60 @@ impl History for FakeHistory {
         })
     }
 }
+
+#[tokio::test]
+async fn app_started_manager_survives_catchup_overlap_and_subsequent_posts() {
+    async fn role_state(store: &Store, root: &'static str) -> Value {
+        let context: Value = store
+            .call(move |c| {
+                let sql = "SELECT context_json FROM threads WHERE root_ts=?";
+                Ok(c.query_row(sql, [root], |row| row.get(0))?)
+            })
+            .await
+            .unwrap();
+        context["role_state"][0].clone()
+    }
+
+    let h = Harness::new().await;
+    h.clock.set(105.);
+    let mut root = payload("100.1", "Coordinate this release");
+    root["event"]["user"] = json!("UOWNER");
+    root["event"]["app_id"] = json!("A1");
+    root["event"]["bot_id"] = json!("B1");
+    let history = Arc::new(FakeHistory::default());
+    history.responses.lock().unwrap().push_back(Ok(json!({
+        "ok":true,"messages":[root["event"]]
+    })));
+    Catchup::new(h.receiver.clone(), history, Duration::from_secs(1))
+        .unwrap()
+        .run(60., None)
+        .await
+        .unwrap();
+    let state = role_state(&h.store, "100.1").await;
+    assert_eq!(state["group"]["members"]["UOWNER"]["role"], "manager");
+    assert_eq!(state["invited"], json!([]));
+    assert_eq!(state["group"]["goal"], "Coordinate this release");
+    h.receiver.receive(&envelope(root.clone())).await.unwrap();
+    let mut followup = root.clone();
+    followup["event_id"] = json!("followup");
+    followup["event"]["ts"] = json!("100.2");
+    followup["event"]["thread_ts"] = json!("100.1");
+    followup["event"]["text"] = json!("Another app post <@UPEER>");
+    h.receiver.receive(&envelope(followup)).await.unwrap();
+    assert_eq!(role_state(&h.store, "100.1").await, state);
+
+    // Only the account that started a thread can initialize its manager.
+    h.receiver
+        .receive(&envelope(payload("101.1", "Alice's thread")))
+        .await
+        .unwrap();
+    root["event_id"] = json!("other-thread");
+    root["event"]["ts"] = json!("101.2");
+    root["event"]["thread_ts"] = json!("101.1");
+    h.receiver.receive(&envelope(root)).await.unwrap();
+    assert!(role_state(&h.store, "101.1").await.is_null());
+}
+
 async fn projection(store: &Store) -> Value {
     store.call(|c| {
         let mut result=json!({});

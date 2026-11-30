@@ -7191,12 +7191,14 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
         "Check release <@UWORK> <@ULEGACY> `<@UCODE>`",
     );
     let second = event("101.1", None, "UOWNER", "Prepare docs");
-    let tag = event(
+    let mut tag = event(
         "101.2",
         Some("101.1"),
         "UOWNER",
         "Please review <@UWORK|Alice> <!channel>",
     );
+    tag["payload"]["event"]["app_id"] = json!("A1");
+    tag["payload"]["event"]["bot_id"] = json!("B1");
     for h in [&manager, &worker] {
         for msg in [&first, &second, &tag, &tag] {
             deliver_role(h, msg).await;
@@ -7251,10 +7253,13 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
     packet["thread"] = json!(release.post.session_id);
     crossed.post.text = packet.to_string();
     deliver_role(&manager, &role_envelope(&worker, &crossed)).await;
-    for root in ["100.1", "101.1"] {
-        assert!(state(&manager, root).await["group"].is_null());
-    }
-    let docs_packet = role_envelope(&worker, docs);
+    assert!(state(&manager, "100.1").await["group"].is_null());
+    let initial = state(&manager, "101.1").await;
+    assert_eq!(initial["group"]["members"]["UOWNER"]["role"], "manager");
+    assert_eq!(initial["ready"], json!([]));
+    let mut docs_packet = role_envelope(&worker, docs);
+    docs_packet["payload"]["event"]["app_id"] = json!("A2");
+    docs_packet["payload"]["event"]["bot_id"] = json!("B2");
     deliver_role(&manager, &docs_packet).await;
     deliver_role(&manager, &docs_packet).await;
     assert_eq!(state(&manager, "101.1").await["ready"], json!(["UWORK"]));

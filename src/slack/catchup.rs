@@ -102,8 +102,10 @@ impl<H: History> Catchup<H> {
                         attention::Intake::Catchup(cutoff),
                         attention::Intake::OwnerInstruction,
                     );
-                    let enrollment =
-                        timestamp >= cutoff && self.receiver.can_enroll(&payload["event"]);
+                    let enrollment = self
+                        .receiver
+                        .enrollment(&payload["event"])
+                        .filter(|_| timestamp >= cutoff);
                     prepared.push((
                         message,
                         self.receiver.ids.next("obligation"),
@@ -122,7 +124,7 @@ impl<H: History> Catchup<H> {
             let added = self.receiver.store.transact(move |u| {
                 let mut added = 0;
                 for (message,id,route,enrollment) in prepared {
-                    if attention::intake_tx(u,message,&config.owner.slack_user,now,config.attention.mention_grace,&id,(route,enrollment.then_some(config.as_ref())))?.is_some() { added+=1; }
+                    if attention::intake_tx(u,message,&config.owner.slack_user,now,config.attention.mention_grace,&id,(route,enrollment.map(|kind| (config.as_ref(), kind))))?.is_some() { added+=1; }
                 }
                 // A root Slack refuses (e.g. deleted) is skipped, once per root,
                 // so it cannot stall the watermark.
