@@ -59,12 +59,16 @@ fn self_pings<'a>(
     text: &'a str,
     owner: &'a str,
 ) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    member_tags(text).filter_map(move |(id, range)| (id == owner).then_some(range))
+}
+
+pub(super) fn member_tags(text: &str) -> impl Iterator<Item = (&str, std::ops::Range<usize>)> {
     static TOKENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"```[\s\S]*?```|`[^`]*`|<@([UW][A-Z0-9]+)(?:\|[^>\n]*)?>").unwrap()
     });
     TOKENS
         .captures_iter(text)
-        .filter_map(move |tag| (tag.get(1)?.as_str() == owner).then(|| tag.get(0).unwrap().range()))
+        .filter_map(|tag| Some((tag.get(1)?.as_str(), tag.get(0)?.range())))
 }
 
 pub(super) fn check_manager_reply(

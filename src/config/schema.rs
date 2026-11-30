@@ -18,8 +18,8 @@ pub struct Owner {
 pub struct Slack {
     pub workspace: String,
     pub channels: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub role_peers: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role_peers: Option<Vec<String>>,
     pub delegate_channels: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub app_token: Option<fridica_core::secret::KeyringRef>,
@@ -35,7 +35,7 @@ impl Default for Slack {
         Self {
             workspace: String::new(),
             channels: vec![],
-            role_peers: vec![],
+            role_peers: None,
             delegate_channels: None,
             app_token: None,
             user_token: None,
@@ -47,6 +47,18 @@ impl Default for Slack {
     }
 }
 impl Slack {
+    pub(crate) fn allows_role_peer(&self, member: &str) -> bool {
+        super::loader::slack_id(member, "UW")
+            && self
+                .role_peers
+                .as_ref()
+                .is_none_or(|peers| peers.iter().any(|p| p == member))
+    }
+
+    pub(crate) fn configured_role_peers(&self) -> &[String] {
+        self.role_peers.as_deref().unwrap_or_default()
+    }
+
     pub fn may_delegate(&self, channel: &str) -> bool {
         self.delegate_channels
             .as_ref()

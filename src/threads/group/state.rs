@@ -37,6 +37,8 @@ pub struct Group {
     pub goal: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_criteria: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub role_unavailable: BTreeSet<String>,
     pub manager: String,
     pub members: BTreeMap<String, Member>,
     pub tasks: BTreeMap<String, Assignment>,
@@ -83,6 +85,7 @@ impl Group {
             version: 1,
             goal,
             project_criteria: BTreeMap::new(),
+            role_unavailable: BTreeSet::new(),
             manager: manager.into(),
             members: BTreeMap::from([(
                 manager.into(),

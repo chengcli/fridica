@@ -32,7 +32,12 @@ impl From<WebClient> for SlackClient {
 }
 impl SlackClient {
     pub(crate) fn with_private(mut self, token: String, config: &Config) -> Result<Self, Failure> {
-        if !config.slack.role_peers.is_empty() {
+        if config
+            .slack
+            .role_peers
+            .as_ref()
+            .is_none_or(|peers| !peers.is_empty())
+        {
             self.1 = Some(Arc::new(super::private::Private::new(token, config)?));
         }
         Ok(self)

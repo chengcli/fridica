@@ -1,5 +1,7 @@
 //! A thread's starter owns its state. Replicas receive numbered snapshots and
 //! submit conditional transitions. State and outgoing requests commit together.
+mod enrollment;
+pub(crate) use enrollment::observe_mentions;
 mod state;
 pub(crate) mod wire;
 use crate::{config::Config, core::parent::ParentRequest};
@@ -18,6 +20,12 @@ pub(crate) struct Local {
     epoch: String,
     invited: BTreeSet<String>,
     ready: BTreeSet<String>,
+    #[serde(default)]
+    deadlines: BTreeMap<String, f64>,
+    #[serde(default)]
+    unavailable: BTreeSet<String>,
+    #[serde(default)]
+    waiting_for_jobs: bool,
     goal: String,
     #[serde(default)]
     receipts: BTreeMap<String, bool>,
@@ -54,7 +62,11 @@ impl Local {
     fn clock(&mut self, c: &mut ContextTx) -> Result<()> {
         if self.timer.is_none()
             && (!self.pending.is_empty()
-                || (self.group.is_none() && !self.invited.is_empty())
+                || !self.deadlines.is_empty()
+                || self.waiting_for_jobs
+                || (self.authority == c.config.owner.slack_user
+                    && self.group.is_none()
+                    && !self.ready.is_empty())
                 || self.group.as_ref().is_some_and(|g| !g.closed))
         {
             let id = format!("{TIMER}{}", uuid::Uuid::new_v4());
@@ -64,7 +76,10 @@ impl Local {
                     id: id.clone(),
                     source: "{}".into(),
                     summary: "Internal role clock".into(),
-                    due: c.now + f64::from(c.config.state.project_review_interval_seconds),
+                    due: self.deadlines.values().copied().fold(
+                        c.now + f64::from(c.config.state.project_review_interval_seconds),
+                        f64::min,
+                    ),
                 }],
                 c.now,
             )?;
@@ -72,7 +87,14 @@ impl Local {
         }
         self.save(c.u, c.thread)
     }
-    fn update(&mut self, c: &mut ContextTx, g: Group) -> Result<()> {
+    fn refresh_roster(&mut self, c: &mut ContextTx) -> Result<()> {
+        if let Some(mut g) = self.group.clone().filter(|g| !g.closed) {
+            g.version += 1;
+            self.update(c, g)?;
+        }
+        Ok(())
+    }
+    fn update(&mut self, c: &mut ContextTx, mut g: Group) -> Result<()> {
         let user = &c.config.owner.slack_user;
         if self.group.as_ref().is_some_and(|old| {
             old.members.contains_key(user)
@@ -81,6 +103,15 @@ impl Local {
             // The supervisor consumes these durable stop requests before the next
             // actor sweep. A role change also fences late results from these jobs.
             c.u.queue_worker_stops(&[c.thread.to_owned()], c.now, false)?;
+        }
+        if self.authority == *user {
+            if g.closed {
+                self.deadlines.clear();
+                self.pending.retain(|_, p| !matches!(p.body, Body::Hello));
+            }
+            g.role_unavailable.clone_from(&self.unavailable);
+        } else {
+            self.unavailable.clone_from(&g.role_unavailable);
         }
         let after = g.actions_for(user);
         if !self
@@ -93,7 +124,11 @@ impl Local {
                     old.actions_for(user) != after || old.members.get(user) != g.members.get(user)
                 }))
         {
-            wake(c, &g, false)?;
+            let timeout = self
+                .group
+                .as_ref()
+                .is_some_and(|old| !g.role_unavailable.is_subset(&old.role_unavailable));
+            wake(c, &g, timeout)?;
         }
         if self.authority == *user {
             for peer in &self.ready.clone() {
@@ -140,7 +175,7 @@ fn wake(c: &mut ContextTx, g: &Group, from_clock: bool) -> Result<()> {
     )
 }
 fn activate(c: &mut ContextTx, l: &mut Local) -> Result<()> {
-    if l.ready != l.invited || l.group.is_some() {
+    if l.ready.is_empty() || l.group.is_some() {
         return Ok(());
     }
     if c.u.jobs_running(c.thread)? {
@@ -275,36 +310,12 @@ pub(crate) fn start(c: &mut ContextTx, text: &str) -> Result<()> {
     let (roster, goal) = text
         .split_once(" -- ")
         .context("use group start @peer ... -- goal")?;
-    let invited: BTreeSet<_> = roster
-        .split_whitespace()
-        .map(|id| id.trim_start_matches("<@").trim_end_matches('>').to_owned())
-        .collect();
+    let invited = enrollment::command_peers(c.config, roster)?;
     ensure!(
-        !invited.is_empty()
-            && invited.len() <= 12
-            && invited
-                .iter()
-                .all(|id| c.config.slack.role_peers.contains(id))
-            && !goal.trim().is_empty()
-            && goal.len() <= 1500,
-        "invalid group roster or goal"
+        !goal.trim().is_empty() && goal.len() <= 1500,
+        "invalid group goal"
     );
-    invite(c, invited, goal.into())
-}
-fn invite(c: &mut ContextTx, invited: BTreeSet<String>, goal: String) -> Result<()> {
-    let mut l = Local::load(c.u, c.thread)?;
-    ensure!(
-        l.epoch.is_empty(),
-        "thread already has a group or pending invitation"
-    );
-    l.authority = c.config.owner.slack_user.clone();
-    l.epoch = uuid::Uuid::new_v4().to_string();
-    l.invited = invited.clone();
-    l.goal = goal;
-    for peer in invited {
-        l.send(c, &peer, Body::Hello)?;
-    }
-    l.clock(c)
+    enrollment::invite(c, invited, goal.into())
 }
 pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
     let mut l = Local::load(c.u, c.thread)?;
@@ -316,8 +327,34 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
     if l.authority == c.config.owner.slack_user && !l.invited.is_empty() && l.group.is_none() {
         activate(c, &mut l)?;
     }
+    // Retry a lost Hello once at the deadline. A late Ready still counts.
     for p in l.pending.values() {
-        wire::queue(c, p)?;
+        if !matches!(p.body, Body::Hello) || l.deadlines.get(&p.to).is_none_or(|due| *due <= c.now)
+        {
+            wire::queue(c, p)?;
+        }
+    }
+    if l.waiting_for_jobs && !c.u.jobs_running(c.thread)? {
+        l.waiting_for_jobs = false;
+        l.send(c, &l.authority.clone(), Body::Ready)?;
+    }
+    if l.authority == c.config.owner.slack_user && l.group.as_ref().is_none_or(|g| !g.closed) {
+        let mut expired = false;
+        for peer in &l.invited {
+            if !l.ready.contains(peer)
+                && !l.unavailable.contains(peer)
+                && l.deadlines.get(peer).is_none_or(|due| *due <= c.now)
+            {
+                l.deadlines.remove(peer);
+                l.unavailable.insert(peer.clone());
+                expired = true;
+            }
+        }
+        l.pending
+            .retain(|_, p| !(matches!(p.body, Body::Hello) && l.unavailable.contains(&p.to)));
+        if expired {
+            l.refresh_roster(c)?;
+        }
     }
     if let Some(g) = &l.group {
         if !g.actions_for(&c.config.owner.slack_user).is_empty()
@@ -336,6 +373,7 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
 pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Result<()> {
     if let Some(ctx) = r.session["context"].as_object_mut() {
         ctx.remove("retired_role_epochs");
+        ctx.remove("role_mention_from");
     }
     let Some(state) = r.session["context"]
         .as_object_mut()
@@ -350,6 +388,7 @@ pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Res
     let l: Local = serde_json::from_value(state[0].clone())?;
     r.obligations
         .retain(|o| !o["id"].as_str().is_some_and(|id| id.starts_with(TIMER)));
+    r.session["group_unavailable"] = json!(l.unavailable);
     if let Some(g) = l.group {
         if let Some(results) = r.trigger["results"].as_array_mut() {
             let mut retired = Vec::new();
@@ -510,7 +549,8 @@ pub(crate) fn current(u: &mut dyn Unit, r: &ParentRequest) -> Result<bool> {
 
 pub(crate) fn forget(u: &mut dyn Unit, thread: &str) -> Result<()> {
     let local = Local::load(u, thread)?;
-    let mut patch = json!({"projects":null,"role_state":null,"role_jobs":null});
+    let mut patch =
+        json!({"projects":null,"role_state":null,"role_jobs":null,"role_mention_from":null});
     if !local.epoch.is_empty() {
         patch["retired_role_epochs"][local.epoch] = json!(true);
     }
@@ -553,7 +593,13 @@ pub(crate) fn discover(c: &mut ContextTx) -> Result<()> {
             if member == c.config.owner.slack_user {
                 continue;
             }
-            if !c.config.slack.role_peers.iter().any(|p| p == member) {
+            if !c
+                .config
+                .slack
+                .configured_role_peers()
+                .iter()
+                .any(|p| p == member)
+            {
                 return Ok(());
             }
             peers.insert(member);
@@ -562,7 +608,7 @@ pub(crate) fn discover(c: &mut ContextTx) -> Result<()> {
     if !peers.is_empty() && peers.len() <= 12 {
         let goal = goals.join("\n");
         if !goal.is_empty() && goal.len() <= 1500 {
-            invite(c, peers.into_iter().map(str::to_owned).collect(), goal)?;
+            enrollment::invite(c, peers.into_iter().map(str::to_owned).collect(), goal)?;
         }
     }
     Ok(())

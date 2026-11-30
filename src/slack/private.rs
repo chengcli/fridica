@@ -1,4 +1,4 @@
-//! Send coordination controls only to explicitly configured one-to-one conversations.
+//! Send coordination controls to thread-authorized one-to-one conversations.
 use super::web::Failure;
 use crate::{
     config::Config,
@@ -10,13 +10,13 @@ use serde_json::{json, Value};
 pub(super) struct Private {
     token: String,
     http: reqwest::Client,
-    peers: Vec<String>,
+    slack: crate::config::schema::Slack,
 }
 impl Private {
     pub(super) fn new(token: String, config: &Config) -> Result<Self, Failure> {
         Ok(Self {
             token,
-            peers: config.slack.role_peers.clone(),
+            slack: config.slack.clone(),
             http: reqwest::Client::builder()
                 .https_only(true)
                 .redirect(reqwest::redirect::Policy::none())
@@ -73,8 +73,9 @@ impl Private {
         if packet.thread != p.session_id
             || thread.workspace.0 != scope.workspace
             || packet.to != p.channel
+            || packet.to == scope.owner
             || !scope.channel(&thread.channel.0)
-            || !self.peers.contains(&packet.to)
+            || !self.slack.allows_role_peer(&packet.to)
         {
             return Err(Failure::Scope);
         }

@@ -38,7 +38,7 @@ pub(crate) struct Packet {
 }
 pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     ensure!(
-        c.config.slack.role_peers.contains(&p.to),
+        c.config.slack.allows_role_peer(&p.to) && p.to != c.config.owner.slack_user,
         "unconfigured coordination peer"
     );
     let mut post = crate::threads::posts::post(
@@ -71,7 +71,7 @@ pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet
         return None;
     }
     let sender = e["user"].as_str()?;
-    if !config.slack.role_peers.iter().any(|p| p == sender) {
+    if !config.slack.allows_role_peer(sender) || sender == config.owner.slack_user {
         return None;
     }
     let raw = e["text"].as_str()?.strip_prefix(PREFIX)?;
@@ -90,7 +90,8 @@ pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet
         return None;
     }
     let thread = p.thread.parse::<ThreadId>().ok()?;
-    if thread.workspace.0 != config.slack.workspace
+    if !crate::slack::ingress::timestamp(&thread.root_ts.0)
+        || thread.workspace.0 != config.slack.workspace
         || !config.slack.channels.contains(&thread.channel.0)
         || !config.slack.may_delegate(&thread.channel.0)
     {
@@ -115,7 +116,8 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
             c.u.thread_messages(c.thread, -1)?
                 .into_iter()
                 .find(|m| m.ts == view.root_ts);
-        if !starter.is_some_and(|m| m.sender == sender)
+        if (c.config.slack.role_peers.is_none() && ctx["role_mention_from"] != sender)
+            || !starter.is_some_and(|m| m.sender == sender)
             || (!l.epoch.is_empty() && l.epoch != p.epoch)
         {
             return Ok(());
@@ -123,27 +125,39 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
         l.authority = sender.into();
         l.epoch = p.epoch.clone();
     }
-    if l.epoch != p.epoch {
+    if l.epoch != p.epoch || (sender != l.authority && !l.invited.contains(sender)) {
         return Ok(());
     }
     let owner = c.config.owner.slack_user.as_str();
     match p.body {
         Body::Hello if sender == l.authority => {
             if l.group.is_none() && c.u.jobs_running(c.thread)? {
-                // Leave the invitation outstanding until legacy work finishes.
-                return Ok(());
+                // This daemon can finish the handshake even after the starter stops retrying.
+                l.waiting_for_jobs = true;
+                return l.clock(c);
             }
+            l.waiting_for_jobs = false;
             if l.group.is_none() && !l.pending.values().any(|p| matches!(p.body, Body::Ready)) {
                 l.send(c, sender, Body::Ready)?;
             }
         }
         Body::Ready if owner == l.authority && l.invited.contains(sender) => {
-            if l.ready.insert(sender.into()) {
-                activate(c, &mut l)?;
+            if l.group.as_ref().is_none_or(|g| !g.closed) && l.ready.insert(sender.into()) {
+                l.deadlines.remove(sender);
+                l.unavailable.remove(sender);
+                l.pending
+                    .retain(|_, p| !(p.to == sender && matches!(p.body, Body::Hello)));
+                if l.group.is_some() {
+                    l.refresh_roster(c)?;
+                } else {
+                    activate(c, &mut l)?;
+                }
             }
         }
         Body::Snapshot { group: g, ready } if sender == l.authority && owner != l.authority => {
-            l.ready = ready;
+            if l.group.as_ref().is_none_or(|old| old.version <= g.version) {
+                l.ready = ready;
+            }
             if l.group.as_ref().is_none_or(|old| old.version < g.version) {
                 l.update(c, g)?;
             }
@@ -246,10 +260,22 @@ pub(crate) fn deliverable(u: &mut dyn Unit, post: &fridica_core::delivery::Post)
     let Some(thread) = u.thread(&post.session_id)? else {
         return Ok(false);
     };
-    let ctx: Value = serde_json::from_str(&thread.context_json)?;
+    let l = Local::load(u, &post.session_id)?;
     Ok(thread.control == "active"
         && thread.driver != "external"
-        && ctx["role_state"][0]["epoch"] == packet.epoch)
+        && packet.thread == post.session_id
+        && packet.to == post.channel
+        && l.epoch == packet.epoch
+        && match packet.body {
+            Body::Hello => {
+                l.invited.contains(&packet.to)
+                    && !l.ready.contains(&packet.to)
+                    && l.group.as_ref().is_none_or(|g| !g.closed)
+            }
+            Body::Result { .. } | Body::Snapshot { .. } => l.ready.contains(&packet.to),
+            Body::Request { .. } | Body::Ready => packet.to == l.authority,
+            Body::Ack(_) => packet.to == l.authority || l.invited.contains(&packet.to),
+        })
 }
 
 /// Seal the delivery ledger without inserting a private control into channel message history.

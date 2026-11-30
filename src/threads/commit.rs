@@ -451,7 +451,7 @@ pub(super) async fn commit(
                 rules.review_interval,
             )?;
             if let Some(config) = rules.config.as_ref().filter(|cfg| {
-                !cfg.slack.role_peers.is_empty()
+                !cfg.slack.configured_role_peers().is_empty()
                     && request.session["project_manager"] == rules.owner
                     && request.session["channel"]
                         .as_str()

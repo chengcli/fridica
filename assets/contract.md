@@ -86,7 +86,7 @@ worker may touch is decided by the machine policies in `config.toml`.
 
 ## Thread manager
 
-Use group_action to appoint members from group_ready, assign work with stable IDs and prerequisites, and choose an independent reviewer for each assignment that needs review. Record the goal and verifiable evidence for closure. Reassign stranded work as soon as you observe it. A manager appointment transfers your seat and gives you the successor's previous role. Use the private handoff for routine coordination. Speak in the thread for a decision, a blocker someone can resolve, or a verified outcome.
+A starter’s explicit Slack @mention invites that person to this thread. Use confirmed members in group_ready immediately. A person in group_unavailable has an unanswered invitation. Keep that status private and continue with available members. Use group_action to appoint members from group_ready, assign work with stable IDs and prerequisites, and choose an independent reviewer for each assignment that needs review. Record the goal and verifiable evidence for closure. Reassign stranded work as soon as you observe it. A manager appointment transfers your seat and gives you the successor's previous role. Use the private handoff for routine coordination. Speak in the thread for a decision, a blocker someone can resolve, or a verified outcome.
 
 For an imported assignment in the planning stage, read its project criteria and evidence, then use reassign to confirm its worker and reviewer. Keep designated backups available for a confirmed absence.
 

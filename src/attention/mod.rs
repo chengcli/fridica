@@ -2,7 +2,7 @@
 //! an obligation share a transaction with the inbox/outbox effects they describe.
 pub mod backfill;
 use crate::{
-    config::Attention,
+    config::{Attention, Config},
     core::{ids::ThreadId, Authority},
 };
 use anyhow::{bail, Context, Result};
@@ -59,7 +59,17 @@ pub async fn intake(
     obligation_id: String,
 ) -> Result<Option<i64>> {
     store
-        .transact(move |u| intake_tx(u, msg, &owner, now, grace, &obligation_id, Intake::Message))
+        .transact(move |u| {
+            intake_tx(
+                u,
+                msg,
+                &owner,
+                now,
+                grace,
+                &obligation_id,
+                (Intake::Message, None),
+            )
+        })
         .await
 }
 
@@ -78,7 +88,7 @@ pub(crate) fn intake_tx(
     now: f64,
     grace: f64,
     obligation_id: &str,
-    route: Intake,
+    (route, enrollment): (Intake, Option<&Config>),
 ) -> Result<Option<i64>> {
     if !now.is_finite() || !grace.is_finite() || grace <= 0. {
         bail!("invalid intake time or grace");
@@ -130,6 +140,17 @@ pub(crate) fn intake_tx(
         return Ok(None);
     }
     u.open_thread(&session, &msg.workspace, &msg.channel, root, created)?;
+    if let Some(config) = enrollment {
+        crate::threads::group::observe_mentions(
+            &mut crate::threads::group::ContextTx {
+                u,
+                config,
+                thread: &session,
+                now,
+            },
+            &msg,
+        )?;
+    }
     // The channel ledger (#108): what this message refers to.
     u.record_links(&msg.workspace, &msg.channel, &session, &msg.text, created)?;
     if let Intake::OwnerInstruction(text) = route {
