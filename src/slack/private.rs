@@ -86,7 +86,7 @@ impl Private {
             .as_str()
             .filter(|s| slack_id(s, "D"))
             .ok_or(Failure::InvalidResponse)?;
-        let message = slack_message(channel, &p.text);
+        let message = slack_message(channel, &p.text, packet.summary());
         let sent = self.call("chat.postMessage", message).await?;
         if sent["channel"] != channel || !sent["ts"].as_str().is_some_and(super::ingress::timestamp)
         {

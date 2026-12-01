@@ -10,26 +10,19 @@ const MAX_PACKET_BYTES: usize = 24000;
 
 // The durable outbox stores JSON. Choose the Slack representation at send time
 // so a retry of a packet queued before an upgrade also uses the bounded format.
-pub(crate) fn slack_message(channel: &str, packet: &str) -> Value {
-    let encoded = URL_SAFE_NO_PAD.encode(packet);
-    let mut message = json!({
-        "channel": channel, "mrkdwn": false, "unfurl_links": false, "unfurl_media": false
-    });
-    if PREFIX.len() + encoded.len() <= SECTION_LEN {
-        message["text"] = json!(format!("{PREFIX}{encoded}"));
-    } else {
-        message["text"] = json!(BLOCK_MESSAGE);
-        let sections: Vec<_> = encoded
-            .as_bytes()
-            .chunks(SECTION_LEN)
-            .map(|chunk| {
-                let text = std::str::from_utf8(chunk).expect("base64 is ASCII");
-                json!({"type":"section","text":{"type":"plain_text","text":text}})
-            })
-            .collect();
-        message["blocks"] = json!(sections);
+pub(crate) fn slack_message(channel: &str, packet: &str, summary: &str) -> Value {
+    let heading = format!("Fridica role update — {summary}");
+    let mut blocks = vec![json!({"type":"header","text":{"type":"plain_text","text":heading}})];
+    let mut remaining = packet;
+    while !remaining.is_empty() {
+        let (chunk, rest) = remaining.split_at(remaining.floor_char_boundary(SECTION_LEN));
+        blocks.push(
+            json!({"type":"section","text":{"type":"plain_text","text":chunk,"emoji":false}}),
+        );
+        remaining = rest;
     }
-    message
+    json!({"channel":channel, "text":heading, "blocks":blocks, "mrkdwn":false,
+           "unfurl_links":false,"unfurl_media":false})
 }
 
 fn packet_bytes(event: &Value) -> Option<Vec<u8>> {
@@ -40,28 +33,48 @@ fn packet_bytes(event: &Value) -> Option<Vec<u8>> {
             .then(|| URL_SAFE_NO_PAD.decode(raw).ok())
             .flatten();
     }
-    if text != BLOCK_MESSAGE {
+    let blocks = event["blocks"].as_array()?.as_slice();
+    let legacy = text == BLOCK_MESSAGE;
+    let (blocks, limit, max_blocks) = if legacy {
+        let limit = (MAX_PACKET_BYTES * 4).div_ceil(3);
+        (blocks, limit, limit.div_ceil(SECTION_LEN))
+    } else {
+        let (header, sections) = blocks.split_first()?;
+        if !text.starts_with("Fridica role update — ")
+            || header["type"] != "header"
+            || header["text"]["type"] != "plain_text"
+            || header["text"]["text"] != text
+        {
+            return None;
+        }
+        // A UTF-8 section can end up to three bytes early at a character boundary.
+        (
+            sections,
+            MAX_PACKET_BYTES,
+            MAX_PACKET_BYTES.div_ceil(SECTION_LEN - 3),
+        )
+    };
+    if blocks.is_empty() || blocks.len() > max_blocks {
         return None;
     }
-    let blocks = event["blocks"].as_array()?;
-    let max_encoded = (MAX_PACKET_BYTES * 4).div_ceil(3);
-    if blocks.is_empty() || blocks.len() > max_encoded.div_ceil(SECTION_LEN) {
-        return None;
-    }
-    let mut encoded = String::new();
+    let mut payload = String::new();
     for block in blocks {
         let chunk = block["text"]["text"].as_str()?;
         if block["type"] != "section"
             || block["text"]["type"] != "plain_text"
             || chunk.is_empty()
             || chunk.len() > SECTION_LEN
-            || encoded.len() + chunk.len() > max_encoded
+            || payload.len() + chunk.len() > limit
         {
             return None;
         }
-        encoded.push_str(chunk);
+        payload.push_str(chunk);
     }
-    URL_SAFE_NO_PAD.decode(encoded).ok()
+    if legacy {
+        URL_SAFE_NO_PAD.decode(payload).ok()
+    } else {
+        Some(payload.into_bytes())
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(
@@ -96,6 +109,21 @@ pub(crate) struct Packet {
     pub(super) id: String,
     pub to: String,
     pub(super) body: Body,
+}
+impl Packet {
+    pub(crate) fn summary(&self) -> &'static str {
+        match &self.body {
+            Body::Hello => "Invitation to coordinate",
+            Body::Ready => "Participant ready",
+            Body::Snapshot { .. } => "Updated assignments and group status",
+            Body::Request { .. } => "Requested group action",
+            Body::Result { accepted: true, .. } => "Group action accepted",
+            Body::Result {
+                accepted: false, ..
+            } => "Group action declined",
+            Body::Ack(_) => "Delivery acknowledged",
+        }
+    }
 }
 pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     ensure!(
@@ -382,23 +410,39 @@ mod transport_tests {
 
     #[test]
     fn one_slack_event_round_trips_small_and_maximum_role_packets() {
-        for size in [100, 2237, 2238, 4000, MAX_PACKET_BYTES] {
-            let packet = "a".repeat(size);
-            let event = slack_message("DPAIR", &packet);
-            assert!(event["text"].as_str().unwrap().len() <= SECTION_LEN);
+        for size in [100, SECTION_LEN, 4000, MAX_PACKET_BYTES] {
+            let packet = format!(r#"{{"evidence":"{}"}}"#, "x".repeat(size - 15));
+            let event = slack_message("DPAIR", &packet, "Group action accepted");
+            assert!(event["blocks"][1]["text"]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with(r#"{"evidence":"#));
             assert_eq!(packet_bytes(&event).unwrap(), packet.as_bytes());
-            if PREFIX.len() + URL_SAFE_NO_PAD.encode(&packet).len() > SECTION_LEN {
-                assert_eq!(event["text"], BLOCK_MESSAGE);
-                assert!(!event["blocks"].as_array().unwrap().is_empty());
-            }
         }
+        let packet = format!("{}🪐<@U123> & <tag>", "a".repeat(SECTION_LEN - 1));
+        let event = slack_message("DPAIR", &packet, "Requested group action");
+        assert_eq!(packet_bytes(&event).unwrap(), packet.as_bytes());
+    }
+
+    #[test]
+    fn accepts_pending_legacy_blocks() {
+        let event = json!({"text": BLOCK_MESSAGE, "blocks": [
+            {"type":"section","text":{"type":"plain_text","text":"aGVs"}},
+            {"type":"section","text":{"type":"plain_text","text":"bG8"}}
+        ]});
+        assert_eq!(packet_bytes(&event).unwrap(), b"hello");
     }
 
     #[test]
     fn reject_malformed_and_oversized_block_packets() {
-        let mut event = slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES));
+        let mut event = slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES), "Update");
         event["blocks"][0]["text"]["type"] = json!("mrkdwn");
         assert!(packet_bytes(&event).is_none());
-        assert!(packet_bytes(&slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES + 1))).is_none());
+        assert!(packet_bytes(&slack_message(
+            "DPAIR",
+            &"a".repeat(MAX_PACKET_BYTES + 1),
+            "Update"
+        ))
+        .is_none());
     }
 }

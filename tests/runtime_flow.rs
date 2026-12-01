@@ -7085,21 +7085,17 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
                 let mut envelope = role_envelope(h, &call);
                 // Model the single Block Kit event Slack delivers for a large packet.
                 let event = &mut envelope["payload"]["event"];
-                let text = event["text"].as_str().unwrap();
-                if text.len() > 3000 {
+                if call.post.text.len() > 3000 {
                     let packet: Value = serde_json::from_str(&call.post.text).unwrap();
                     large_deliveries.insert(packet["body"]["type"].as_str().unwrap().to_owned());
-                    let blocks: Vec<_> = text
-                        .strip_prefix("fridica.group.v1 ")
-                        .unwrap()
-                        .as_bytes()
-                        .chunks(3000)
-                        .map(|chunk| {
-                            json!({"type":"section","text":{
-                            "type":"plain_text","text":std::str::from_utf8(chunk).unwrap()}})
-                        })
-                        .collect();
-                    event["text"] = json!("Fridica role update (fridica.group.blocks.v1)");
+                    let heading = "Fridica role update — Test update";
+                    let mut blocks =
+                        vec![json!({"type":"header","text":{"type":"plain_text","text":heading}})];
+                    for chunk in call.post.text.as_bytes().chunks(3000) {
+                        blocks.push(json!({"type":"section","text":{
+                            "type":"plain_text","text":std::str::from_utf8(chunk).unwrap()}}));
+                    }
+                    event["text"] = json!(heading);
                     event["blocks"] = json!(blocks);
                 }
                 // Slack may redeliver a committed event after a disconnect.
