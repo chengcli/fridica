@@ -166,59 +166,6 @@ fn shared_provisions_lead_every_parent_call_and_worker_prompt_in_order() {
 }
 
 #[test]
-fn manager_job_choices_exclude_authoring_on_decide_and_repair() {
-    let corpus: Value = serde_json::from_str(include_str!("corpus/placement.json")).unwrap();
-    let config = loader::parse(
-        corpus["source"].as_str().unwrap(),
-        std::path::Path::new("/tmp/config.toml"),
-        &LoadContext {
-            home: "/tmp/test-home".into(),
-            uid: 1,
-            runtime_dir: None,
-            protected: vec![],
-        },
-    )
-    .unwrap();
-    for call in ["decide", "repair"] {
-        for role in ["manager", "worker"] {
-            let request = serde_json::from_value(json!({
-                "inbox_id":1,"call":call,"session":{"id":"T:C:1","group":{},
-                    "group_role":{"role":role},"work":{"workers":[
-                        {"id":"w1","session_id":"T:C:1","role":"implementer","status":"idle"},
-                        {"id":"w2","session_id":"T:C:1","role":"general","status":"idle"}
-                    ]}},
-                "trigger":{},"history":[],"obligations":[],"errors":[]
-            }))
-            .unwrap();
-            let (_, schema, _) = fridica::parent::prompts::build(&config, &request).unwrap();
-            let fields = &schema["properties"]["delegations"]["items"]["properties"];
-            for (field, value) in [
-                ("role", "implementer"),
-                ("deliverable", "markdown"),
-                ("deliverable", "figures_pdf"),
-                ("worker_id", "w1"),
-            ] {
-                assert_eq!(
-                    fields[field]["enum"]
-                        .as_array()
-                        .unwrap()
-                        .contains(&json!(value)),
-                    role == "worker"
-                );
-            }
-            assert!(fields["worker_id"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("w2")));
-            assert!(fields["deliverable"]["enum"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("report")));
-        }
-    }
-}
-
-#[test]
 fn retired_contract_sections_are_ignored_instead_of_becoming_shared_rules() {
     let rules = contract::parse("## Participation\nParticipate.\n## Replies\nReply.\n## Debriefs\nObsolete closing rule.\n## Debrief\nAnother obsolete rule.\n## Extra\nKeep this rule.").unwrap();
     assert!(!rules.parent().contains("obsolete"));

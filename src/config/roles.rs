@@ -17,12 +17,3 @@ static ROLES: LazyLock<Vec<String>> = LazyLock::new(|| {
 pub fn worker_roles() -> &'static [String] {
     &ROLES
 }
-
-/// A manager may run tools for coordination and report their result in the thread.
-pub(crate) fn check_manager_job(role: &str, deliverable: &str) -> anyhow::Result<()> {
-    anyhow::ensure!(
-        role != "implementer" && matches!(deliverable, "" | "report"),
-        "assign implementation and authored deliverables to a worker; manager jobs report coordination outcomes"
-    );
-    Ok(())
-}

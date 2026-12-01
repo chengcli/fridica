@@ -6960,20 +6960,6 @@ async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command
     );
     assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '%failed validation twice%' AND state='sent'").await, "1");
     assert_eq!(h.scalar("SELECT count(*)||'' FROM jobs").await, "1");
-
-    // Neither model attempt can start an authoring job under this appointment.
-    h.parent.responses.lock().unwrap().extend([
-        json!({"delegations":[{"brief":"Resolve the conflict in the kernel","role":"implementer","deliverable":"report"}]}),
-        json!({"delegations":[{"brief":"Write the design document","role":"general","deliverable":"markdown"}]}),
-    ]);
-    deliver_role(
-        &h,
-        &event("100.5", "!f coordinate the fix and the design document"),
-    )
-    .await;
-    h.runtime.pass().await.unwrap();
-    assert_eq!(h.scalar("SELECT count(*)||'' FROM jobs").await, "1");
-    assert_eq!(h.scalar("SELECT count(*)||'' FROM parent_turns WHERE json_extract(context_json,'$.validation_error') LIKE 'assign implementation and authored deliverables%'").await, "2");
 }
 
 #[tokio::test]

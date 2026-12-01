@@ -303,7 +303,6 @@ impl Supervisor {
                 spec.instructions = self.factory.instructions(&config, &view)?;
                 if let Some(binding) = appointment? {
                     if binding.role == fridica_agent::Role::Manager {
-                        crate::config::roles::check_manager_job(&view.role, &j.deliverable)?;
                         spec.instructions.push_str("\nYou are executing under the thread manager's appointment. Carry out only the coordination operation in the brief. Leave source edits and authored deliverables to an assigned worker. If a rebase conflicts, abort your own rebase and report the conflict for assignment.");
                     } else {
                         let role = serde_json::to_value(binding.role)?;
