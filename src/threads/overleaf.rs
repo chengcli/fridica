@@ -158,10 +158,11 @@ pub(super) fn check(decision: &mut Decision, request: &ParentRequest) -> Result<
             continue;
         }
         let id = bound.ok_or("Which Overleaf project should I use? Please send its project link or 24-character ID in this thread.")?;
-        if [repo, &job.brief]
-            .iter()
-            .flat_map(|s| ID.find_iter(s))
-            .any(|m| !m.as_str().eq_ignore_ascii_case(id))
+        // Comment-thread, document, user and change IDs share the project ID's
+        // shape, so in a brief only a project reference names another target.
+        let other = |found: &str| !found.eq_ignore_ascii_case(id);
+        if ID.find_iter(repo).any(|m| other(m.as_str()))
+            || LINK.captures_iter(&job.brief).any(|m| other(&m["id"]))
         {
             return Err("The proposed job refers to a different Overleaf project. Please confirm the target with its project link in this thread.");
         }
@@ -189,6 +190,7 @@ pub(super) fn clarify(text: &str) -> Decision {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::parent::Delegation;
     #[test]
     fn multiple_manuscripts_remain_ambiguous_until_selected() {
         let a = "111111111111111111111111";
@@ -222,5 +224,53 @@ mod tests {
             binding(crate::config::overleaf::DEFAULT_ORIGIN, selected),
             Some(json!({"projects":[b],"message_ts":"3"}))
         );
+    }
+
+    #[test]
+    fn a_brief_may_carry_ids_that_are_not_projects() {
+        let bound = "111111111111111111111111";
+        let other = "222222222222222222222222";
+        let request = ParentRequest {
+            inbox_id: 1,
+            call: String::new(),
+            session: json!({"overleaf_binding":{"projects":[bound]}}),
+            trigger: Value::Null,
+            history: vec![],
+            obligations: vec![],
+            linked: vec![],
+            github_state: vec![],
+            previous: None,
+            errors: vec![],
+        };
+        let run = |repo: &str, brief: String| {
+            let mut decision = Decision {
+                delegations: vec![Delegation {
+                    brief,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            decision.context.repo = repo.into();
+            check(&mut decision, &request).map(|()| decision.delegations.remove(0).brief)
+        };
+        // Comment-thread, document, user and change IDs share the project ID's shape.
+        let brief =
+            format!("In https://www.overleaf.com/project/{bound} reply in comment thread {other}.");
+        assert_eq!(
+            run("", brief.clone()),
+            Ok(crate::overleaf::worker::project_brief(bound, &brief))
+        );
+        let elsewhere = format!("overleaf:{other}");
+        for (repo, brief) in [
+            (
+                "",
+                format!("Edit https://www.overleaf.com/project/{other}."),
+            ),
+            ("", format!("Push to https://git.overleaf.com/{other}.")),
+            ("", format!("Edit {elsewhere}.")),
+            (elsewhere.as_str(), brief),
+        ] {
+            assert!(run(repo, brief).is_err());
+        }
     }
 }
