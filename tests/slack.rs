@@ -33,6 +33,9 @@ struct Harness {
 }
 impl Harness {
     async fn new() -> Self {
+        Self::with_roles(false).await
+    }
+    async fn with_roles(with_roles: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let source = format!(
             r#"[owner]
@@ -51,7 +54,7 @@ path="{}"
             dir.path().join("db").display()
         );
         std::fs::create_dir(dir.path().join("project")).unwrap();
-        let config: Arc<Config> = Arc::new(
+        let mut config: Arc<Config> = Arc::new(
             loader::parse(
                 &source,
                 &dir.path().join("config.toml"),
@@ -64,6 +67,7 @@ path="{}"
             )
             .unwrap(),
         );
+        Arc::make_mut(&mut config).with_roles = with_roles;
         let store = Store::open(dir.path().join("db")).await.unwrap();
         let clock = Arc::new(ReplayClock::new(2_000_000_000.));
         let receiver = Receiver::new(
@@ -342,12 +346,19 @@ async fn app_started_manager_survives_catchup_overlap_and_subsequent_posts() {
         context["role_state"][0].clone()
     }
 
-    let h = Harness::new().await;
+    let h = Harness::with_roles(true).await;
     h.clock.set(105.);
     let mut root = payload("100.1", "Coordinate this release");
     root["event"]["user"] = json!("UOWNER");
     root["event"]["app_id"] = json!("A1");
     root["event"]["bot_id"] = json!("B1");
+    let default = Harness::new().await;
+    default
+        .receiver
+        .receive(&envelope(root.clone()))
+        .await
+        .unwrap();
+    assert!(role_state(&default.store, "100.1").await.is_null());
     let history = Arc::new(FakeHistory::default());
     history.responses.lock().unwrap().push_back(Ok(json!({
         "ok":true,"messages":[root["event"]]

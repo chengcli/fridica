@@ -121,6 +121,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     let isolation: super::isolation::Settings = decode(root.get("isolation"))?;
     progress_bounds(&limits)?;
     let config = Config {
+        with_roles: false,
         owner,
         slack,
         parent,

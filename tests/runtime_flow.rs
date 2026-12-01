@@ -223,8 +223,8 @@ impl Harness {
             job_io,
             machines,
             machine_load,
-            "UOWNER",
-            "CROOM",
+            ("UOWNER", "CROOM"),
+            false,
         )
         .await
     }
@@ -234,11 +234,12 @@ impl Harness {
         job_io: Arc<dyn JobIo>,
         machines: &str,
         machine_load: Option<Arc<fridica::machines::probe::Monitor>>,
-        owner: &str,
-        channel: &str,
+        identity: (&str, &str),
+        with_roles: bool,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
+        let (owner, channel) = identity;
         let source = format!(
             r#"
 [owner]
@@ -261,7 +262,7 @@ path="{}"
             dir.path().join("db").display()
         );
         std::fs::write(dir.path().join("config.toml"), &source).unwrap();
-        let config = loader::parse(
+        let mut config = loader::parse(
             &source,
             &dir.path().join("config.toml"),
             &LoadContext {
@@ -272,6 +273,7 @@ path="{}"
             },
         )
         .unwrap();
+        config.with_roles = with_roles;
         let config = Arc::new(config);
         let store = Store::open(dir.path().join("db")).await.unwrap();
         let clock = Arc::new(ReplayClock::new(20.));
@@ -6882,6 +6884,58 @@ async fn post_group_invitation(accounts: &[&Harness], text: &str) {
 }
 
 #[tokio::test]
+async fn thread_roles_default_off_for_group_command() {
+    let h = Harness::new(vec![], false).await;
+    h.open_project_thread().await;
+    post_group_invitation(&[&h], "!f group start <@UWORK> -- Verify the release").await;
+    assert_eq!(
+        h.scalar("SELECT count(*)||'' FROM outbox WHERE channel='UWORK'")
+            .await,
+        "0"
+    );
+    assert_eq!(
+        h.scalar(
+            "SELECT count(*)||'' FROM outbox WHERE kind='reply' AND text LIKE '%--with-roles%'"
+        )
+        .await,
+        "1"
+    );
+    assert!(h.parent.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn thread_roles_stay_idle_after_restart_without_opt_in() {
+    let mut h = Harness::with_identity(
+        vec![],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        ("UOWNER", "CROOM"),
+        true,
+    )
+    .await;
+    h.open_project_thread().await;
+    post_group_invitation(&[&h], "!f group start <@UWORK> -- Verify the release").await;
+    let before = h
+        .scalar("SELECT json_extract(context_json,'$.role_state') FROM threads")
+        .await;
+    assert!(!before.is_empty());
+    Arc::make_mut(&mut h.config).with_roles = false;
+    let h = h.restart().await;
+    h.sink.calls.lock().unwrap().clear();
+    h.clock.set(920.);
+    h.runtime.pass().await.unwrap();
+    assert!(h.sink.calls.lock().unwrap().is_empty());
+    assert!(h.parent.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        h.scalar("SELECT json_extract(context_json,'$.role_state') FROM threads")
+            .await,
+        before
+    );
+}
+
+#[tokio::test]
 async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command() {
     fn event(ts: &str, text: &str) -> Value {
         json!({"type":"events_api","envelope_id":ts,"payload":{
@@ -6890,7 +6944,16 @@ async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command
             }
         }})
     }
-    let h = Harness::new(vec![json!({})], false).await;
+    let h = Harness::with_identity(
+        vec![json!({})],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        ("UOWNER", "CROOM"),
+        true,
+    )
+    .await;
     h.open_project_thread().await;
     let mut root = event(
         "100.2",
@@ -6972,7 +7035,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         action(json!({"op":"appoint","member":"UREVIEW","role":"reviewer"})),
         action(json!({"op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]})),
         action(json!({"op":"close","evidence":"revision B passed independent review"})),
-    ],false,Arc::new(NoJobIo),"",None,"UOWNER","CROOM").await;
+    ],false,Arc::new(NoJobIo),"",None,("UOWNER", "CROOM"),true).await;
     let worker = Harness::with_identity(
         vec![
             json!({"delegations":[{"brief":"Check the paper at revision A","machine":"local","workspace":"project"}]}),
@@ -6983,14 +7046,14 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         Arc::new(NoJobIo),
         "",
         None,
-        "UWORK",
-        "CROOM",
+        ("UWORK", "CROOM"),
+        true,
     )
     .await;
     let reviewer=Harness::with_identity(vec![
         action(json!({"op":"review","id":"paper","revision":"A","accept":false,"findings":"fix reference"})),
         action(json!({"op":"review","id":"paper","revision":"B","accept":true,"findings":"verified reference"})),
-    ],false,Arc::new(NoJobIo),"",None,"UREVIEW","CROOM").await;
+    ],false,Arc::new(NoJobIo),"",None,("UREVIEW","CROOM"),true).await;
     for h in [&manager, &worker, &reviewer] {
         h.open_project_thread().await;
     }
@@ -7037,6 +7100,14 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         }
     }
     assert!(restarted);
+    let redundant_snapshots = manager.scalar(
+        "SELECT count(*)||'' FROM outbox s JOIN outbox r ON s.channel=r.channel
+         WHERE s.state='sent' AND r.state='sent'
+         AND json_extract(s.text,'$.body.type')='snapshot'
+         AND json_extract(r.text,'$.body.type')='result'
+         AND json_extract(s.text,'$.body.data.group.version')=json_extract(r.text,'$.body.data.group.version')"
+    ).await;
+    assert_eq!(redundant_snapshots, "0");
     assert_eq!(worker.scalar("SELECT json_extract(payload_json,'$.spec.appointment.role') FROM replay_events WHERE kind='worker_call'").await, "worker");
     for h in [&manager, &worker, &reviewer] {
         let board: Value = serde_json::from_str(
@@ -7070,8 +7141,8 @@ async fn thread_roles_clock_retries_a_lost_invitation_after_restart_without_a_mo
         Arc::new(NoJobIo),
         "",
         None,
-        "UOWNER",
-        "CROOM",
+        ("UOWNER", "CROOM"),
+        true,
     )
     .await;
     h.open_project_thread().await;
@@ -7112,12 +7183,20 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
         Arc::new(NoJobIo),
         "",
         None,
-        "UOWNER",
-        "CROOM",
+        ("UOWNER", "CROOM"),
+        true,
     )
     .await;
-    let worker =
-        Harness::with_identity(vec![], false, Arc::new(NoJobIo), "", None, "UWORK", "CROOM").await;
+    let worker = Harness::with_identity(
+        vec![],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        ("UWORK", "CROOM"),
+        true,
+    )
+    .await;
     for host in [&manager, &worker] {
         host.open_project_thread().await;
     }
@@ -7163,6 +7242,7 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
     deliver_role(&worker, &envelope).await;
     worker.runtime.pass().await.unwrap();
     let replies = std::mem::take(&mut *worker.sink.calls.lock().unwrap());
+    assert_eq!(replies.len(), 1, "Ready alone confirms the invitation");
     for call in replies {
         deliver_role(&manager, &role_envelope(&worker, &call)).await;
     }
@@ -7258,8 +7338,8 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
             Arc::new(NoJobIo),
             "",
             None,
-            owner,
-            "GPRIVATE",
+            (owner, "GPRIVATE"),
+            true,
         )
         .await
     }
@@ -7279,7 +7359,7 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
             timeout: Duration::from_secs(3),
             heads: None,
         }
-        .drain(100)
+        .drain_with_roles(100, None, true)
         .await
         .unwrap();
         std::mem::take(&mut *h.sink.calls.lock().unwrap())

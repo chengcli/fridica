@@ -361,6 +361,7 @@ impl<P: Parent> Actor<P> {
             session.clone(),
             self.owner.clone(),
             origin.to_owned(),
+            self.config.as_ref().is_some_and(|c| c.with_roles),
         )
         .await?;
         if let Some(config) = &self.config {
@@ -386,7 +387,8 @@ impl<P: Parent> Actor<P> {
         if !external && !self.observe_only && request.session["control"] == "active" {
             let timer = request.trigger["ref"]
                 .as_str()
-                .filter(|s| kind == "obligation_due" && s.starts_with(super::group::TIMER));
+                .filter(|s| kind == "obligation_due" && s.starts_with(super::group::TIMER))
+                .filter(|_| self.config.as_ref().is_some_and(|config| config.with_roles));
             let start = request.trigger["payload"]["text"]
                 .as_str()
                 .filter(|_| {
@@ -415,7 +417,15 @@ impl<P: Parent> Actor<P> {
                             thread: &session,
                             now,
                         };
-                        if is_timer {
+                        if !config.with_roles {
+                            let mut post = super::posts::post(
+                                format!("roles-disabled:{id}"), &session, "reply",
+                                request.session["channel"].as_str().context("missing channel")?,
+                                request.session["root_ts"].as_str().map(str::to_owned),
+                            );
+                            post.text = "Thread roles are off. Start Fridica with --with-roles to use this command.".into();
+                            u.queue_post(&post, now)?;
+                        } else if is_timer {
                             super::group::tick(&mut c, &text)?;
                         } else {
                             super::group::start(&mut c, &text)?;
@@ -606,7 +616,8 @@ impl<P: Parent> Actor<P> {
     fn quiet(&self, kind: &str, external: bool, request: &ParentRequest) -> Quiet {
         if request.trigger["payload"]["role_version"].is_u64()
             && kind == "handoff"
-            && (request.session["group_pending"] == true
+            && (request.session["group"].is_null()
+                || request.session["group_pending"] == true
                 || (request.trigger["payload"]["role_clock"] == true
                     && request.trigger["payload"]["role_version"]
                         != request.session["group"]["version"])
@@ -1108,6 +1119,7 @@ async fn load(
     session: String,
     owner: String,
     origin: String,
+    with_roles: bool,
 ) -> Result<ParentRequest> {
     store.transact(move|u| {
         let TurnInput{thread:data,kind,reference,payload,message,from_peer,history,obligations,review_required:review}=u.turn_input(&session,id)?;
@@ -1156,7 +1168,7 @@ async fn load(
             history:history.iter().rev().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,
             obligations:obligations.iter().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,previous:None,errors:vec![]};
         super::projects::attach(u, &mut result, &owner)?;
-        super::group::attach(u,&mut result,&owner)?;
+        super::group::attach(u,&mut result,&owner,with_roles)?;
         super::overleaf::attach(u, &mut result, &owner, &origin)?;
         Ok(result)
     }).await
@@ -1508,6 +1520,7 @@ mod lifecycle_tests {
                 session.clone(),
                 String::new(),
                 crate::config::overleaf::DEFAULT_ORIGIN.into(),
+                false,
             )
             .await
             .unwrap();
@@ -1551,6 +1564,7 @@ mod lifecycle_tests {
                 session.clone(),
                 String::new(),
                 crate::config::overleaf::DEFAULT_ORIGIN.into(),
+                false,
             )
             .await
             .unwrap();

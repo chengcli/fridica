@@ -122,7 +122,7 @@ Run `sudo systemctl reload apparmor` and repeat the sandbox check as the worker 
 
 1. In [Slack app management](https://api.slack.com/apps), choose **Create New App → From an app manifest**, select your workspace and import the generated `manifest.yaml`. Use one app per owner. The current manifest enables Socket Mode and subscribes to messages in public channels and direct messages.
 2. Under **Basic Information → App-Level Tokens**, generate an `xapp-` token with `connections:write`. For private channels, also add the `groups:read` and `groups:history` **user token scopes** and the `message.groups` **user event** before installing the app.
-3. For thread roles, check each participant’s Slack app, including existing installations. Under **OAuth & Permissions → User Token Scopes**, add `im:write` and `im:history`. Under **Event Subscriptions → Subscribe to events on behalf of users**, add `message.im`. Fridica opens a direct conversation to send role invitations and listens there for confirmations.
+3. If you plan to run `fridica start --with-roles`, check each participant’s Slack app, including existing installations. Under **OAuth & Permissions → User Token Scopes**, add `im:write` and `im:history`. Under **Event Subscriptions → Subscribe to events on behalf of users**, add `message.im`. Fridica opens a direct conversation to send role invitations and listens there for confirmations.
 4. Under **OAuth & Permissions**, install the app to your workspace as the person Fridica will represent. Reinstall an existing app after changing its scopes to grant the new permissions. Copy the `xoxp-` **User OAuth Token**. If Slack issued a replacement token, update the daemon’s stored token or environment variable and restart Fridica. That Slack account must belong to each channel you configure.
 5. As the OS user who will run the daemon, run `fridica doctor` to see which tokens are available and whether Slack accepts them. You can run it before `fridica init`. The starter configuration automatically uses existing environment or keyring tokens. Store any missing or newly issued tokens, then select your channels:
 
@@ -340,6 +340,8 @@ through fridica-agent and MIT-licensed Interleaf. It preserves pending suggestio
 strict versions, scoped authorization and durable no-replay receipts.
 
 ### Thread coordination across accounts
+
+Cross-account thread roles are off by default. Start each participating daemon with `fridica start --with-roles`. For a systemd user service, generate the unit with `fridica service-print --with-roles`. Ordinary Slack replies and worker delegation are available with the default startup.
 
 A coordinated Slack thread has one manager. Each participating Slack account holds one role in that thread and can hold a different role elsewhere. The starter's daemon records appointments, assignments, submissions and review decisions. It remains the authority when the manager changes.
 

@@ -82,6 +82,14 @@ impl<D: Delivery> Dispatcher<D> {
     /// A SIGN-OFF line written as such is not checked here (#109); a verdict
     /// line is signed against the live head, in the copy that is sent.
     pub async fn drain_checked(&self, limit: usize, deny: Option<&Path>) -> Result<usize> {
+        self.drain_with_roles(limit, deny, false).await
+    }
+    pub async fn drain_with_roles(
+        &self,
+        limit: usize,
+        deny: Option<&Path>,
+        with_roles: bool,
+    ) -> Result<usize> {
         if self.observe_only {
             return Ok(0);
         }
@@ -123,7 +131,7 @@ impl<D: Delivery> Dispatcher<D> {
                             None
                         };
                         let obsolete = private_call.is_some()
-                            && !super::group::wire::deliverable(u, &post.post)?;
+                            && (!with_roles || !super::group::wire::deliverable(u, &post.post)?);
                         Ok(Some((post, private_call, obsolete)))
                     })
                     .await?

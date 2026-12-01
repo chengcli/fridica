@@ -104,7 +104,15 @@ impl Local {
         }
         Ok(())
     }
-    fn update(&mut self, c: &mut ContextTx, mut g: Group) -> Result<()> {
+    fn update(&mut self, c: &mut ContextTx, g: Group) -> Result<()> {
+        self.update_with_result(c, g, None)
+    }
+    fn update_with_result(
+        &mut self,
+        c: &mut ContextTx,
+        mut g: Group,
+        result_recipient: Option<&str>,
+    ) -> Result<()> {
         let user = &c.config.owner.slack_user;
         if self.group.as_ref().is_some_and(|old| {
             old.members.contains_key(user)
@@ -159,6 +167,16 @@ impl Local {
         }
         if self.authority == *user {
             for peer in &self.ready.clone() {
+                // A result carries the new group. Only a snapshot carries the ready roster,
+                // so keep sending it until the peer has acknowledged its previous snapshot.
+                if Some(peer.as_str()) == result_recipient
+                    && !self
+                        .pending
+                        .values()
+                        .any(|p| p.to == *peer && matches!(p.body, Body::Snapshot { .. }))
+                {
+                    continue;
+                }
                 // The newer complete snapshot supersedes every earlier copy to this recipient.
                 self.pending
                     .retain(|_, p| !(p.to == *peer && matches!(p.body, Body::Snapshot { .. })));
@@ -414,7 +432,12 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
     l.clock(c)
 }
 
-pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Result<()> {
+pub(crate) fn attach(
+    u: &mut dyn Unit,
+    r: &mut ParentRequest,
+    user: &str,
+    with_roles: bool,
+) -> Result<()> {
     if let Some(ctx) = r.session["context"].as_object_mut() {
         ctx.remove("retired_role_epochs");
         ctx.remove("role_mention_from");
@@ -429,6 +452,11 @@ pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Res
         .as_object_mut()
         .and_then(|ctx| ctx.remove("role_jobs"))
         .unwrap_or_default();
+    r.obligations
+        .retain(|o| !o["id"].as_str().is_some_and(|id| id.starts_with(TIMER)));
+    if !with_roles {
+        return Ok(());
+    }
     let mut l: Local = serde_json::from_value(state[0].clone())?;
     if l.group
         .as_ref()
@@ -436,8 +464,7 @@ pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Res
     {
         manager::attach_links(&mut l, u, r)?;
     }
-    r.obligations
-        .retain(|o| !o["id"].as_str().is_some_and(|id| id.starts_with(TIMER)));
+
     r.session["group_unavailable"] = json!(l.unavailable);
     if let Some(g) = l.group {
         if let Some(results) = r.trigger["results"].as_array_mut() {

@@ -138,8 +138,12 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                 return l.clock(c);
             }
             l.waiting_for_jobs = false;
-            if l.group.is_none() && !l.pending.values().any(|p| matches!(p.body, Body::Ready)) {
-                l.send(c, sender, Body::Ready)?;
+            if l.group.is_none() {
+                if !l.pending.values().any(|p| matches!(p.body, Body::Ready)) {
+                    l.send(c, sender, Body::Ready)?;
+                }
+                // Ready already confirms Hello and has its own retry.
+                return l.clock(c);
             }
         }
         Body::Ready if owner == l.authority && l.invited.contains(sender) => {
@@ -170,7 +174,7 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                 *previous
             } else if g.version == version {
                 if let Ok(next) = verify(g, sender, false, &l.ready, &action) {
-                    l.update(c, next)?;
+                    l.update_with_result(c, next, Some(sender))?;
                     true
                 } else {
                     false
@@ -273,8 +277,13 @@ pub(crate) fn deliverable(u: &mut dyn Unit, post: &fridica_core::delivery::Post)
                     && !l.ready.contains(&packet.to)
                     && l.group.as_ref().is_none_or(|g| !g.closed)
             }
-            Body::Result { .. } | Body::Snapshot { .. } => l.ready.contains(&packet.to),
-            Body::Request { .. } | Body::Ready => packet.to == l.authority,
+            Body::Result { .. } => l.ready.contains(&packet.to),
+            Body::Snapshot { .. } => {
+                l.ready.contains(&packet.to) && l.pending.contains_key(&packet.id)
+            }
+            Body::Request { .. } | Body::Ready => {
+                packet.to == l.authority && l.pending.contains_key(&packet.id)
+            }
             Body::Ack(_) => packet.to == l.authority || l.invited.contains(&packet.to),
         })
 }

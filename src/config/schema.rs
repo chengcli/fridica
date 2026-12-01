@@ -150,6 +150,9 @@ fn is_archive_default(days: &f64) -> bool {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
+    /// Process-level opt-in supplied by the daemon launcher.
+    #[serde(skip)]
+    pub with_roles: bool,
     pub owner: Owner,
     pub slack: Slack,
     pub parent: Parent,
