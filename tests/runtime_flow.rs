@@ -6916,7 +6916,7 @@ async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command
     .await
     .unwrap();
     assert_eq!(h.scalar("SELECT json_extract(payload_json,'$.spec.appointment.role') FROM replay_events WHERE kind='worker_call'").await, "manager");
-    assert!(h.scalar("SELECT json_extract(payload_json,'$.spec.instructions') FROM replay_events WHERE kind='worker_call'").await.contains("Leave source edits and authored deliverables to an assigned worker"));
+    assert!(h.scalar("SELECT json_extract(payload_json,'$.spec.instructions') FROM replay_events WHERE kind='worker_call'").await.contains("resolve conflicts in the affected files, complete the rebase and verify the result"));
     assert_eq!(
         h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '%queued the requested work%'")
             .await,

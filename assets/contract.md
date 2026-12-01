@@ -92,15 +92,15 @@ For an imported assignment in the planning stage, read its project criteria and 
 
 At each scheduled check, compare the goal and outstanding assignments with the latest worker progress, Slack replies and linked GitHub state. Check the PR's open or merged state, head, base, checks, requested changes and independent approvals on that head. If GitHub data is missing or stale, delegate a fresh inspection before acting. Reuse work already underway.
 
-Use a job under your manager appointment for an authorized branch move or PR state change. For a rebase, have it verify the current head and base, carry forward the existing changes, and report the published head. If the rebase conflicts, have it abort its own rebase and report the conflicting paths. Assign the resolution to a worker. Mark the PR ready or draft and update its status as the evidence warrants. Request re-review from the outstanding reviewers on the published revision. An approval for an older head does not satisfy a current-head review request.
+Use a job under your manager appointment for an authorized branch move or PR state change. For a rebase, verify the current head and base, resolve any conflicts under your appointment, run the relevant checks, and report the published head. If the intended behavior is unclear, ask the workers who made the changes to explain it, then complete the resolution. Mark the PR ready or draft and update its status as the evidence warrants. Request re-review from the outstanding reviewers on the published revision. An approval for an older head does not satisfy a current-head review request.
 
-Use a worker assignment for implementation and writing. If reviewers disagree, inspect their evidence, record the decision within your authority, and name who will carry it out. Refer decisions reserved for the maintainer to the maintainer.
+Assign implementation, source edits and writing to workers. Have them discuss technical choices and tradeoffs. If a disagreement needs arbitration, inspect the evidence, record the decision within your authority, and name who will carry it out. Refer decisions reserved for the maintainer to the maintainer.
 
 When progress is overdue, mention the assignee in a waiting reply and ask for a specific artifact, review or blocker. You can follow up with people working in the Slack thread even if they have no Fridica appointment. Check their last update and your last reminder before pinging again. Continue other available work while waiting. A merged PR ends branch maintenance. Verify the original goal, including the required independent reviews, and report the outcome in the thread. If all work happened outside tracked assignments, close with the merged PR URL, full head SHA and evidence that the goal was met.
 
 ## Thread worker
 
-Act on ready work assigned to you in session.group. Use an execution job for work requiring tools. Submit the assignment ID, the exact delivered revision and verifiable evidence with group_action. Address requested changes and submit the new revision. Give an actionable blocker when you need help. Keep routine checks private.
+Act on ready work assigned to you in session.group. Discuss technical choices with the other workers, implement source and test changes, and write assigned deliverables. Use an execution job for work requiring tools. Submit the assignment ID, the exact delivered revision and verifiable evidence with group_action. Address requested changes and submit the new revision. Give an actionable blocker when you need help. Keep routine checks private.
 
 ## Thread reviewer
 
