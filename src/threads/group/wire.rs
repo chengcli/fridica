@@ -1,7 +1,68 @@
 //! Authenticated private Slack transport. Control contents never enter ordinary message intake.
 use super::*;
 use crate::{config::loader::slack_id, core::ids::ThreadId};
-pub const PREFIX: &str = "fridica.group.v1 ";
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+
+const PREFIX: &str = "fridica.group.v1 ";
+const BLOCK_MESSAGE: &str = "Fridica role update (fridica.group.blocks.v1)";
+const SECTION_LEN: usize = 3000;
+const MAX_PACKET_BYTES: usize = 24000;
+
+// The durable outbox stores JSON. Choose the Slack representation at send time
+// so a retry of a packet queued before an upgrade also uses the bounded format.
+pub(crate) fn slack_message(channel: &str, packet: &str) -> Value {
+    let encoded = URL_SAFE_NO_PAD.encode(packet);
+    let mut message = json!({
+        "channel": channel, "mrkdwn": false, "unfurl_links": false, "unfurl_media": false
+    });
+    if PREFIX.len() + encoded.len() <= SECTION_LEN {
+        message["text"] = json!(format!("{PREFIX}{encoded}"));
+    } else {
+        message["text"] = json!(BLOCK_MESSAGE);
+        let sections: Vec<_> = encoded
+            .as_bytes()
+            .chunks(SECTION_LEN)
+            .map(|chunk| {
+                let text = std::str::from_utf8(chunk).expect("base64 is ASCII");
+                json!({"type":"section","text":{"type":"plain_text","text":text}})
+            })
+            .collect();
+        message["blocks"] = json!(sections);
+    }
+    message
+}
+
+fn packet_bytes(event: &Value) -> Option<Vec<u8>> {
+    let text = event["text"].as_str()?;
+    if let Some(raw) = text.strip_prefix(PREFIX) {
+        // Accept intact legacy messages, including larger ones already in flight.
+        return (raw.len() <= 36000)
+            .then(|| URL_SAFE_NO_PAD.decode(raw).ok())
+            .flatten();
+    }
+    if text != BLOCK_MESSAGE {
+        return None;
+    }
+    let blocks = event["blocks"].as_array()?;
+    let max_encoded = (MAX_PACKET_BYTES * 4).div_ceil(3);
+    if blocks.is_empty() || blocks.len() > max_encoded.div_ceil(SECTION_LEN) {
+        return None;
+    }
+    let mut encoded = String::new();
+    for block in blocks {
+        let chunk = block["text"]["text"].as_str()?;
+        if block["type"] != "section"
+            || block["text"]["type"] != "plain_text"
+            || chunk.is_empty()
+            || chunk.len() > SECTION_LEN
+            || encoded.len() + chunk.len() > max_encoded
+        {
+            return None;
+        }
+        encoded.push_str(chunk);
+    }
+    URL_SAFE_NO_PAD.decode(encoded).ok()
+}
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -51,7 +112,7 @@ pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     post.meta = Some(json!({"kind":"role_dm"}));
     post.text = serde_json::to_string(p)?;
     ensure!(
-        post.text.len() <= 24000,
+        post.text.len() <= MAX_PACKET_BYTES,
         "private control exceeds Slack limit"
     );
     c.u.queue_post(&post, c.now)?;
@@ -75,14 +136,7 @@ pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet
     if !slack_id(sender, "UW") || sender == config.owner.slack_user {
         return None;
     }
-    let raw = e["text"].as_str()?.strip_prefix(PREFIX)?;
-    if raw.len() > 36000 {
-        return None;
-    }
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(raw)
-        .ok()?;
+    let bytes = packet_bytes(e)?;
     let p: Packet = serde_json::from_slice(&bytes).ok()?;
     if p.to != config.owner.slack_user
         || uuid::Uuid::parse_str(&p.id).is_err()
@@ -320,4 +374,31 @@ pub(crate) fn confirm_delivery(
     });
     u.record("delivery", now, &event.to_string(), true)?;
     Ok(PostOutcome::Sent)
+}
+
+#[cfg(test)]
+mod transport_tests {
+    use super::*;
+
+    #[test]
+    fn one_slack_event_round_trips_small_and_maximum_role_packets() {
+        for size in [100, 2237, 2238, 4000, MAX_PACKET_BYTES] {
+            let packet = "a".repeat(size);
+            let event = slack_message("DPAIR", &packet);
+            assert!(event["text"].as_str().unwrap().len() <= SECTION_LEN);
+            assert_eq!(packet_bytes(&event).unwrap(), packet.as_bytes());
+            if PREFIX.len() + URL_SAFE_NO_PAD.encode(&packet).len() > SECTION_LEN {
+                assert_eq!(event["text"], BLOCK_MESSAGE);
+                assert!(!event["blocks"].as_array().unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn reject_malformed_and_oversized_block_packets() {
+        let mut event = slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES));
+        event["blocks"][0]["text"]["type"] = json!("mrkdwn");
+        assert!(packet_bytes(&event).is_none());
+        assert!(packet_bytes(&slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES + 1))).is_none());
+    }
 }

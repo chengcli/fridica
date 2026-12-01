@@ -7040,7 +7040,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         vec![
             json!({"delegations":[{"brief":"Check the paper at revision A","machine":"local","workspace":"project"}]}),
             action(json!({"op":"submit","id":"paper","revision":"A","evidence":"first draft"})),
-            action(json!({"op":"submit","id":"paper","revision":"B","evidence":"corrected draft"})),
+            action(json!({"op":"submit","id":"paper","revision":"B","evidence":"verified revision B on GPU. ".repeat(160)})),
         ],
         false,
         Arc::new(NoJobIo),
@@ -7064,6 +7064,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
     .await;
     let mut manager = manager;
     let mut restarted = false;
+    let mut large_deliveries = std::collections::BTreeSet::new();
     for _ in 0..30 {
         let accounts = [&manager, &worker, &reviewer];
         let mut delivered = 0;
@@ -7081,7 +7082,26 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
                     .iter()
                     .find(|other| other.config.owner.slack_user == call.post.channel)
                     .unwrap();
-                let envelope = role_envelope(h, &call);
+                let mut envelope = role_envelope(h, &call);
+                // Model the single Block Kit event Slack delivers for a large packet.
+                let event = &mut envelope["payload"]["event"];
+                let text = event["text"].as_str().unwrap();
+                if text.len() > 3000 {
+                    let packet: Value = serde_json::from_str(&call.post.text).unwrap();
+                    large_deliveries.insert(packet["body"]["type"].as_str().unwrap().to_owned());
+                    let blocks: Vec<_> = text
+                        .strip_prefix("fridica.group.v1 ")
+                        .unwrap()
+                        .as_bytes()
+                        .chunks(3000)
+                        .map(|chunk| {
+                            json!({"type":"section","text":{
+                            "type":"plain_text","text":std::str::from_utf8(chunk).unwrap()}})
+                        })
+                        .collect();
+                    event["text"] = json!("Fridica role update (fridica.group.blocks.v1)");
+                    event["blocks"] = json!(blocks);
+                }
                 // Slack may redeliver a committed event after a disconnect.
                 for _ in 0..2 {
                     deliver_role(dest, &envelope).await;
@@ -7100,6 +7120,9 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         }
     }
     assert!(restarted);
+    for kind in ["request", "result", "snapshot"] {
+        assert!(large_deliveries.contains(kind));
+    }
     let redundant_snapshots = manager.scalar(
         "SELECT count(*)||'' FROM outbox s JOIN outbox r ON s.channel=r.channel
          WHERE s.state='sent' AND r.state='sent'
