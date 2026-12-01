@@ -303,8 +303,8 @@ impl Group {
             }
             Action::CloseMergedPull { evidence } => {
                 ensure!(
-                    manager && self.tasks.is_empty() && !evidence.trim().is_empty(),
-                    "external completion requires the manager and no tracked assignments"
+                    manager && !evidence.trim().is_empty(),
+                    "verified merge closure requires the manager and evidence"
                 );
                 self.closed = true;
                 self.closure_evidence = evidence;

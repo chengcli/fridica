@@ -250,11 +250,18 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
             }
         }
         Body::Request { version, action } if owner == l.authority && l.ready.contains(sender) => {
+            // An older manager can send an ordinary close after reviews arrive.
+            // PR trackers require the verified merge action from the manager host.
+            let ordinary_pr_close = matches!(action, Action::Close { .. })
+                && l.group.is_some()
+                && manager::tracked_links(&mut l, c.u, c.thread, &view.root_ts, None)?
+                    .iter()
+                    .any(|url| manager::is_pull_url(url));
             let Some(g) = &l.group else { return Ok(()) };
             let receipt = format!("{sender}:{}", p.id);
             let accepted = if let Some(previous) = l.receipts.get(&receipt) {
                 *previous
-            } else if g.version == version {
+            } else if g.version == version && !ordinary_pr_close {
                 if let Ok(next) = verify(g, sender, false, &l.ready, &action) {
                     l.update_with_result(c, next, Some(sender))?;
                     true

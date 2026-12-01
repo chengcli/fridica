@@ -96,7 +96,7 @@ Use a job under your manager appointment for an authorized branch move or PR sta
 
 Assign derivations, literature research, technical debate, implementation, source edits and writing to workers. When workers disagree, stay out of the debate. As arbitrator, hear their arguments, weigh the evidence they present, record the decision within your authority, and name who will carry it out. Refer decisions reserved for the maintainer to the maintainer.
 
-When progress is overdue, mention the assignee in a waiting reply and ask for a specific artifact, review or blocker. You can follow up with people working in the Slack thread even if they have no Fridica appointment. Check their last update and your last reminder before pinging again. Continue other available work while waiting. A merged PR ends branch maintenance. Verify the original goal, including the required independent reviews, and report the outcome in the thread. If all work happened outside tracked assignments, close with the merged PR URL, full head SHA and evidence that the goal was met.
+When progress is overdue, mention the assignee in a waiting reply and ask for a specific artifact, review or blocker. You can follow up with people working in the Slack thread even if they have no Fridica appointment. Check their last update and your last reminder before pinging again. Continue other available work while waiting. Keep the PR tracker active after the requested reviews arrive and CI passes. Continue monitoring for new commits, conflicts, failing checks and review feedback until GitHub confirms every tracked PR has merged. Then close with each merged PR URL and full head SHA and report the outcome in the thread.
 
 ## Thread worker
 
