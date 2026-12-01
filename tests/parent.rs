@@ -1308,6 +1308,34 @@ async fn github_context_reaches_data_only_and_repairs_reuse_snapshots() {
     assert_eq!(reader.calls.lock().unwrap().len(), 1);
 }
 #[tokio::test]
+async fn manager_clock_reads_the_goal_pr_after_it_leaves_slack_history() {
+    let h = Harness::new("claude", FAKE, "ok", 5.).await;
+    let reader = Arc::new(GithubReads::default());
+    let parent =
+        attachment_parent(&h, Arc::new(AttachmentDownloads::default())).with_github(reader.clone());
+    let mut r = attachment_request();
+    r.trigger = json!({"kind":"handoff","payload":{"role_clock":true}});
+    r.history =
+        vec![json!({"text":"Please see the unrelated https://github.com/other/repo/pull/2"})];
+    r.session["group"] = json!({"manager":"UOWNER"});
+    r.session["group_role"] = json!({"role":"manager"});
+    r.session["group_github_links"] = json!(["https://github.com/o/r/pull/392"]);
+    parent.decide(r.clone()).await.unwrap();
+    let first = last_prompt(&h);
+    r.call = "repair".into();
+    parent.decide(r.clone()).await.unwrap();
+    assert_eq!(first["github_state"], last_prompt(&h)["github_state"]);
+    r.call = "decide".into();
+    r.inbox_id += 1;
+    parent.decide(r).await.unwrap();
+    let calls = reader.calls.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls
+        .iter()
+        .all(|texts| texts.first().unwrap() == "https://github.com/o/r/pull/392"));
+}
+
+#[tokio::test]
 async fn github_optional_failures_omit_context_but_audit_faults_stop_parent() {
     for mode in [1, 2] {
         let h = Harness::new("claude", FAKE, "ok", 5.).await;

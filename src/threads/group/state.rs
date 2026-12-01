@@ -78,6 +78,10 @@ pub enum Action {
     Close {
         evidence: String,
     },
+    /// Issued by the manager's host after checking the linked GitHub snapshot.
+    CloseMergedPull {
+        evidence: String,
+    },
 }
 impl Group {
     pub fn new(manager: &str, goal: String) -> Self {
@@ -122,23 +126,26 @@ impl Group {
                 .is_some_and(|t| t.stage == Stage::Accepted)
         })
     }
+    pub(super) fn next_member<'a>(&'a self, a: &'a Assignment) -> Option<&'a str> {
+        if self.closed || !self.ready(a) {
+            return None;
+        }
+        let (target, role) = match a.stage {
+            Stage::Planning => (self.manager.as_str(), Role::Manager),
+            Stage::Work => (a.worker.as_str(), Role::Worker),
+            Stage::Review => (a.reviewer.as_deref().unwrap_or(""), Role::Reviewer),
+            Stage::Accepted => return None,
+        };
+        let valid = self.has(target, role) && !(role == Role::Reviewer && target == a.author);
+        Some(if valid { target } else { &self.manager })
+    }
     pub fn actions_for(&self, member: &str) -> BTreeSet<String> {
         if self.closed {
             return BTreeSet::new();
         }
         let mut out = BTreeSet::new();
         for (id, a) in &self.tasks {
-            if !self.ready(a) || a.stage == Stage::Accepted {
-                continue;
-            }
-            let (target, role) = match a.stage {
-                Stage::Planning => (self.manager.as_str(), Role::Manager),
-                Stage::Work => (a.worker.as_str(), Role::Worker),
-                Stage::Review => (a.reviewer.as_deref().unwrap_or(""), Role::Reviewer),
-                Stage::Accepted => continue,
-            };
-            let valid = self.has(target, role) && !(role == Role::Reviewer && target == a.author);
-            if (valid && target == member) || (!valid && self.manager == member) {
+            if self.next_member(a) == Some(member) {
                 out.insert(format!("{id} {:?} {} {}", a.stage, a.revision, a.findings));
             }
         }
@@ -293,6 +300,14 @@ impl Group {
                 ensure!(!findings.trim().is_empty(), "review evidence required");
                 a.stage = if accept { Stage::Accepted } else { Stage::Work };
                 a.findings = findings;
+            }
+            Action::CloseMergedPull { evidence } => {
+                ensure!(
+                    manager && self.tasks.is_empty() && !evidence.trim().is_empty(),
+                    "external completion requires the manager and no tracked assignments"
+                );
+                self.closed = true;
+                self.closure_evidence = evidence;
             }
             Action::Close { evidence } => {
                 ensure!(

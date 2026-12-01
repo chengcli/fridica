@@ -303,11 +303,13 @@ impl Supervisor {
                 spec.instructions = self.factory.instructions(&config, &view)?;
                 if let Some(binding) = appointment? {
                     let role = serde_json::to_value(binding.role)?;
-                    spec.instructions.push('\n');
-                    spec.instructions.push_str(
-                        crate::config::contract::load(config.owner.contract.as_deref())?
-                            .role(role.as_str().unwrap()),
-                    );
+                    if binding.role != fridica_agent::Role::Manager {
+                        spec.instructions.push('\n');
+                        spec.instructions.push_str(
+                            crate::config::contract::load(config.owner.contract.as_deref())?
+                                .role(role.as_str().unwrap()),
+                        );
+                    }
                     spec.instructions.push_str("\nFor this execution job, return the revision and evidence in your worker result. Your coordinating parent records the group action.");
                     spec.appointment = Some(binding);
                 }

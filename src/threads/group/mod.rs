@@ -1,6 +1,7 @@
 //! A thread's starter owns its state. Replicas receive numbered snapshots and
 //! submit conditional transitions. State and outgoing requests commit together.
 mod enrollment;
+pub(super) mod manager;
 pub(crate) use enrollment::{observe_message, Enrollment};
 mod state;
 pub(crate) mod wire;
@@ -29,6 +30,12 @@ pub(crate) struct Local {
     /// App-started threads appoint their manager even before any peer is ready.
     #[serde(default)]
     manager_pending: bool,
+    /// Links from the goal and Slack root survive the bounded message history.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    github_links: Option<Vec<String>>,
+    /// Next reminder for each ready assignment on the manager's daemon.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    followup_at: BTreeMap<String, f64>,
     goal: String,
     #[serde(default)]
     receipts: BTreeMap<String, bool>,
@@ -117,6 +124,23 @@ impl Local {
             self.unavailable.clone_from(&g.role_unavailable);
         }
         let after = g.actions_for(user);
+        self.followup_at.retain(|id, _| {
+            g.manager == *user
+                && g.tasks.get(id).is_some_and(|task| {
+                    self.group.as_ref().is_some_and(|old| {
+                        old.tasks.get(id) == Some(task)
+                            && old.next_member(task) == g.next_member(task)
+                    })
+                })
+        });
+        if g.manager == *user {
+            let due = c.now + f64::from(c.config.state.project_review_interval_seconds);
+            for (id, task) in &g.tasks {
+                if g.next_member(task).is_some_and(|member| member != user) {
+                    self.followup_at.entry(id.clone()).or_insert(due);
+                }
+            }
+        }
         if !self
             .pending
             .values()
@@ -131,7 +155,7 @@ impl Local {
                 .group
                 .as_ref()
                 .is_some_and(|old| !g.role_unavailable.is_subset(&old.role_unavailable));
-            wake(c, &g, timeout)?;
+            wake(c, &g, timeout, BTreeMap::new())?;
         }
         if self.authority == *user {
             for peer in &self.ready.clone() {
@@ -158,12 +182,20 @@ pub(crate) struct ContextTx<'a> {
     pub thread: &'a str,
     pub now: f64,
 }
-fn wake(c: &mut ContextTx, g: &Group, from_clock: bool) -> Result<()> {
+fn wake(
+    c: &mut ContextTx,
+    g: &Group,
+    from_clock: bool,
+    followups: BTreeMap<&str, &str>,
+) -> Result<()> {
     let member = &c.config.owner.slack_user;
     let payload = json!({
         "role_version":g.version, "role_clock":from_clock,
         "appointment":g.members.get(member), "actions":g.actions_for(member),
-        "reason":"Process ready thread assignments"
+        "followups":followups,
+        "reason":if from_clock && g.manager == *member {
+            "Check progress against the goal, inspect linked GitHub state, and act on outstanding work"
+        } else { "Process ready thread assignments" }
     });
     c.u.queue_handoffs(
         &[QueuedHandoff {
@@ -354,14 +386,29 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
         }
     }
     if let Some(g) = &l.group {
-        if !g.actions_for(&c.config.owner.slack_user).is_empty()
+        let manager = !g.closed && g.manager == c.config.owner.slack_user;
+        if (manager || !g.actions_for(&c.config.owner.slack_user).is_empty())
             && !l
                 .pending
                 .values()
                 .any(|p| matches!(p.body, Body::Request { .. }))
-            && !c.u.jobs_running(c.thread)?
+            && (manager || !c.u.jobs_running(c.thread)?)
         {
-            wake(c, g, true)?;
+            let mut due = BTreeMap::new();
+            if manager {
+                let interval = f64::from(c.config.state.project_review_interval_seconds);
+                for (id, task) in &g.tasks {
+                    let Some(assignee) = g.next_member(task).filter(|m| *m != g.manager) else {
+                        continue;
+                    };
+                    let next = l.followup_at.entry(id.clone()).or_insert(c.now + interval);
+                    if *next <= c.now {
+                        due.insert(id.as_str(), assignee);
+                        *next = c.now + 2. * interval;
+                    }
+                }
+            }
+            wake(c, g, true, due)?;
         }
     }
     l.clock(c)
@@ -382,7 +429,13 @@ pub(crate) fn attach(u: &mut dyn Unit, r: &mut ParentRequest, user: &str) -> Res
         .as_object_mut()
         .and_then(|ctx| ctx.remove("role_jobs"))
         .unwrap_or_default();
-    let l: Local = serde_json::from_value(state[0].clone())?;
+    let mut l: Local = serde_json::from_value(state[0].clone())?;
+    if l.group
+        .as_ref()
+        .is_some_and(|g| !g.closed && g.manager == user)
+    {
+        manager::attach_links(&mut l, u, r)?;
+    }
     r.obligations
         .retain(|o| !o["id"].as_str().is_some_and(|id| id.starts_with(TIMER)));
     r.session["group_unavailable"] = json!(l.unavailable);
@@ -529,7 +582,7 @@ pub(crate) fn validate_action(
         r.session["group_pending"] != true,
         "awaiting the authority receipt"
     );
-    let action: Action = serde_json::from_value(a.clone())?;
+    let action = manager::verify_close(serde_json::from_value(a.clone())?, &g, r)?;
     verify(
         &g,
         owner,

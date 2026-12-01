@@ -403,7 +403,16 @@ pub(super) async fn commit(
             let decision = &outcome.decision;
             let mut posted = None;
             if let Some(reply) = decision.reply.as_ref().filter(|r| r.send) {
-                let explicit = repeat["allowed"] == true;
+                let scheduled_reminder = request.trigger["payload"]["role_clock"] == true
+                    && request.session["group"]["manager"] == rules.owner
+                    && matches!(reply.status, ReplyStatus::Waiting)
+                    && request.trigger["payload"]["followups"]
+                        .as_object()
+                        .is_some_and(|due| {
+                            super::replies::member_tags(&reply.text)
+                                .any(|(id, _)| due.values().any(|member| member == id))
+                        });
+                let explicit = repeat["allowed"] == true || scheduled_reminder;
                 if queue_reply(
                     u,
                     id,

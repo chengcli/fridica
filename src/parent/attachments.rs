@@ -18,6 +18,17 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeSet, sync::Arc, time::Duration};
 
+// Return the exact GitHub facts shown to a coordinating parent across the
+// Parent adapter boundary. A model response cannot supply its own evidence.
+tokio::task_local! { static GITHUB_STATE: std::cell::RefCell<Vec<Value>>; }
+pub(crate) async fn with_github_state<F: std::future::Future>(call: F) -> (F::Output, Vec<Value>) {
+    GITHUB_STATE
+        .scope(Default::default(), async {
+            (call.await, GITHUB_STATE.with(|state| state.take()))
+        })
+        .await
+}
+
 pub struct WithAttachments<P: Parent, D: Downloader> {
     parent: Arc<P>,
     files: Arc<D>,
@@ -92,10 +103,12 @@ impl<P: Parent, D: Downloader> WithAttachments<P, D> {
         let mut messages = if message_call {
             vec![request.trigger["message"].clone()]
         } else {
-            vec![json!({"text":request.trigger["text"]})]
+            vec![
+                json!({"text":request.trigger["payload"].get("text").unwrap_or(&request.trigger["text"])}),
+            ]
         };
         messages.extend(request.history.iter().rev().cloned());
-        let input = json!({"session":request.session["id"],"version":request.session["version"],"inbox":request.inbox_id,"messages":messages,"links":self.links.is_some(),"context_version":3,"github":github_enabled,"github_cache_seconds":self.config.github.cache_seconds,"scope":{"workspace":self.config.slack.workspace,"channels":self.config.slack.channels,"owner":self.config.owner.slack_user}});
+        let input = json!({"session":request.session["id"],"version":request.session["version"],"inbox":request.inbox_id,"messages":messages,"group_github_links":request.session["group_github_links"],"links":self.links.is_some(),"context_version":4,"github":github_enabled,"github_cache_seconds":self.config.github.cache_seconds,"scope":{"workspace":self.config.slack.workspace,"channels":self.config.slack.channels,"owner":self.config.owner.slack_user}});
         let key = format!("{:x}", Sha256::digest(input.to_string().as_bytes()));
         let context = if request.call == "repair" {
             let raw = self
@@ -170,9 +183,14 @@ impl<P: Parent, D: Downloader> WithAttachments<P, D> {
             let github = async {
                 match &self.github {
                     Some(reader) if github_enabled => {
-                        let texts = messages
-                            .iter()
-                            .filter_map(|m| m["text"].as_str().map(str::to_owned))
+                        let targets = request.session["group_github_links"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str);
+                        let texts = targets
+                            .chain(messages.iter().filter_map(|m| m["text"].as_str()))
+                            .map(str::to_owned)
                             .collect();
                         match tokio::time::timeout(Duration::from_secs(20), reader.linked(texts))
                             .await
@@ -251,6 +269,9 @@ impl<P: Parent, D: Downloader> Parent for WithAttachments<P, D> {
     fn decide(&self, request: ParentRequest) -> AdapterFuture<'_, Result<Value, ParentFailure>> {
         Box::pin(async move {
             let request = self.prepare(request).await?;
+            if request.session["group_role"]["role"] == "manager" {
+                let _ = GITHUB_STATE.try_with(|state| state.replace(request.github_state.clone()));
+            }
             let timeout = Duration::try_from_secs_f64(self.config.parent.timeout)
                 .map_err(|_| failure("parent_invalid_timeout"))?;
             tokio::time::timeout(timeout, self.parent.decide(request))

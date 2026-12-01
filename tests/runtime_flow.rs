@@ -6882,6 +6882,86 @@ async fn post_group_invitation(accounts: &[&Harness], text: &str) {
 }
 
 #[tokio::test]
+async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command() {
+    fn event(ts: &str, text: &str) -> Value {
+        json!({"type":"events_api","envelope_id":ts,"payload":{
+            "type":"event_callback","event_id":format!("event-{ts}"),"team_id":"TTEAM","event":{
+                "type":"message","channel":"CROOM","ts":ts,"thread_ts":"100.1","user":"UOWNER","text":text
+            }
+        }})
+    }
+    let h = Harness::new(vec![json!({})], false).await;
+    h.open_project_thread().await;
+    let mut root = event(
+        "100.2",
+        "Coordinate reviews of https://github.com/o/r/pull/392",
+    );
+    root["payload"]["event"]["app_id"] = json!("A1");
+    deliver_role(&h, &root).await;
+    h.runtime.pass().await.unwrap();
+    h.parent.responses.lock().unwrap().push_back(json!({"delegations":[{
+        "brief":"Rebase PR 392 on the latest main and report the published head","machine":"local","workspace":"project"
+    }]}));
+    let command = event("100.3", "!f bring PR to the tip and ask for re-review");
+    for _ in 0..2 {
+        deliver_role(&h, &command).await;
+    }
+    h.runtime.pass().await.unwrap();
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM jobs").await, "1");
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while h.worker.calls.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(h.scalar("SELECT json_extract(payload_json,'$.spec.appointment.role') FROM replay_events WHERE kind='worker_call'").await, "manager");
+    assert_eq!(
+        h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '%queued the requested work%'")
+            .await,
+        "1"
+    );
+
+    h.clock.set(920.);
+    h.parent.responses.lock().unwrap().push_back(
+        json!({"reply":{"text":"<@UREVIEW> could you share your review link?","status":"waiting"}}),
+    );
+    h.runtime.pass().await.unwrap();
+    assert_eq!(
+        h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UREVIEW> could you share%'")
+            .await,
+        "1"
+    );
+    assert!(h
+        .parent
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.trigger["payload"]["role_clock"] == true
+            && r.session["group_github_links"] == json!(["https://github.com/o/r/pull/392"])
+            && r.session["work"]["jobs"]
+                .as_array()
+                .is_some_and(|j| !j.is_empty())));
+
+    let invalid = json!({"group_action":{"op":"review","id":"patch","revision":"A","accept":true,"findings":"self approval"}});
+    h.parent
+        .responses
+        .lock()
+        .unwrap()
+        .extend([invalid.clone(), invalid]);
+    deliver_role(&h, &event("100.4", "!f check this review")).await;
+    h.runtime.pass().await.unwrap();
+    assert_eq!(
+        h.scalar("SELECT count(*)||'' FROM parent_turns WHERE error='parent_invalid_after_repair'")
+            .await,
+        "1"
+    );
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '%failed validation twice%' AND state='sent'").await, "1");
+    assert_eq!(h.scalar("SELECT count(*)||'' FROM jobs").await, "1");
+}
+
+#[tokio::test]
 async fn thread_roles_move_work_across_accounts_without_advancing_time() {
     fn action(a: Value) -> Value {
         json!({"group_action":a})
@@ -7124,6 +7204,38 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
             .await,
         "0"
     );
+    // Once the worker owns the task, the manager still checks it on the clock.
+    let task = format!("{project}/publish");
+    manager
+        .parent
+        .responses
+        .lock()
+        .unwrap()
+        .push_back(json!({"group_action":{
+            "op":"reassign","id":task,"worker":"UWORK","reviewer":null
+        }}));
+    manager
+        .project_instruction("Hand publishing to the worker")
+        .await;
+    for (now, expected) in [(1820., "1"), (2720., "1"), (3620., "2")] {
+        manager
+            .parent
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(json!({}));
+        manager.clock.set(now);
+        manager.runtime.pass().await.unwrap();
+        assert_eq!(manager.scalar("SELECT count(*)||'' FROM outbox WHERE text LIKE '<@UWORK> could you share the revision or link%' AND state='sent'").await, expected);
+    }
+    assert!(manager
+        .parent
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.trigger["payload"]["followups"][&task] == "UWORK"
+            && r.session["group_actions"] == json!([])));
     // An old invitation delivered after clean and restore cannot revive the group.
     for op in [Control::Clean, Control::Restore] {
         worker

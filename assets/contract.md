@@ -90,6 +90,12 @@ A starter’s explicit Slack @mention invites that person to this thread. Use co
 
 For an imported assignment in the planning stage, read its project criteria and evidence, then use reassign to confirm its worker and reviewer. Keep designated backups available for a confirmed absence.
 
+At each scheduled check, compare the goal and outstanding assignments with the latest worker progress, Slack replies and linked GitHub state. Check the PR's open or merged state, head, base, checks, requested changes and independent approvals on that head. If GitHub data is missing or stale, delegate a fresh inspection before acting. Reuse work already underway.
+
+When an open PR needs a rebase and the thread authorizes branch maintenance, delegate the update to an execution worker. Have it fetch and verify the current head and base, preserve concurrent work, run the relevant checks and report the published head. Request re-review from the outstanding reviewers on that revision. An approval for an older head does not satisfy a current-head review request.
+
+When progress is overdue, mention the assignee in a waiting reply and ask for a specific artifact, review or blocker. You can follow up with people working in the Slack thread even if they have no Fridica appointment. Check their last update and your last reminder before pinging again. Continue other available work while waiting. A merged PR ends branch maintenance. Verify the original goal, including the required independent reviews, and report the outcome in the thread. If all work happened outside tracked assignments, close with the merged PR URL, full head SHA and evidence that the goal was met.
+
 ## Thread worker
 
 Act on ready work assigned to you in session.group. Use an execution job for work requiring tools. Submit the assignment ID, the exact delivered revision and verifiable evidence with group_action. Address requested changes and submit the new revision. Give an actionable blocker when you need help. Keep routine checks private.

@@ -1,0 +1,292 @@
+//! Scheduled manager follow-up and evidence for work completed on GitHub.
+use super::{Action, Group, Local};
+use crate::{
+    core::parent::{Decision, ParentRequest, ReplyStatus},
+    threads::replies::member_tags,
+};
+use anyhow::{ensure, Context, Result};
+use fridica_core::store::Unit;
+use serde_json::{json, Value};
+
+pub(super) fn attach_links(l: &mut Local, u: &mut dyn Unit, r: &mut ParentRequest) -> Result<()> {
+    if let Some(links) = &l.github_links {
+        r.session["group_github_links"] = json!(links);
+        return Ok(());
+    }
+    let thread = r.session["id"].as_str().context("missing thread")?;
+    let root_ts = &r.session["root_ts"];
+    let root = match r.history.iter().find(|m| m["ts"] == *root_ts) {
+        Some(m) => m["text"].as_str().map(str::to_owned),
+        None => u
+            .thread_messages(thread, -1)?
+            .into_iter()
+            .find(|m| root_ts == m.ts.as_str())
+            .map(|m| m.text),
+    };
+    let have_root = root.is_some();
+    let mut texts = vec![l.group.as_ref().context("missing group")?.goal.clone()];
+    texts.extend(root);
+    let links: Vec<_> = crate::github::links::links(&texts)
+        .iter()
+        .map(|l| l.url())
+        .collect();
+    if have_root {
+        l.github_links = Some(links.clone());
+        l.save(u, thread)?;
+    }
+    r.session["group_github_links"] = json!(links);
+    Ok(())
+}
+
+pub(super) fn verify_close(action: Action, group: &Group, r: &ParentRequest) -> Result<Action> {
+    ensure!(
+        !matches!(action, Action::CloseMergedPull { .. }),
+        "use close with verified evidence"
+    );
+    let Action::Close { evidence } = &action else {
+        return Ok(action);
+    };
+    if !group.tasks.is_empty() {
+        return Ok(action);
+    }
+    let targets = r.session["group_github_links"]
+        .as_array()
+        .context("no linked goal")?;
+    let cited = crate::github::links::links(std::slice::from_ref(evidence));
+    let verified = |url: &Value| {
+        let Some(pr) = r.github_state.iter().find(|pr| pr["link"] == *url) else {
+            return false;
+        };
+        let Some(head) = pr["head"]
+            .as_str()
+            .filter(|s| crate::github::client::sha(s))
+        else {
+            return false;
+        };
+        pr["kind"] == "pull"
+            && pr["state"] == "merged"
+            && cited.iter().any(|link| *url == link.url())
+            && evidence
+                .split(|c: char| !c.is_ascii_hexdigit())
+                .any(|s| s == head)
+    };
+    ensure!(!targets.is_empty() && targets.iter().all(verified),
+        "closing without tracked assignments requires the linked merged PR URL and full head SHA from GitHub");
+    Ok(Action::CloseMergedPull {
+        evidence: evidence.clone(),
+    })
+}
+
+/// A known branch condition that needs a decision at an otherwise idle
+/// checkpoint. An unavailable read or an unrelated PR cannot trigger it.
+pub(in crate::threads) fn idle_pr_blocker(r: &ParentRequest) -> Option<&'static str> {
+    if r.trigger["payload"]["role_clock"] != true
+        || r.session["group_role"]["role"] != "manager"
+        || r.session["work"]["jobs"]
+            .as_array()
+            .is_some_and(|jobs| !jobs.is_empty())
+    {
+        return None;
+    }
+    let targets = r.session["group_github_links"].as_array()?;
+    let pull = |url: &Value| {
+        r.github_state
+            .iter()
+            .find(|pr| pr["kind"] == "pull" && pr["link"] == *url)
+    };
+    if !targets.is_empty()
+        && r.session["group"]["tasks"]
+            .as_object()
+            .is_some_and(|tasks| tasks.is_empty())
+        && targets
+            .iter()
+            .all(|url| pull(url).is_some_and(|pr| pr["state"] == "merged"))
+    {
+        return Some("GitHub shows the linked PR work has merged. I couldn't verify completion of the thread's goal.");
+    }
+    if targets.iter().filter_map(pull).any(|pr| {
+        matches!(pr["state"].as_str(), Some("open" | "draft"))
+            && pr["behind_base"] == true
+            && pr["age_seconds"].as_f64().is_some_and(|age| age <= 60.)
+    }) {
+        return Some("The linked PR is behind its base. I couldn't confirm a branch update or who is handling it.");
+    }
+    None
+}
+
+pub(in crate::threads) fn checkpoint_reply(
+    r: &ParentRequest,
+    d: &mut Decision,
+    action: Option<&Action>,
+    now: f64,
+    interval: f64,
+) -> Result<()> {
+    if let Some(Action::CloseMergedPull { evidence }) = action {
+        if d.reply.is_none() {
+            d.reply = Some(
+                serde_json::from_value(json!({"text":evidence,"status":"complete"}))
+                    .expect("fixed closure reply"),
+            );
+        }
+    }
+    if r.trigger["payload"]["role_clock"] != true
+        || !r.session["group"].is_object()
+        || matches!(
+            action,
+            Some(Action::Close { .. } | Action::CloseMergedPull { .. })
+        )
+    {
+        return Ok(());
+    }
+    let manager = r.session["group_role"]["role"] == "manager";
+    if let Some(reply) = &d.reply {
+        let targeted = matches!(reply.status, ReplyStatus::Waiting)
+            && member_tags(&reply.text).any(|(id, _)| r.session["group"]["manager"] != id);
+        if matches!(reply.status, ReplyStatus::Blocked)
+            || manager && (targeted || !d.delegations.is_empty())
+        {
+            return Ok(());
+        }
+        d.reply = None;
+    }
+    if manager
+        && r.session["status"] != "blocked"
+        && action.is_none()
+        && d.delegations.is_empty()
+        && d.worker_control.is_empty()
+    {
+        d.reply = checkpoint_reminder(r, now, interval);
+    }
+    if d.reply.is_none()
+        && action.is_none()
+        && d.delegations.is_empty()
+        && d.handoffs.is_empty()
+        && d.worker_control.is_empty()
+    {
+        if let Some(reason) = idle_pr_blocker(r) {
+            ensure!(!d.note.assignee.trim().is_empty() && !d.note.next_step.trim().is_empty(),
+                "{reason} Act on the verified state, or record the assignee and concrete next step for work already in progress.");
+        }
+    }
+    Ok(())
+}
+/// An unchanged assignment gets a concrete check-in even if the manager's
+/// scheduled decision is silent. A recent update or ping gives the peer time.
+fn checkpoint_reminder(
+    r: &ParentRequest,
+    now: f64,
+    interval: f64,
+) -> Option<crate::core::parent::Reply> {
+    let due = r.trigger["payload"]["followups"].as_object()?;
+    let manager = r.session["group"]["manager"].as_str()?;
+    let mut lines = Vec::new();
+    for (id, member) in due {
+        let member = member.as_str()?;
+        if r.history.iter().any(|m| {
+            m["ts"]
+                .as_str()
+                .and_then(|ts| ts.parse::<f64>().ok())
+                .is_some_and(|ts| ts > now - interval)
+                && (m["sender"] == member
+                    || (m["sender"] == manager
+                        && member_tags(m["text"].as_str().unwrap_or(""))
+                            .any(|(id, _)| id == member)))
+        }) {
+            continue;
+        }
+        let deliverable = if r.session["group"]["tasks"][id]["stage"] == "review" {
+            "review"
+        } else {
+            "work"
+        };
+        let task = if id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+        {
+            format!(" on `{id}`")
+        } else {
+            String::new()
+        };
+        lines.push(format!("<@{member}> could you share the revision or link for your {deliverable}{task}, or let me know what is blocking it?"));
+    }
+    (!lines.is_empty()).then(|| crate::core::parent::Reply {
+        send: true,
+        text: lines.join("\n"),
+        details: String::new(),
+        status: crate::core::parent::ReplyStatus::Waiting,
+        discussion: Default::default(),
+        answers: vec![],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_clock_turn_cannot_silently_idle_on_a_verified_branch_problem() {
+        let url = "https://github.com/o/r/pull/392";
+        let mut r: ParentRequest = serde_json::from_value(json!({
+            "session":{"group":{"manager":"UM","tasks":{}},"group_role":{"role":"manager"},"group_github_links":[url]},
+            "inbox_id":1,"call":"decide","trigger":{"payload":{"role_clock":true}},"obligations":[],"history":[],"errors":[],
+            "github_state":[{"kind":"pull","state":"open","link":url,"behind_base":true,"age_seconds":0}]
+        })).unwrap();
+        let idle =
+            |r: &ParentRequest| checkpoint_reply(r, &mut Decision::default(), None, 920., 900.);
+        assert!(idle(&r).is_err());
+        let mut waiting: Decision = serde_json::from_value(
+            json!({"note":{"assignee":"UWORK","next_step":"Verify the rebase already underway"}}),
+        )
+        .unwrap();
+        checkpoint_reply(&r, &mut waiting, None, 920., 900.).unwrap();
+        r.github_state[0]["age_seconds"] = json!(600.);
+        idle(&r).unwrap();
+        r.github_state[0]["state"] = json!("merged");
+        assert!(idle(&r).is_err());
+        r.session["work"]["jobs"] = json!([{"status":"running"}]);
+        idle(&r).unwrap();
+        r.session["work"]["jobs"] = json!([]);
+        r.github_state[0]["link"] = json!("https://github.com/o/r/pull/393");
+        idle(&r).unwrap();
+    }
+
+    #[test]
+    fn external_completion_binds_the_managers_evidence_to_the_linked_merged_head() {
+        let url = "https://github.com/o/r/pull/392";
+        let head = "2a8df5130b333a5be89204ac381e196bbe23d8bf";
+        let group = Group::new("UMANAGER", "Coordinate three reviews".into());
+        let mut request: ParentRequest = serde_json::from_value(json!({
+            "session":{"group":group,"group_ready":[],"group_github_links":[url]},
+            "inbox_id":1,"call":"decide","trigger":{},"obligations":[],"history":[],"errors":[],
+            "github_state":[{"link":url,"kind":"pull","state":"merged","head":head}]
+        }))
+        .unwrap();
+        let evidence = format!("Three independent reviews on {url} at {head}, now merged.");
+        let raw = json!({"group_action":{"op":"close","evidence":evidence}});
+        let close = |r: &ParentRequest, sender| super::super::validate_action(&raw, r, sender);
+        assert!(close(&request, "UWORK").is_err());
+        let mut board = group;
+        board
+            .apply(
+                "UMANAGER",
+                false,
+                close(&request, "UMANAGER").unwrap().unwrap(),
+            )
+            .unwrap();
+        assert!(board.closed);
+        assert_eq!(board.closure_evidence, evidence);
+        let forged = json!({"group_action":{"op":"close_merged_pull","evidence":evidence}});
+        assert!(super::super::validate_action(&forged, &request, "UMANAGER").is_err());
+        for (field, wrong) in [
+            ("state", "open"),
+            ("head", "deadbeef"),
+            ("link", "https://github.com/o/r/pull/393"),
+        ] {
+            let mut changed = request.clone();
+            changed.github_state[0][field] = json!(wrong);
+            assert!(close(&changed, "UMANAGER").is_err());
+        }
+        request.github_state.clear();
+        assert!(close(&request, "UMANAGER").is_err());
+    }
+}
