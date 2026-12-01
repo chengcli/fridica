@@ -7034,7 +7034,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         action(json!({"op":"appoint","member":"UWORK","role":"worker"})),
         action(json!({"op":"appoint","member":"UREVIEW","role":"reviewer"})),
         action(json!({"op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]})),
-        action(json!({"op":"close","evidence":"revision B passed independent review"})),
+        action(json!({"op":"close","outcome":"Verified and delivered the corrected paper","evidence":"revision B passed independent review"})),
     ],false,Arc::new(NoJobIo),"",None,("UOWNER", "CROOM"),true).await;
     let worker = Harness::with_identity(
         vec![

@@ -76,10 +76,14 @@ pub enum Action {
         findings: String,
     },
     Close {
+        #[serde(default)]
+        outcome: String,
         evidence: String,
     },
     /// Issued by the manager's host after checking the linked GitHub snapshot.
     CloseMergedPull {
+        #[serde(default)]
+        outcome: String,
         evidence: String,
     },
 }
@@ -150,7 +154,7 @@ impl Group {
             }
         }
         if self.manager == member && self.tasks.values().all(|a| a.stage == Stage::Accepted) {
-            out.insert("plan or close".into());
+            out.insert("verify the original goal and follow up on remaining work".into());
         }
         out
     }
@@ -301,24 +305,17 @@ impl Group {
                 a.stage = if accept { Stage::Accepted } else { Stage::Work };
                 a.findings = findings;
             }
-            Action::CloseMergedPull { evidence } => {
+            Action::Close { outcome, evidence } | Action::CloseMergedPull { outcome, evidence } => {
                 ensure!(
-                    manager && !evidence.trim().is_empty(),
-                    "verified merge closure requires the manager and evidence"
+                    manager && !outcome.trim().is_empty() && !evidence.trim().is_empty(),
+                    "closure requires the manager to identify the completed task outcome and its verification evidence"
+                );
+                ensure!(
+                    self.tasks.values().all(|a| a.stage == Stage::Accepted),
+                    "finish outstanding assignments before closing the task"
                 );
                 self.closed = true;
-                self.closure_evidence = evidence;
-            }
-            Action::Close { evidence } => {
-                ensure!(
-                    manager
-                        && !evidence.trim().is_empty()
-                        && !self.tasks.is_empty()
-                        && self.tasks.values().all(|a| a.stage == Stage::Accepted),
-                    "closure requires evidence and all assignments accepted"
-                );
-                self.closed = true;
-                self.closure_evidence = evidence;
+                self.closure_evidence = format!("{outcome}\n{evidence}");
             }
         }
         self.version += 1;
@@ -382,7 +379,8 @@ mod tests {
             json!({"op":"review","id":"a","revision":"B","accept":true,"findings":"confirmed"}),
         )
         .unwrap();
-        apply("M", json!({"op":"close","evidence":"B approved"})).unwrap();
+        assert!(apply("M", json!({"op":"close","evidence":"B approved"})).is_err());
+        apply("M", json!({"op":"close","outcome":"Delivered the verified revision B","evidence":"Delivery receipt for revision B"})).unwrap();
         assert_eq!(
             group
                 .members

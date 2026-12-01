@@ -579,7 +579,13 @@ pub(crate) fn schema(schema: &mut Value) {
             "review",
             json!({"id":s,"revision":s,"accept":{"type":"boolean"},"findings":s}),
         ),
-        ("close", json!({"evidence":s})),
+        (
+            "close",
+            json!({
+                "outcome":{"type":"string","description":"What finished the original task, including follow-up work."},
+                "evidence":{"type":"string","description":"How the manager verified that outcome against the task’s completion criteria."}
+            }),
+        ),
     ] {
         fields["op"] = json!({"type":"string","enum":[op]});
         let required: Vec<_> = fields.as_object().unwrap().keys().collect();
@@ -609,7 +615,7 @@ pub(crate) fn validate_action(
         r.session["group_pending"] != true,
         "awaiting the authority receipt"
     );
-    let action = manager::verify_close(serde_json::from_value(a.clone())?, &g, r)?;
+    let action = manager::verify_close(serde_json::from_value(a.clone())?, r)?;
     verify(
         &g,
         owner,
