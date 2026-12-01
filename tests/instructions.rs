@@ -115,6 +115,7 @@ fn shared_provisions_lead_every_parent_call_and_worker_prompt_in_order() {
         .collect();
     assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
     assert!(shared.contains("lower-numbered one wins"));
+    assert!(shared.contains("Assign all source edits and authored deliverables"));
     // The public index links every provision, so one URL reaches them all.
     let index = include_str!("../assets/provisions/README.md");
     for (name, _) in provisions::FILES {
@@ -161,6 +162,59 @@ fn shared_provisions_lead_every_parent_call_and_worker_prompt_in_order() {
             prompt.contains("Never emit SIGN-OFF or VERDICT protocol lines"),
             "{call}"
         );
+    }
+}
+
+#[test]
+fn manager_job_choices_exclude_authoring_on_decide_and_repair() {
+    let corpus: Value = serde_json::from_str(include_str!("corpus/placement.json")).unwrap();
+    let config = loader::parse(
+        corpus["source"].as_str().unwrap(),
+        std::path::Path::new("/tmp/config.toml"),
+        &LoadContext {
+            home: "/tmp/test-home".into(),
+            uid: 1,
+            runtime_dir: None,
+            protected: vec![],
+        },
+    )
+    .unwrap();
+    for call in ["decide", "repair"] {
+        for role in ["manager", "worker"] {
+            let request = serde_json::from_value(json!({
+                "inbox_id":1,"call":call,"session":{"id":"T:C:1","group":{},
+                    "group_role":{"role":role},"work":{"workers":[
+                        {"id":"w1","session_id":"T:C:1","role":"implementer","status":"idle"},
+                        {"id":"w2","session_id":"T:C:1","role":"general","status":"idle"}
+                    ]}},
+                "trigger":{},"history":[],"obligations":[],"errors":[]
+            }))
+            .unwrap();
+            let (_, schema, _) = fridica::parent::prompts::build(&config, &request).unwrap();
+            let fields = &schema["properties"]["delegations"]["items"]["properties"];
+            for (field, value) in [
+                ("role", "implementer"),
+                ("deliverable", "markdown"),
+                ("deliverable", "figures_pdf"),
+                ("worker_id", "w1"),
+            ] {
+                assert_eq!(
+                    fields[field]["enum"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!(value)),
+                    role == "worker"
+                );
+            }
+            assert!(fields["worker_id"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("w2")));
+            assert!(fields["deliverable"]["enum"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("report")));
+        }
     }
 }
 

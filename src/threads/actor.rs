@@ -880,6 +880,15 @@ impl<P: Parent> Actor<P> {
                             && request.session["group"]["closed"] != true,
                         "delegation requires a current appointment in an open group"
                     );
+                    if role == Some("manager") {
+                        let workers = request.session["work"]["workers"].as_array();
+                        for job in &d.delegations {
+                            let role = workers.into_iter().flatten()
+                                .find(|w| w["id"] == job.worker_id)
+                                .and_then(|w| w["role"].as_str()).unwrap_or(&job.role);
+                            crate::config::roles::check_manager_job(role, &job.deliverable)?;
+                        }
+                    }
                 }
                 let group_action = super::group::validate_action(&raw, request, &self.owner)?;
                 if matches!(&group_action, Some(super::group::Action::Close { .. } | super::group::Action::CloseMergedPull { .. })) {

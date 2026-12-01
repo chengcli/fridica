@@ -53,6 +53,22 @@ pub fn build(
         if let Some(role) = request.session["group_role"]["role"].as_str() {
             instructions.push('\n');
             instructions.push_str(rules.role(role));
+            if role == "manager" {
+                let fields = &mut schema["properties"]["delegations"]["items"]["properties"];
+                fields["deliverable"]["enum"] = json!(["report"]);
+                if let Some(roles) = fields["role"]["enum"].as_array_mut() {
+                    roles.retain(|role| role != "implementer");
+                }
+                if let Some(ids) = fields["worker_id"]["enum"].as_array_mut() {
+                    let workers = request.session["work"]["workers"].as_array();
+                    ids.retain(|id| {
+                        !workers
+                            .into_iter()
+                            .flatten()
+                            .any(|w| w["id"] == *id && w["role"] == "implementer")
+                    });
+                }
+            }
         }
         crate::threads::group::schema(&mut schema);
     }
