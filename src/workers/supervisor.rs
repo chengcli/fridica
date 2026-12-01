@@ -302,12 +302,16 @@ impl Supervisor {
             .and_then(|mut spec| {
                 spec.instructions = self.factory.instructions(&config, &view)?;
                 if let Some(binding) = appointment? {
-                    let role = serde_json::to_value(binding.role)?;
-                    spec.instructions.push('\n');
-                    spec.instructions.push_str(
-                        crate::config::contract::load(config.owner.contract.as_deref())?
-                            .role(role.as_str().unwrap()),
-                    );
+                    if binding.role == fridica_agent::Role::Manager {
+                        spec.instructions.push_str("\nYou are executing under the thread manager's appointment. For an authorized rebase, resolve conflicts in the affected files, complete the rebase and verify the result. Workers own derivations, literature research, technical debate, implementation, source edits outside rebase resolution, and writing. In disagreements, serve only as arbitrator. Weigh the workers' arguments and record your decision.");
+                    } else {
+                        let role = serde_json::to_value(binding.role)?;
+                        spec.instructions.push('\n');
+                        spec.instructions.push_str(
+                            crate::config::contract::load(config.owner.contract.as_deref())?
+                                .role(role.as_str().unwrap()),
+                        );
+                    }
                     spec.instructions.push_str("\nFor this execution job, return the revision and evidence in your worker result. Your coordinating parent records the group action.");
                     spec.appointment = Some(binding);
                 }

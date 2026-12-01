@@ -115,6 +115,11 @@ fn shared_provisions_lead_every_parent_call_and_worker_prompt_in_order() {
         .collect();
     assert!(positions.windows(2).all(|w| w[0] < w[1]), "{positions:?}");
     assert!(shared.contains("lower-numbered one wins"));
+    assert!(shared.contains("the manager moves branches, resolves rebase conflicts"));
+    assert!(shared.contains(
+        "Workers carry out derivations, research the literature, debate technical choices"
+    ));
+    assert!(shared.contains("the manager serves only as arbitrator"));
     // The public index links every provision, so one URL reaches them all.
     let index = include_str!("../assets/provisions/README.md");
     for (name, _) in provisions::FILES {

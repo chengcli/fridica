@@ -67,6 +67,37 @@ enum Gate {
     /// Settled by the triage call, with this verdict.
     Triage(String),
 }
+
+fn slack_instruction(request: &ParentRequest) -> bool {
+    request.trigger["kind"] == "owner_instruction"
+        && request.trigger["ref"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("slack-"))
+}
+
+fn parent_blocked(request: &ParentRequest, invalid: bool) -> Decision {
+    let mut decision = super::failure::blocked(invalid);
+    if let Some(reply) = decision
+        .reply
+        .as_mut()
+        .filter(|_| slack_instruction(request))
+    {
+        reply.send = true;
+        reply.text = if invalid {
+            "I couldn't carry out this command because the proposed action failed validation twice."
+        } else {
+            "I couldn't process this command. Please send it again to retry."
+        }
+        .into();
+    } else if let Some(reason) = super::group::manager::idle_pr_blocker(request) {
+        if let Some(reply) = &mut decision.reply {
+            reply.send = true;
+            reply.text = reason.into();
+            decision.note.blocker = reason.into();
+        }
+    }
+    decision
+}
 /// The turns that answer without the attention gate: every kind but a message.
 fn respond_without_gate(kind: &str, request: &ParentRequest) -> Option<Respond> {
     let turns = request.session["turns"].as_u64().unwrap_or(0);
@@ -576,6 +607,9 @@ impl<P: Parent> Actor<P> {
         if request.trigger["payload"]["role_version"].is_u64()
             && kind == "handoff"
             && (request.session["group_pending"] == true
+                || (request.trigger["payload"]["role_clock"] == true
+                    && request.trigger["payload"]["role_version"]
+                        != request.session["group"]["version"])
                 || request.trigger["payload"]["appointment"] != request.session["group_role"]
                 || request.trigger["payload"]["actions"] != request.session["group_actions"])
         {
@@ -831,7 +865,7 @@ impl<P: Parent> Actor<P> {
             let Some(raw) = raw else {
                 call.settlement_error = Some("parent_unavailable");
                 calls.push(call);
-                return Ok(Ok((super::failure::blocked(false), None, None)));
+                return Ok(Ok((parent_blocked(request, false), None, None)));
             };
             let mut action = raw.clone();
             if let Some(fields) = action.as_object_mut() {
@@ -842,22 +876,36 @@ impl<P: Parent> Actor<P> {
                 if request.session["group"].is_object() && !d.delegations.is_empty() {
                     let role = request.session["group_role"]["role"].as_str();
                     anyhow::ensure!(
-                        matches!(role, Some("worker" | "reviewer"))
+                        matches!(role, Some("manager" | "worker" | "reviewer"))
                             && request.session["group"]["closed"] != true,
-                        "only appointed workers and reviewers run assignment jobs"
+                        "delegation requires a current appointment in an open group"
                     );
                 }
                 let group_action = super::group::validate_action(&raw, request, &self.owner)?;
-                if request.trigger["payload"]["role_clock"] == true
-                    && request.session["group"].is_object()
-                    && !matches!(&group_action, Some(super::group::Action::Close { .. }))
-                    && d.reply
-                        .as_ref()
-                        .is_some_and(|r| r.send && !matches!(r.status, ReplyStatus::Blocked))
-                {
-                    d.reply = None;
+                if matches!(&group_action, Some(super::group::Action::Close { .. } | super::group::Action::CloseMergedPull { .. })) {
+                    let busy = request.session["work"]["jobs"].as_array().is_some_and(|jobs| !jobs.is_empty());
+                    anyhow::ensure!(d.delegations.is_empty() && !busy, "wait for outstanding jobs before closing the group");
+                }
+                if let Some(config) = &self.config {
+                    super::group::manager::checkpoint_reply(request, &mut d, group_action.as_ref(), now,
+                        f64::from(config.state.project_review_interval_seconds))?;
                 }
                 let project = super::projects::command(&raw, request, &self.owner)?;
+                // Legacy project transitions already publish their own receipt.
+                if slack_instruction(request) && d.reply.is_none() && project.is_none() {
+                    let text = if !d.delegations.is_empty() {
+                        "I’ve queued the requested work. I’ll report the result here."
+                    } else if group_action.is_some() {
+                        "I’ve submitted the requested group update."
+                    } else if !d.worker_control.is_empty() || !d.handoffs.is_empty() {
+                        "I’ve queued the requested action."
+                    } else if !d.asks.is_empty() || !d.dispositions.is_empty() || !d.decisions.is_empty() {
+                        "I’ve recorded the requested update."
+                    } else {
+                        bail!("reply to the owner's Slack command with the action taken, the answer, or a specific blocker")
+                    };
+                    d.reply = Some(serde_json::from_value(json!({"text":text,"status":"complete"}))?);
+                }
                 super::replies::check_manager_reply(
                     request,
                     &self.owner,
@@ -906,7 +954,7 @@ impl<P: Parent> Actor<P> {
                 }
             }
         }
-        Ok(Ok((super::failure::blocked(true), None, None)))
+        Ok(Ok((parent_blocked(request, true), None, None)))
     }
     /// The parent hit its backend's usage limit (#107). That is temporary:
     /// the item stays pending and is retried after `failure::RATE_LIMIT_RETRY`, the
@@ -948,7 +996,7 @@ impl<P: Parent> Actor<P> {
         let current = self.store.transact(move |u| u.retry_turn(&retry)).await?;
         Ok(if current { Step::Deferred } else { Step::Stale })
     }
-    pub(super) async fn call(&self, request: &ParentRequest) -> Result<(Option<Value>, Call)> {
+    pub(super) async fn call(&self, request: &mut ParentRequest) -> Result<(Option<Value>, Call)> {
         let started = self.clock.now();
         let timeout = self.parent_timeout.saturating_add(
             self.parent
@@ -970,11 +1018,12 @@ impl<P: Parent> Actor<P> {
             .store
             .transact(move |u| u.record("parent_call", started, &encoded, false))
             .await?;
-        let (response, reset_at) = crate::parent::with_rate_limit_reset(tokio::time::timeout(
-            timeout,
-            self.parent.decide(request.clone()),
-        ))
-        .await;
+        let ((response, reset_at), github_state) =
+            crate::parent::attachments::with_github_state(crate::parent::with_rate_limit_reset(
+                tokio::time::timeout(timeout, self.parent.decide(request.clone())),
+            ))
+            .await;
+        request.github_state = github_state;
         let (raw, error, failure) = match response {
             Ok(Ok(value)) => (Some(value), None, None),
             Ok(Err(failure)) => (None, Some("parent_unavailable"), Some(failure)),

@@ -49,8 +49,9 @@ pub(super) fn repeat_evidence(
 const INLINE_DETAILS: usize = 1500;
 
 fn manager_reply(request: &ParentRequest, owner: &str, project_action: bool) -> bool {
-    request.session["project_manager"] == owner
-        && (project_action || request.session["projects"].is_object())
+    request.session["group"]["manager"] == owner
+        || request.session["project_manager"] == owner
+            && (project_action || request.session["projects"].is_object())
 }
 
 // Preserve literal examples and other users' tags. Verbatim worker reports
