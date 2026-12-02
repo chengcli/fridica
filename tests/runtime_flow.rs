@@ -223,8 +223,8 @@ impl Harness {
             job_io,
             machines,
             machine_load,
-            "UOWNER",
-            "CROOM",
+            ("UOWNER", "CROOM"),
+            false,
         )
         .await
     }
@@ -234,11 +234,12 @@ impl Harness {
         job_io: Arc<dyn JobIo>,
         machines: &str,
         machine_load: Option<Arc<fridica::machines::probe::Monitor>>,
-        owner: &str,
-        channel: &str,
+        identity: (&str, &str),
+        with_roles: bool,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("project")).unwrap();
+        let (owner, channel) = identity;
         let source = format!(
             r#"
 [owner]
@@ -261,7 +262,7 @@ path="{}"
             dir.path().join("db").display()
         );
         std::fs::write(dir.path().join("config.toml"), &source).unwrap();
-        let config = loader::parse(
+        let mut config = loader::parse(
             &source,
             &dir.path().join("config.toml"),
             &LoadContext {
@@ -272,6 +273,7 @@ path="{}"
             },
         )
         .unwrap();
+        config.with_roles = with_roles;
         let config = Arc::new(config);
         let store = Store::open(dir.path().join("db")).await.unwrap();
         let clock = Arc::new(ReplayClock::new(20.));
@@ -6882,6 +6884,58 @@ async fn post_group_invitation(accounts: &[&Harness], text: &str) {
 }
 
 #[tokio::test]
+async fn thread_roles_default_off_for_group_command() {
+    let h = Harness::new(vec![], false).await;
+    h.open_project_thread().await;
+    post_group_invitation(&[&h], "!f group start <@UWORK> -- Verify the release").await;
+    assert_eq!(
+        h.scalar("SELECT count(*)||'' FROM outbox WHERE channel='UWORK'")
+            .await,
+        "0"
+    );
+    assert_eq!(
+        h.scalar(
+            "SELECT count(*)||'' FROM outbox WHERE kind='reply' AND text LIKE '%--with-roles%'"
+        )
+        .await,
+        "1"
+    );
+    assert!(h.parent.calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn thread_roles_stay_idle_after_restart_without_opt_in() {
+    let mut h = Harness::with_identity(
+        vec![],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        ("UOWNER", "CROOM"),
+        true,
+    )
+    .await;
+    h.open_project_thread().await;
+    post_group_invitation(&[&h], "!f group start <@UWORK> -- Verify the release").await;
+    let before = h
+        .scalar("SELECT json_extract(context_json,'$.role_state') FROM threads")
+        .await;
+    assert!(!before.is_empty());
+    Arc::make_mut(&mut h.config).with_roles = false;
+    let h = h.restart().await;
+    h.sink.calls.lock().unwrap().clear();
+    h.clock.set(920.);
+    h.runtime.pass().await.unwrap();
+    assert!(h.sink.calls.lock().unwrap().is_empty());
+    assert!(h.parent.calls.lock().unwrap().is_empty());
+    assert_eq!(
+        h.scalar("SELECT json_extract(context_json,'$.role_state') FROM threads")
+            .await,
+        before
+    );
+}
+
+#[tokio::test]
 async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command() {
     fn event(ts: &str, text: &str) -> Value {
         json!({"type":"events_api","envelope_id":ts,"payload":{
@@ -6890,7 +6944,16 @@ async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command
             }
         }})
     }
-    let h = Harness::new(vec![json!({})], false).await;
+    let h = Harness::with_identity(
+        vec![json!({})],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        ("UOWNER", "CROOM"),
+        true,
+    )
+    .await;
     h.open_project_thread().await;
     let mut root = event(
         "100.2",
@@ -6963,34 +7026,22 @@ async fn manager_handles_the_slack_rebase_command_and_reports_an_invalid_command
 }
 
 #[tokio::test]
-async fn thread_roles_move_work_across_accounts_without_advancing_time() {
-    fn action(a: Value) -> Value {
-        json!({"group_action":a})
+async fn thread_roles_manager_records_ordinary_replies_without_work_dms() {
+    async fn account(owner: &str) -> Harness {
+        Harness::with_identity(
+            vec![],
+            false,
+            Arc::new(NoJobIo),
+            "",
+            None,
+            (owner, "CROOM"),
+            true,
+        )
+        .await
     }
-    let manager=Harness::with_identity(vec![
-        action(json!({"op":"appoint","member":"UWORK","role":"worker"})),
-        action(json!({"op":"appoint","member":"UREVIEW","role":"reviewer"})),
-        action(json!({"op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]})),
-        action(json!({"op":"close","evidence":"revision B passed independent review"})),
-    ],false,Arc::new(NoJobIo),"",None,"UOWNER","CROOM").await;
-    let worker = Harness::with_identity(
-        vec![
-            json!({"delegations":[{"brief":"Check the paper at revision A","machine":"local","workspace":"project"}]}),
-            action(json!({"op":"submit","id":"paper","revision":"A","evidence":"first draft"})),
-            action(json!({"op":"submit","id":"paper","revision":"B","evidence":"corrected draft"})),
-        ],
-        false,
-        Arc::new(NoJobIo),
-        "",
-        None,
-        "UWORK",
-        "CROOM",
-    )
-    .await;
-    let reviewer=Harness::with_identity(vec![
-        action(json!({"op":"review","id":"paper","revision":"A","accept":false,"findings":"fix reference"})),
-        action(json!({"op":"review","id":"paper","revision":"B","accept":true,"findings":"verified reference"})),
-    ],false,Arc::new(NoJobIo),"",None,"UREVIEW","CROOM").await;
+    let mut manager = account("UOWNER").await;
+    let worker = account("UWORK").await;
+    let reviewer = account("UREVIEW").await;
     for h in [&manager, &worker, &reviewer] {
         h.open_project_thread().await;
     }
@@ -6999,67 +7050,100 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         "!f group start <@UWORK> <@UREVIEW> -- Verify the paper",
     )
     .await;
-    let mut manager = manager;
-    let mut restarted = false;
-    for _ in 0..30 {
-        let accounts = [&manager, &worker, &reviewer];
-        let mut delivered = 0;
-        for h in accounts {
-            let progress = h.runtime.pass().await.unwrap();
-            if progress.started > 0 {
-                assert_eq!(h.config.owner.slack_user, "UWORK");
-                h.finish(1, 1).await;
+    for appointment in [
+        None,
+        Some(("UWORK", "worker")),
+        Some(("UREVIEW", "reviewer")),
+    ] {
+        if let Some((member, role)) = appointment {
+            let action = json!({"op":"appoint","member":member,"role":role});
+            manager
+                .parent
+                .responses
+                .lock()
+                .unwrap()
+                .push_back(json!({"group_action":action}));
+            manager.project_instruction("Update appointments").await;
+        }
+        for _ in 0..8 {
+            let mut delivered = 0;
+            for h in [&manager, &worker, &reviewer] {
                 h.runtime.pass().await.unwrap();
-            }
-            let calls = std::mem::take(&mut *h.sink.calls.lock().unwrap());
-            for call in calls {
-                assert_eq!(call.post.meta.as_ref().unwrap()["kind"], "role_dm");
-                let dest = accounts
-                    .iter()
-                    .find(|other| other.config.owner.slack_user == call.post.channel)
-                    .unwrap();
-                let envelope = role_envelope(h, &call);
-                // Slack may redeliver a committed event after a disconnect.
-                for _ in 0..2 {
-                    deliver_role(dest, &envelope).await;
+                let calls = std::mem::take(&mut *h.sink.calls.lock().unwrap());
+                for call in calls {
+                    if call.post.channel == "CROOM" {
+                        continue;
+                    }
+                    let dest = [&manager, &worker, &reviewer]
+                        .into_iter()
+                        .find(|other| other.config.owner.slack_user == call.post.channel)
+                        .unwrap();
+                    let packet = role_envelope(h, &call);
+                    deliver_role(dest, &packet).await;
+                    delivered += 1;
                 }
-                delivered += 1;
+            }
+            if delivered == 0 {
+                break;
             }
         }
-        // Interrupt the authority after submission committed and before its outbound
-        // receipt is delivered. Its reconstructed runtime must finish the same handoff.
-        if !restarted && manager.scalar("SELECT coalesce(json_extract(context_json,'$.role_state[0].group.tasks.paper.revision'),'') FROM threads").await=="A" {
-            manager=manager.restart().await;
-            restarted=true;
-        }
-        if delivered == 0 {
-            break;
-        }
     }
-    assert!(restarted);
-    assert_eq!(worker.scalar("SELECT json_extract(payload_json,'$.spec.appointment.role') FROM replay_events WHERE kind='worker_call'").await, "worker");
-    for h in [&manager, &worker, &reviewer] {
-        let board: Value = serde_json::from_str(
-            &h.scalar("SELECT json_extract(context_json,'$.role_state[0].group') FROM threads")
-                .await,
-        )
-        .unwrap();
-        assert_eq!(board["closed"], true, "{board}");
-        assert_eq!(board["tasks"]["paper"]["revision"], "B");
-        assert_eq!(board["tasks"]["paper"]["stage"], "accepted");
-        assert_eq!(
-            h.scalar(
-                "SELECT count(*)||'' FROM replay_events WHERE kind='delivery_call' AND complete=0"
-            )
-            .await,
-            "0"
-        );
-        let calls = h.parent.calls.lock().unwrap().len();
-        h.clock.set(950.);
-        h.runtime.pass().await.unwrap();
-        assert_eq!(h.parent.calls.lock().unwrap().len(), calls);
-        assert!(h.sink.calls.lock().unwrap().is_empty());
+    let dm_count = "SELECT count(*)||'' FROM outbox WHERE channel IN ('UWORK','UREVIEW','UOWNER')";
+    let before = manager.scalar(dm_count).await;
+    manager.parent.responses.lock().unwrap().push_back(json!({"group_action":{
+        "op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]
+    }}));
+    manager.project_instruction("Track the paper").await;
+    manager = manager.restart().await;
+    for (now, ts, sender, text, action, stage) in [
+        (
+            920.,
+            "910.1",
+            "UWORK",
+            "I finished revision B and verified it on the GPU.",
+            json!({"op":"submit","id":"paper","message_ts":"910.1","revision":"B","evidence":"GPU check passed"}),
+            "review",
+        ),
+        (
+            1820.,
+            "1810.1",
+            "UREVIEW",
+            "I checked revision B independently and approve.",
+            json!({"op":"review","id":"paper","message_ts":"1810.1","revision":"B","findings":"Independent approval","accept":true}),
+            "accepted",
+        ),
+    ] {
+        let message = json!({"type":"events_api","envelope_id":ts,"payload":{
+            "type":"event_callback","event_id":ts,"team_id":"TTEAM","event":{
+                "type":"message","channel":"CROOM","ts":ts,"thread_ts":"100.1","user":sender,"text":text
+            }
+        }});
+        for _ in 0..2 {
+            deliver_role(&manager, &message).await;
+        }
+        manager.runtime.pass().await.unwrap();
+        manager
+            .parent
+            .responses
+            .lock()
+            .unwrap()
+            .push_back(json!({"group_action":action}));
+        manager.clock.set(now);
+        manager.runtime.pass().await.unwrap();
+        assert_eq!(manager.scalar("SELECT json_extract(context_json,'$.role_state[0].group.tasks.paper.stage') FROM threads").await, stage);
+        assert!(manager
+            .parent
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.trigger["payload"]["role_clock"] == true
+                && r.history
+                    .iter()
+                    .any(|m| m["ts"] == ts && m["sender"] == sender)));
     }
+    assert_eq!(manager.scalar(dm_count).await, before);
+    assert_eq!(manager.scalar("SELECT count(*)||'' FROM outbox WHERE json_extract(meta_json,'$.kind')='role_thread_note'").await, "0");
 }
 
 #[tokio::test]
@@ -7070,8 +7154,8 @@ async fn thread_roles_clock_retries_a_lost_invitation_after_restart_without_a_mo
         Arc::new(NoJobIo),
         "",
         None,
-        "UOWNER",
-        "CROOM",
+        ("UOWNER", "CROOM"),
+        true,
     )
     .await;
     h.open_project_thread().await;
@@ -7112,12 +7196,20 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
         Arc::new(NoJobIo),
         "",
         None,
-        "UOWNER",
-        "CROOM",
+        ("UOWNER", "CROOM"),
+        true,
     )
     .await;
-    let worker =
-        Harness::with_identity(vec![], false, Arc::new(NoJobIo), "", None, "UWORK", "CROOM").await;
+    let worker = Harness::with_identity(
+        vec![],
+        false,
+        Arc::new(NoJobIo),
+        "",
+        None,
+        ("UWORK", "CROOM"),
+        true,
+    )
+    .await;
     for host in [&manager, &worker] {
         host.open_project_thread().await;
     }
@@ -7163,9 +7255,11 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
     deliver_role(&worker, &envelope).await;
     worker.runtime.pass().await.unwrap();
     let replies = std::mem::take(&mut *worker.sink.calls.lock().unwrap());
+    assert_eq!(replies.len(), 1, "Ready alone confirms the invitation");
     for call in replies {
         deliver_role(&manager, &role_envelope(&worker, &call)).await;
     }
+    assert_eq!(manager.scalar("SELECT count(*)||'' FROM outbox WHERE channel='UWORK' AND json_extract(text,'$.body.type')='ack'").await, "0", "the initial roster already confirms Ready");
     let board: Value = serde_json::from_str(
         &manager
             .scalar("SELECT json_extract(context_json,'$.role_state[0].group') FROM threads")
@@ -7258,8 +7352,8 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
             Arc::new(NoJobIo),
             "",
             None,
-            owner,
-            "GPRIVATE",
+            (owner, "GPRIVATE"),
+            true,
         )
         .await
     }
@@ -7279,7 +7373,7 @@ async fn thread_roles_interleave_mentions_and_handshakes_in_one_private_channel(
             timeout: Duration::from_secs(3),
             heads: None,
         }
-        .drain(100)
+        .drain_with_roles(100, None, true)
         .await
         .unwrap();
         std::mem::take(&mut *h.sink.calls.lock().unwrap())

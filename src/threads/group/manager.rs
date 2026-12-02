@@ -1,5 +1,5 @@
 //! Scheduled manager follow-up and evidence for work completed on GitHub.
-use super::{Action, Group, Local};
+use super::{Action, Local};
 use crate::{
     core::parent::{Decision, ParentRequest, ReplyStatus},
     threads::replies::member_tags,
@@ -9,18 +9,33 @@ use fridica_core::store::Unit;
 use serde_json::{json, Value};
 
 pub(super) fn attach_links(l: &mut Local, u: &mut dyn Unit, r: &mut ParentRequest) -> Result<()> {
-    if let Some(links) = &l.github_links {
-        r.session["group_github_links"] = json!(links);
-        return Ok(());
-    }
     let thread = r.session["id"].as_str().context("missing thread")?;
-    let root_ts = &r.session["root_ts"];
-    let root = match r.history.iter().find(|m| m["ts"] == *root_ts) {
-        Some(m) => m["text"].as_str().map(str::to_owned),
+    let root_ts = r.session["root_ts"].as_str().context("missing root")?;
+    let root = r
+        .history
+        .iter()
+        .find(|m| m["ts"] == root_ts)
+        .and_then(|m| m["text"].as_str());
+    r.session["group_github_links"] = json!(tracked_links(l, u, thread, root_ts, root)?);
+    Ok(())
+}
+
+pub(super) fn tracked_links(
+    l: &mut Local,
+    u: &mut dyn Unit,
+    thread: &str,
+    root_ts: &str,
+    root: Option<&str>,
+) -> Result<Vec<String>> {
+    if let Some(links) = &l.github_links {
+        return Ok(links.clone());
+    }
+    let root = match root {
+        Some(text) => Some(text.to_owned()),
         None => u
             .thread_messages(thread, -1)?
             .into_iter()
-            .find(|m| root_ts == m.ts.as_str())
+            .find(|m| root_ts == m.ts)
             .map(|m| m.text),
     };
     let have_root = root.is_some();
@@ -34,27 +49,36 @@ pub(super) fn attach_links(l: &mut Local, u: &mut dyn Unit, r: &mut ParentReques
         l.github_links = Some(links.clone());
         l.save(u, thread)?;
     }
-    r.session["group_github_links"] = json!(links);
-    Ok(())
+    Ok(links)
 }
 
-pub(super) fn verify_close(action: Action, group: &Group, r: &ParentRequest) -> Result<Action> {
+// tracked_links stores canonical URLs from github::links.
+pub(super) fn is_pull_url(url: &str) -> bool {
+    url.rsplit('/').nth(1) == Some("pull")
+}
+
+pub(super) fn verify_close(action: Action, r: &ParentRequest) -> Result<Action> {
     ensure!(
         !matches!(action, Action::CloseMergedPull { .. }),
         "use close with verified evidence"
     );
-    let Action::Close { evidence } = &action else {
+    let Action::Close { outcome, evidence } = &action else {
         return Ok(action);
     };
-    if !group.tasks.is_empty() {
-        return Ok(action);
-    }
     let targets = r.session["group_github_links"]
         .as_array()
-        .context("no linked goal")?;
+        .context("missing tracked links")?;
+    let pulls: Vec<_> = targets
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|url| is_pull_url(url))
+        .collect();
+    if pulls.is_empty() {
+        return Ok(action);
+    }
     let cited = crate::github::links::links(std::slice::from_ref(evidence));
-    let verified = |url: &Value| {
-        let Some(pr) = r.github_state.iter().find(|pr| pr["link"] == *url) else {
+    let verified = |url: &str| {
+        let Some(pr) = r.github_state.iter().find(|pr| pr["link"] == url) else {
             return false;
         };
         let Some(head) = pr["head"]
@@ -65,14 +89,15 @@ pub(super) fn verify_close(action: Action, group: &Group, r: &ParentRequest) -> 
         };
         pr["kind"] == "pull"
             && pr["state"] == "merged"
-            && cited.iter().any(|link| *url == link.url())
+            && cited.iter().any(|link| url == link.url())
             && evidence
                 .split(|c: char| !c.is_ascii_hexdigit())
                 .any(|s| s == head)
     };
-    ensure!(!targets.is_empty() && targets.iter().all(verified),
-        "closing without tracked assignments requires the linked merged PR URL and full head SHA from GitHub");
+    ensure!(pulls.into_iter().all(verified),
+        "keep tracking until GitHub confirms every linked PR merged; cite each PR URL and full head SHA");
     Ok(Action::CloseMergedPull {
+        outcome: outcome.clone(),
         evidence: evidence.clone(),
     })
 }
@@ -94,13 +119,12 @@ pub(in crate::threads) fn idle_pr_blocker(r: &ParentRequest) -> Option<&'static 
             .iter()
             .find(|pr| pr["kind"] == "pull" && pr["link"] == *url)
     };
-    if !targets.is_empty()
-        && r.session["group"]["tasks"]
-            .as_object()
-            .is_some_and(|tasks| tasks.is_empty())
-        && targets
-            .iter()
-            .all(|url| pull(url).is_some_and(|pr| pr["state"] == "merged"))
+    let mut pulls = targets
+        .iter()
+        .filter(|url| url.as_str().is_some_and(is_pull_url))
+        .peekable();
+    if pulls.peek().is_some()
+        && pulls.all(|url| pull(url).is_some_and(|pr| pr["state"] == "merged"))
     {
         return Some("GitHub shows the linked PR work has merged. I couldn't verify completion of the thread's goal.");
     }
@@ -121,11 +145,13 @@ pub(in crate::threads) fn checkpoint_reply(
     now: f64,
     interval: f64,
 ) -> Result<()> {
-    if let Some(Action::CloseMergedPull { evidence }) = action {
+    if let Some(Action::CloseMergedPull { outcome, evidence }) = action {
         if d.reply.is_none() {
             d.reply = Some(
-                serde_json::from_value(json!({"text":evidence,"status":"complete"}))
-                    .expect("fixed closure reply"),
+                serde_json::from_value(
+                    json!({"text":format!("{outcome}\n{evidence}"),"status":"complete"}),
+                )
+                .expect("fixed closure reply"),
             );
         }
     }
@@ -221,7 +247,51 @@ fn checkpoint_reminder(
 
 #[cfg(test)]
 mod tests {
+    use super::super::Group;
     use super::*;
+
+    #[test]
+    fn manager_must_cite_the_assigned_reviewers_message_for_the_current_revision() {
+        let mut group = Group::new("UM", "Verify paper".into());
+        for action in [
+            json!({"op":"appoint","member":"UW","role":"worker"}),
+            json!({"op":"appoint","member":"UR","role":"reviewer"}),
+            json!({"op":"assign","id":"paper","worker":"UW","reviewer":"UR","brief":"Verify paper","dependencies":[]}),
+        ] {
+            group
+                .apply("UM", false, serde_json::from_value(action).unwrap())
+                .unwrap();
+        }
+        group
+            .apply(
+                "UW",
+                false,
+                serde_json::from_value(
+                    json!({"op":"submit","id":"paper","revision":"B","evidence":"delivered"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let r: ParentRequest = serde_json::from_value(json!({
+            "session":{"group":group,"group_ready":[]}, "inbox_id":1, "call":"decide",
+            "trigger":{}, "history":[{"ts":"10.1","sender":"UW","text":"Done"},
+                {"ts":"10.2","sender":"UR","text":"I approve revision B"}], "obligations":[], "errors":[]
+        })).unwrap();
+        let review = |owner: &str, ts: &str, revision: &str| {
+            super::super::validate_action(
+                &json!({"group_action":{
+                    "op":"review","id":"paper","message_ts":ts,"revision":revision,"accept":true,"findings":"approved"
+                }}),
+                &r,
+                owner,
+            )
+        };
+        assert!(review("UM", "10.2", "B").is_ok());
+        assert!(review("UM", "10.1", "B").is_err());
+        assert!(review("UM", "10.2", "A").is_err());
+        assert!(review("UM", "99.9", "B").is_err());
+        assert!(review("UR", "10.2", "B").is_err());
+    }
 
     #[test]
     fn a_clock_turn_cannot_silently_idle_on_a_verified_branch_problem() {
@@ -251,6 +321,61 @@ mod tests {
     }
 
     #[test]
+    fn accepted_reviews_keep_the_pr_tracker_open_until_every_pull_merges() {
+        let first = "https://github.com/o/r/pull/396";
+        let second = "https://github.com/o/r/pull/397";
+        let issue = "https://github.com/o/r/issues/123";
+        let head = "2a8df5130b333a5be89204ac381e196bbe23d8bf";
+        let mut group = Group::new("UM", "Coordinate reviews".into());
+        for reviewer in ["UA", "UB", "UC"] {
+            group.tasks.insert(
+                reviewer.into(),
+                serde_json::from_value(json!({
+                    "worker":reviewer, "reviewer":null, "brief":"Review the PR",
+                    "dependencies":[], "stage":"accepted", "revision":head, "author":reviewer,
+                    "evidence":"Approved on GitHub", "findings":""
+                }))
+                .unwrap(),
+            );
+        }
+        let mut r: ParentRequest = serde_json::from_value(json!({
+            "session":{"group":group,"group_ready":[],"group_github_links":[issue,first,second]},
+            "inbox_id":1,"call":"decide","trigger":{},"obligations":[],"history":[],"errors":[],
+            "github_state":[{"link":first,"kind":"pull","state":"merged","head":head},
+                            {"link":second,"kind":"pull","state":"open","head":head}]
+        }))
+        .unwrap();
+        let raw = json!({"group_action":{"op":"close","outcome":"Delivered both reviewed changes","evidence":format!("{first} {second} at {head}")}});
+        let close = |r: &ParentRequest| super::super::validate_action(&raw, r, "UM");
+        for state in ["draft", "open", "closed"] {
+            r.github_state[1]["state"] = json!(state);
+            assert!(close(&r).is_err());
+        }
+        let second_pr = r.github_state.pop().unwrap();
+        assert!(close(&r).is_err());
+        r.github_state.push(second_pr);
+        r.github_state[1]["state"] = json!("merged");
+        group
+            .apply("UM", false, close(&r).unwrap().unwrap())
+            .unwrap();
+        assert!(group.closed);
+    }
+
+    #[test]
+    fn non_github_task_closes_on_verified_delivery_even_without_formal_assignments() {
+        let r: ParentRequest = serde_json::from_value(json!({
+            "session":{"group":Group::new("UM","Deliver the manuscript".into()),"group_ready":[],"group_github_links":[]},
+            "inbox_id":1,"call":"decide","trigger":{},"obligations":[],"history":[],"errors":[]
+        })).unwrap();
+        let close = |r: &ParentRequest, action: Value| {
+            super::super::validate_action(&json!({"group_action":action}), r, "UM")
+        };
+        assert!(close(&r, json!({"op":"close","evidence":"Three reviews arrived"})).is_err());
+        let delivered = json!({"op":"close","outcome":"Revised manuscript delivered","evidence":"Submission receipt 437 for revision B"});
+        assert!(close(&r, delivered).is_ok());
+    }
+
+    #[test]
     fn external_completion_binds_the_managers_evidence_to_the_linked_merged_head() {
         let url = "https://github.com/o/r/pull/392";
         let head = "2a8df5130b333a5be89204ac381e196bbe23d8bf";
@@ -262,7 +387,7 @@ mod tests {
         }))
         .unwrap();
         let evidence = format!("Three independent reviews on {url} at {head}, now merged.");
-        let raw = json!({"group_action":{"op":"close","evidence":evidence}});
+        let raw = json!({"group_action":{"op":"close","outcome":"Shipped the reviewed change","evidence":evidence}});
         let close = |r: &ParentRequest, sender| super::super::validate_action(&raw, r, sender);
         assert!(close(&request, "UWORK").is_err());
         let mut board = group;
@@ -274,7 +399,10 @@ mod tests {
             )
             .unwrap();
         assert!(board.closed);
-        assert_eq!(board.closure_evidence, evidence);
+        assert_eq!(
+            board.closure_evidence,
+            format!("Shipped the reviewed change\n{evidence}")
+        );
         let forged = json!({"group_action":{"op":"close_merged_pull","evidence":evidence}});
         assert!(super::super::validate_action(&forged, &request, "UMANAGER").is_err());
         for (field, wrong) in [

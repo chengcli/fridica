@@ -293,6 +293,10 @@ impl Supervisor {
                     Ok(Some(binding))
                 })
                 .await;
+            // Keep appointed jobs queued until this daemon opts back into roles.
+            if !config.with_roles && matches!(appointment, Ok(Some(_))) {
+                continue;
+            }
             let spec = make_spec(
                 &config,
                 &view,

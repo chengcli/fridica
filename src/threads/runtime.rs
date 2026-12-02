@@ -245,7 +245,9 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
             let (_, context) = self.editing.as_ref().ok_or_else(|| {
                 anyhow::anyhow!("configuration reconciliation requires adapter factory")
             })?;
-            let config = Arc::new(crate::config::load(&current.path, context)?);
+            let mut config = crate::config::load(&current.path, context)?;
+            config.with_roles = current.with_roles;
+            let config = Arc::new(config);
             super::configuration::verify(&intent, &config)?;
             let manager = self.manager_for(config.clone())?;
             self.supervisor.reconfigure(config.clone()).await?;
@@ -466,7 +468,10 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
         let turns = manager.sweep().await?;
         self.supervisor.reconcile_parent_controls().await?;
         let deny = self.config().egress.deny_list.clone();
-        let delivered = self.dispatcher.drain_checked(100, deny.as_deref()).await?;
+        let delivered = self
+            .dispatcher
+            .drain_with_roles(100, deny.as_deref(), self.config().with_roles)
+            .await?;
         let started = self.supervisor.schedule().await?.len();
         self.archive().await?;
         Ok(Progress {

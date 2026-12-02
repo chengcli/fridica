@@ -8,6 +8,7 @@ fn service_defaults_to_active_daemon_and_quotes_paths_without_shell_expansion() 
         Path::new("/home/a/$cfg%/file\".toml"),
         Path::new("/home/a/$env%"),
         false,
+        false,
     )
     .unwrap();
     assert!(unit.contains("start --config \"/home/a/$$cfg%%/file\\\".toml\"\n"));
@@ -19,6 +20,7 @@ fn service_defaults_to_active_daemon_and_quotes_paths_without_shell_expansion() 
         Path::new("relative"),
         Path::new("/config"),
         Path::new("/env"),
+        false,
         false
     )
     .is_err());
@@ -26,6 +28,7 @@ fn service_defaults_to_active_daemon_and_quotes_paths_without_shell_expansion() 
         Path::new("/exe"),
         Path::new("/config\nExecStart=evil"),
         Path::new("/env"),
+        false,
         false
     )
     .is_err());
@@ -34,9 +37,22 @@ fn service_defaults_to_active_daemon_and_quotes_paths_without_shell_expansion() 
         Path::new("/config"),
         Path::new("/env"),
         true,
+        false,
     )
     .unwrap();
     assert!(unit.contains("start --config \"/config\" --observe-only\n"));
+}
+
+#[test]
+fn service_print_forwards_role_opt_in() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
+        .args(["service-print", "--config", "/cfg", "--with-roles"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8(output.stdout)
+        .unwrap()
+        .contains(" start --config \"/cfg\" --with-roles\n"));
 }
 
 #[test]

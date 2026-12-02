@@ -3,9 +3,8 @@ use super::web::Failure;
 use crate::{
     config::{loader::slack_id, Config},
     core::{delivery::ClaimedPost, ids::ThreadId},
-    threads::group::wire::{Packet, PREFIX},
+    threads::group::wire::{slack_message, Packet},
 };
-use base64::Engine;
 use serde_json::{json, Value};
 pub(super) struct Private {
     token: String,
@@ -87,17 +86,9 @@ impl Private {
             .as_str()
             .filter(|s| slack_id(s, "D"))
             .ok_or(Failure::InvalidResponse)?;
-        let text = format!(
-            "{PREFIX}{}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(p.text)
-        );
-        let message = json!({
-            "channel": channel,
-            "text": text,
-            "mrkdwn": false,
-            "unfurl_links": false,
-            "unfurl_media": false
-        });
+        let payload =
+            serde_json::to_string(&packet.metadata()).map_err(|_| Failure::Configuration)?;
+        let message = slack_message(channel, &payload);
         let sent = self.call("chat.postMessage", message).await?;
         if sent["channel"] != channel || !sent["ts"].as_str().is_some_and(super::ingress::timestamp)
         {

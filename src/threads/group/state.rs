@@ -65,23 +65,46 @@ pub enum Action {
         reviewer: Option<String>,
     },
     Submit {
+        #[serde(default)]
+        message_ts: String,
         id: String,
         revision: String,
         evidence: String,
     },
     Review {
+        #[serde(default)]
+        message_ts: String,
         id: String,
         revision: String,
         accept: bool,
         findings: String,
     },
     Close {
+        #[serde(default)]
+        outcome: String,
         evidence: String,
     },
     /// Issued by the manager's host after checking the linked GitHub snapshot.
     CloseMergedPull {
+        #[serde(default)]
+        outcome: String,
         evidence: String,
     },
+}
+impl Action {
+    pub(super) fn changes_roster(&self) -> bool {
+        matches!(
+            self,
+            Self::Appoint { .. } | Self::Close { .. } | Self::CloseMergedPull { .. }
+        )
+    }
+}
+fn cited(text: String, message_ts: &str) -> String {
+    if message_ts.is_empty() {
+        text
+    } else {
+        format!("{text} (thread message {message_ts})")
+    }
 }
 impl Group {
     pub fn new(manager: &str, goal: String) -> Self {
@@ -102,6 +125,19 @@ impl Group {
             closed: false,
             closure_evidence: String::new(),
         }
+    }
+    pub(super) fn for_peer(&self, peer: &str) -> Self {
+        let mut view = self.clone();
+        view.tasks.clear();
+        view.goal.clear();
+        view.project_criteria.clear();
+        view.closure_evidence.clear();
+        if peer != self.manager {
+            view.role_unavailable.clear();
+            view.members
+                .retain(|id, _| id == peer || id == &self.manager);
+        }
+        view
     }
     pub fn has(&self, id: &str, role: Role) -> bool {
         self.members.get(id).is_some_and(|m| m.role == role)
@@ -150,7 +186,7 @@ impl Group {
             }
         }
         if self.manager == member && self.tasks.values().all(|a| a.stage == Stage::Accepted) {
-            out.insert("plan or close".into());
+            out.insert("verify the original goal and follow up on remaining work".into());
         }
         out
     }
@@ -252,6 +288,7 @@ impl Group {
                 id,
                 revision,
                 evidence,
+                message_ts,
             } => {
                 let a = self.tasks.get(&id).context("unknown assignment")?;
                 ensure!(
@@ -276,7 +313,7 @@ impl Group {
                 };
                 a.author = sender.into();
                 a.revision = revision;
-                a.evidence = evidence;
+                a.evidence = cited(evidence, &message_ts);
                 a.findings.clear();
             }
             Action::Review {
@@ -284,6 +321,7 @@ impl Group {
                 revision,
                 accept,
                 findings,
+                message_ts,
             } => {
                 ensure!(
                     self.has(sender, Role::Reviewer),
@@ -299,26 +337,19 @@ impl Group {
                 );
                 ensure!(!findings.trim().is_empty(), "review evidence required");
                 a.stage = if accept { Stage::Accepted } else { Stage::Work };
-                a.findings = findings;
+                a.findings = cited(findings, &message_ts);
             }
-            Action::CloseMergedPull { evidence } => {
+            Action::Close { outcome, evidence } | Action::CloseMergedPull { outcome, evidence } => {
                 ensure!(
-                    manager && self.tasks.is_empty() && !evidence.trim().is_empty(),
-                    "external completion requires the manager and no tracked assignments"
+                    manager && !outcome.trim().is_empty() && !evidence.trim().is_empty(),
+                    "closure requires the manager to identify the completed task outcome and its verification evidence"
+                );
+                ensure!(
+                    self.tasks.values().all(|a| a.stage == Stage::Accepted),
+                    "finish outstanding assignments before closing the task"
                 );
                 self.closed = true;
-                self.closure_evidence = evidence;
-            }
-            Action::Close { evidence } => {
-                ensure!(
-                    manager
-                        && !evidence.trim().is_empty()
-                        && !self.tasks.is_empty()
-                        && self.tasks.values().all(|a| a.stage == Stage::Accepted),
-                    "closure requires evidence and all assignments accepted"
-                );
-                self.closed = true;
-                self.closure_evidence = evidence;
+                self.closure_evidence = format!("{outcome}\n{evidence}");
             }
         }
         self.version += 1;
@@ -330,6 +361,44 @@ impl Group {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unrelated_assignments_do_not_change_a_workers_view() {
+        let mut group = Group::new("UM", "private tracker goal".into());
+        for member in ["UA", "UB"] {
+            group
+                .apply(
+                    "UM",
+                    false,
+                    Action::Appoint {
+                        member: member.into(),
+                        role: Role::Worker,
+                    },
+                )
+                .unwrap();
+        }
+        let before = group.for_peer("UA");
+        group
+            .apply(
+                "UM",
+                false,
+                Action::Assign {
+                    id: "other".into(),
+                    worker: "UB".into(),
+                    reviewer: None,
+                    brief: "scientific manuscript".into(),
+                    dependencies: vec![],
+                },
+            )
+            .unwrap();
+        let mut after = group.for_peer("UA");
+        after.version = before.version;
+        assert_eq!(before, after);
+        let worker = group.for_peer("UB");
+        assert!(worker.goal.is_empty());
+        assert!(worker.tasks.is_empty());
+        assert_eq!(group.tasks["other"].brief, "scientific manuscript");
+    }
 
     #[test]
     fn handover_reassigns_roles_atomically_and_reviews_bind_to_the_author_and_revision() {
@@ -382,7 +451,8 @@ mod tests {
             json!({"op":"review","id":"a","revision":"B","accept":true,"findings":"confirmed"}),
         )
         .unwrap();
-        apply("M", json!({"op":"close","evidence":"B approved"})).unwrap();
+        assert!(apply("M", json!({"op":"close","evidence":"B approved"})).is_err());
+        apply("M", json!({"op":"close","outcome":"Delivered the verified revision B","evidence":"Delivery receipt for revision B"})).unwrap();
         assert_eq!(
             group
                 .members

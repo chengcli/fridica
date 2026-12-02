@@ -52,7 +52,7 @@ impl Receiver {
             return Ok(None);
         }
         let payload = &envelope["payload"];
-        if !self.observe_only && kind == "events_api" {
+        if self.config.with_roles && !self.observe_only && kind == "events_api" {
             if let Some((sender, packet)) =
                 crate::threads::group::wire::decode(&self.config, payload)
             {
@@ -118,7 +118,8 @@ impl Receiver {
         Ok(Some(Acknowledgement { envelope_id: id }))
     }
     pub(crate) fn enrollment(&self, event: &serde_json::Value) -> Option<Enrollment> {
-        if self.observe_only
+        if !self.config.with_roles
+            || self.observe_only
             || !event["edited"].is_null()
             || !event["metadata"].is_null()
             || !self.config.slack.may_delegate(event["channel"].as_str()?)

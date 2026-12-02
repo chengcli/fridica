@@ -63,6 +63,7 @@ fn superseded(
     request: &ParentRequest,
     decision: &Decision,
     owner: &str,
+    with_roles: bool,
 ) -> Result<bool> {
     let Fence { version, active } = u.fence_turn(session, id)?;
     let result_stale = if is_result(request) {
@@ -84,7 +85,7 @@ fn superseded(
         .fold(f64::NEG_INFINITY, f64::max);
     let Arrival { arrived, reread } =
         u.arrival(session, id, seen.is_finite().then_some(seen), owner)?;
-    Ok(!super::group::current(u, request)?
+    Ok((with_roles && !super::group::current(u, request)?)
         || Some(version) != request.session["version"].as_i64()
         || !active
         || result_stale
@@ -346,6 +347,10 @@ pub(super) async fn commit(
                 &outcome.request,
                 &outcome.decision,
                 &rules.owner,
+                rules
+                    .config
+                    .as_ref()
+                    .is_some_and(|config| config.with_roles),
             )? {
                 u.return_turn(id)?;
                 return Ok(Step::Stale);
