@@ -616,7 +616,13 @@ mod tests {
             assert!(task_session(&raw, worker, channel, project).is_err());
         }
         let args = serde_json::json!({"project_id":PROJECT});
-        for tool in ["native_read_file", "native_check", "native_outline"] {
+        for tool in [
+            "native_read_file",
+            "native_check",
+            "native_outline",
+            "native_cite_check",
+            "native_cite_context",
+        ] {
             assert!(permit_tool(
                 &raw,
                 &r.worker_id,

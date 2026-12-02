@@ -98,9 +98,14 @@ manuscript text or credential data are included in approval notices.
 
 These are the 33 canonical tools. The helpers are `native_suggest_edit`, an exact
 pending-only replacement; `native_compile_local`, local TeX compilation of a
-verified live-text snapshot with exported assets; and `native_check` and
+verified live-text snapshot with exported assets; `native_check` and
 `native_outline`, interleaf's Git-mode `check` and `outline` run on a versioned
-live-text snapshot. The read-only helpers need only `read_file`. `native_compile` uses the
+live-text snapshot; and `native_cite_check` and `native_cite_context`, which compare
+the cited `.bib` entries with Crossref, DataCite, doi.org and arXiv and return each
+citing sentence with the abstract of the cited work. These two contact those public
+services (and OpenAlex) from the confined server without a key, sending only DOIs,
+arXiv ids and, for a published entry with neither, its title, first author, year and
+journal. The read-only helpers need only `read_file`. `native_compile` uses the
 Overleaf cloud compiler. Only the local helper requires worker TeX Live/`latexmk`;
 its packages/fonts may differ, and exported assets are not one atomic snapshot.
 

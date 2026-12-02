@@ -103,7 +103,8 @@ def invoke(grant, target, request):
 def refused(reply):
     assert reply.get("error") or reply.get("result", {}).get("isError") is True, reply
 
-helpers = {"native_suggest_edit", "native_compile_local", "native_check", "native_outline"}
+helpers = {"native_suggest_edit", "native_compile_local", "native_check", "native_outline",
+           "native_cite_check", "native_cite_context"}
 names, reply = invoke(grant, "3" * 24, call("native_list_comments", {}))
 assert names == {"native_" + op for op in operations} | helpers, names
 refused(reply)
