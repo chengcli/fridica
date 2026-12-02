@@ -266,37 +266,6 @@ impl Supervisor {
             };
             let mut view = w.clone();
             view.slot = slot;
-            let session = j.session_id.clone();
-            let job_id = j.id.clone();
-            let member = config.owner.slack_user.clone();
-            let appointment = self
-                .store
-                .transact(move |u| {
-                    let row = u.thread(&session)?.context("worker thread missing")?;
-                    let ctx: serde_json::Value = serde_json::from_str(&row.context_json)?;
-                    let saved = &ctx["role_jobs"][&job_id];
-                    if saved.is_null() {
-                        return Ok(None);
-                    }
-                    let binding: fridica_agent::Appointment =
-                        serde_json::from_value(saved.clone())?;
-                    let local = &ctx["role_state"][0];
-                    let current = &local["group"]["members"][&member];
-                    let epoch = local["epoch"].as_str().context("missing group epoch")?;
-                    anyhow::ensure!(
-                        binding.thread == format!("{session}/{epoch}")
-                            && binding.member == member
-                            && current["generation"] == binding.generation
-                            && current["role"] == serde_json::to_value(binding.role)?,
-                        "worker appointment superseded"
-                    );
-                    Ok(Some(binding))
-                })
-                .await;
-            // Keep appointed jobs queued until this daemon opts back into roles.
-            if !config.with_roles && matches!(appointment, Ok(Some(_))) {
-                continue;
-            }
             let spec = make_spec(
                 &config,
                 &view,
@@ -305,20 +274,6 @@ impl Supervisor {
             )
             .and_then(|mut spec| {
                 spec.instructions = self.factory.instructions(&config, &view)?;
-                if let Some(binding) = appointment? {
-                    if binding.role == fridica_agent::Role::Manager {
-                        spec.instructions.push_str("\nYou are executing under the thread manager's appointment. For an authorized rebase, resolve conflicts in the affected files, complete the rebase and verify the result. Workers own derivations, literature research, technical debate, implementation, source edits outside rebase resolution, and writing. In disagreements, serve only as arbitrator. Weigh the workers' arguments and record your decision.");
-                    } else {
-                        let role = serde_json::to_value(binding.role)?;
-                        spec.instructions.push('\n');
-                        spec.instructions.push_str(
-                            crate::config::contract::load(config.owner.contract.as_deref())?
-                                .role(role.as_str().unwrap()),
-                        );
-                    }
-                    spec.instructions.push_str("\nFor this execution job, return the revision and evidence in your worker result. Your coordinating parent records the group action.");
-                    spec.appointment = Some(binding);
-                }
                 if spec.instructions.trim().is_empty() {
                     bail!("worker instructions are empty");
                 }
@@ -656,7 +611,6 @@ fn make_spec(
     let same_backend = w.backend == config.parent.backend;
     let workspace = space.for_slot(w.slot);
     let mut spec = WorkerSpec {
-        appointment: None,
         python_env: config.python_envs.get(&m.name).cloned().unwrap_or_default(),
         mcp_servers: crate::github::mcp::servers(config, &m.name, &space.policy)
             .into_iter()
@@ -834,13 +788,8 @@ async fn fresh_unless_same_instructions(t: &Task, resume: String) -> Result<Stri
         digest.update(b"\0python_env\0");
         digest.update(t.spec.python_env.as_bytes());
     }
-    if let Some(a) = &t.spec.appointment {
-        digest.update(serde_json::to_vec(a).unwrap());
-    }
     let fingerprint = format!("{:x}", digest.finalize());
-    let legacy_without_tools = t.spec.appointment.is_none()
-        && t.spec.mcp_servers.is_empty()
-        && t.spec.python_env.is_empty();
+    let legacy_without_tools = t.spec.mcp_servers.is_empty() && t.spec.python_env.is_empty();
     let worker = t.record.id.clone();
     t.store
         .transact(move |u| {

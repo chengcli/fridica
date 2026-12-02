@@ -80,6 +80,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
             "machines",
             "state",
             "github",
+            "jira",
             "alphaxiv",
             "scix",
             "overleaf",
@@ -121,7 +122,6 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     let isolation: super::isolation::Settings = decode(root.get("isolation"))?;
     progress_bounds(&limits)?;
     let config = Config {
-        with_roles: false,
         owner,
         slack,
         parent,
@@ -131,6 +131,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         python_envs,
         state,
         github,
+        jira: decode(root.get("jira"))?,
         alphaxiv: decode(root.get("alphaxiv"))?,
         scix: decode(root.get("scix"))?,
         overleaf: decode(root.get("overleaf"))?,
@@ -144,6 +145,9 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     super::github_mcp::validate(&config)?;
     super::overleaf::validate(&config)?;
     for (enabled, token) in [
+        (config.jira.enabled, fridica_agent::jira::TOKEN_ENV),
+        (config.jira.enabled, fridica_agent::jira::EMAIL_ENV),
+        (config.jira.enabled, "JIRA_CLOUD_ID"),
         (config.alphaxiv.enabled, "ALPHAXIV_TOKEN"),
         (config.scix.enabled || config.overleaf.enabled, "ADS_TOKEN"),
         (config.overleaf.enabled, "OVERLEAF_GIT_TOKEN"),
@@ -309,7 +313,6 @@ fn state(root: &Table, base: &Path, context: &LoadContext) -> Result<State> {
                 "path",
                 "control_socket",
                 "archive_after_days",
-                "project_review_interval_seconds",
                 "parent_quota_dir",
                 "archive_events_after_hours",
                 "record",
@@ -376,16 +379,6 @@ fn state(root: &Table, base: &Path, context: &LoadContext) -> Result<State> {
             fallback
         }
     };
-    let project_review_interval_seconds = match state_data
-        .and_then(|t| t.get("project_review_interval_seconds"))
-    {
-        None => super::schema::default_review_interval(),
-        Some(item) => item
-            .as_integer()
-            .and_then(|s| u32::try_from(s).ok())
-            .filter(|s| *s > 0)
-            .context("state.project_review_interval_seconds must be a positive 32-bit integer")?,
-    };
     let parent_quota_dir = string(state_data.and_then(|t| t.get("parent_quota_dir")))?
         .map(|s| resolve_path(Path::new(&s), base, &context.home))
         .transpose()?;
@@ -394,7 +387,6 @@ fn state(root: &Table, base: &Path, context: &LoadContext) -> Result<State> {
     }
     Ok(State {
         parent_quota_dir,
-        project_review_interval_seconds,
         path: state_path,
         control_socket,
         archive_after_days,

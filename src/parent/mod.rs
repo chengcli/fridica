@@ -195,6 +195,7 @@ impl CliParent {
         );
         // The coordinator is never the worker recipient of a native session.
         environment.remove(std::ffi::OsStr::new(crate::config::overleaf::NATIVE_ENV));
+        environment.remove(std::ffi::OsStr::new(fridica_agent::jira::TOKEN_ENV));
         let now = self.clock.now();
         let intent = json!({"backend":backend,"argv":argv,"prompt":prompt,"schema":schema,"model":model,"timeout":timeout.as_secs_f64()});
         let seq = self

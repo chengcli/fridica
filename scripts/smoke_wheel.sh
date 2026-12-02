@@ -18,7 +18,7 @@ if [[ -n $expected ]]; then
   [[ $version == "fridica $expected" ]] || { echo "expected fridica $expected" >&2; exit 1; }
 fi
 "$bin/fridica" build-info
-for server in alphaxiv-mcp scix-mcp overleaf-mcp; do
+for server in jira-mcp alphaxiv-mcp scix-mcp overleaf-mcp; do
   "$bin/fridica" "$server" --help > /dev/null
 done
 "$bin/python" - "$bin/fridica" <<'PY'

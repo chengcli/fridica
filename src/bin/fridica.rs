@@ -31,6 +31,12 @@ enum Command {
         #[arg(long)]
         probe: bool,
     },
+    /// Serve Jira project tracking tools over stdio.
+    JiraMcp {
+        /// Verify access by listing projects on JIRA_CLOUD_ID.
+        #[arg(long)]
+        probe: bool,
+    },
     /// Serve NASA ADS literature and library tools over stdio.
     ScixMcp {
         /// Verify the token with an ADS query requesting zero results.
@@ -113,9 +119,6 @@ enum Command {
         /// Print an observe-only unit instead of the active default.
         #[arg(long)]
         observe_only: bool,
-        /// Enable cross-account Slack thread roles and their coordination DMs.
-        #[arg(long, conflicts_with = "observe_only")]
-        with_roles: bool,
     },
     /// Create a starter configuration, contract, Slack manifest and Summon mapping.
     Init {
@@ -133,9 +136,6 @@ enum Command {
         /// Connect and record intake without model, worker or posting adapters.
         #[arg(long)]
         observe_only: bool,
-        /// Enable cross-account Slack thread roles and their coordination DMs.
-        #[arg(long, conflicts_with = "observe_only")]
-        with_roles: bool,
         /// Read-only startup preparation; no Slack credentials or state required.
         #[arg(long, conflicts_with = "observe_only")]
         check_ready: bool,
@@ -235,6 +235,14 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Secret(command) => {
             tokio::task::spawn_blocking(move || fridica::cli::secret::run(command)).await??;
+        }
+        Command::JiraMcp { probe } => {
+            if probe {
+                fridica_agent::jira::probe().await?;
+                println!("fridica-jira-mcp:ready");
+            } else {
+                fridica_agent::jira::run().await?;
+            }
         }
         Command::AlphaxivMcp { probe } => {
             if probe {
@@ -362,7 +370,6 @@ async fn run(cli: Cli) -> Result<()> {
             summon_file,
             summon_provider,
             observe_only,
-            with_roles,
         } => {
             let executable = std::env::current_exe()?;
             let config = config_path(config)?;
@@ -373,20 +380,15 @@ async fn run(cli: Cli) -> Result<()> {
                     &mapping,
                     summon_provider.as_deref(),
                     observe_only,
-                    with_roles,
                 )?,
-                (None, None) => fridica::cli::candidate::native_service(
-                    &executable,
-                    &config,
-                    observe_only,
-                    with_roles,
-                )?,
+                (None, None) => {
+                    fridica::cli::candidate::native_service(&executable, &config, observe_only)?
+                }
                 (None, Some(environment)) => fridica::cli::candidate::service(
                     &executable,
                     &config,
                     &environment,
                     observe_only,
-                    with_roles,
                 )?,
             };
             print!("{unit}");
@@ -410,11 +412,8 @@ async fn run(cli: Cli) -> Result<()> {
             config,
             observe_only,
             check_ready,
-            with_roles,
             timeout,
-        } => {
-            fridica::cli::start::run(config, observe_only, check_ready, timeout, with_roles).await?
-        }
+        } => fridica::cli::start::run(config, observe_only, check_ready, timeout).await?,
         Command::Control(command @ fridica::control::cli::Commands::Events { .. }) => command
             .events()
             .await

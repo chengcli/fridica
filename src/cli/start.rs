@@ -10,12 +10,10 @@ pub async fn run(
     observe_only: bool,
     check_ready: bool,
     timeout: Option<u64>,
-    with_roles: bool,
 ) -> Result<()> {
     let context = LoadContext::current()?;
     let path = config.unwrap_or_else(|| context.default_config());
-    let mut config = config::load(&path, &context).map_err(input_error)?;
-    config.with_roles = with_roles;
+    let config = config::load(&path, &context).map_err(input_error)?;
     if check_ready {
         let report = with_shutdown(|stop| async move {
             crate::doctor::readiness::check(

@@ -41,7 +41,6 @@ pub fn service(
     config: &Path,
     environment: &Path,
     observe_only: bool,
-    with_roles: bool,
 ) -> Result<String> {
     // EnvironmentFile supports specifiers but does not perform ExecStart's $ expansion.
     let environment = unit_path(environment)?.replace("$$", "$");
@@ -49,19 +48,13 @@ pub fn service(
         executable,
         config,
         observe_only,
-        with_roles,
         &format!("EnvironmentFile={environment}\n"),
         "",
     )
 }
 
-pub fn native_service(
-    executable: &Path,
-    config: &Path,
-    observe_only: bool,
-    with_roles: bool,
-) -> Result<String> {
-    service_unit(executable, config, observe_only, with_roles, "", "")
+pub fn native_service(executable: &Path, config: &Path, observe_only: bool) -> Result<String> {
+    service_unit(executable, config, observe_only, "", "")
 }
 
 pub fn summon_service(
@@ -70,32 +63,24 @@ pub fn summon_service(
     mapping: &Path,
     provider: Option<&Path>,
     observe_only: bool,
-    with_roles: bool,
 ) -> Result<String> {
     let provider = match provider {
         Some(path) => format!(" --provider {}", unit_path(path)?),
         None => String::new(),
     };
     let prefix = format!("summon{provider} -f {} ", unit_path(mapping)?);
-    service_unit(executable, config, observe_only, with_roles, "", &prefix)
+    service_unit(executable, config, observe_only, "", &prefix)
 }
 
 fn service_unit(
     executable: &Path,
     config: &Path,
     observe_only: bool,
-    with_roles: bool,
     settings: &str,
     prefix: &str,
 ) -> Result<String> {
     let executable = unit_path(executable)?;
     let config = unit_path(config)?;
-    let mode = if observe_only {
-        " --observe-only"
-    } else if with_roles {
-        " --with-roles"
-    } else {
-        ""
-    };
+    let mode = if observe_only { " --observe-only" } else { "" };
     Ok(format!("[Unit]\nDescription=Fridica experimental native candidate\nAfter=network-online.target\nStartLimitIntervalSec=600\nStartLimitBurst=3\n\n[Service]\nType=simple\nUMask=0077\n{settings}ExecStart={prefix}{executable} start --config {config}{mode}\nRestart=on-failure\nRestartSec=5\nKillMode=control-group\nTimeoutStopSec=180\n\n[Install]\nWantedBy=default.target\n"))
 }

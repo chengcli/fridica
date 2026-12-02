@@ -34,7 +34,13 @@ impl super::backend::Instructions for OwnerInstructions {
             .map(|service| service.instructions())
             .collect::<Vec<_>>()
             .join("\n");
-        let data = json!({"owner_id":config.owner.slack_user,"profile":config.owner.profile,"machine":machine.payload(0),"workspace":worker.workspace});
+        let mut data = json!({"owner_id":config.owner.slack_user,"profile":config.owner.profile,"machine":machine.payload(0),"workspace":worker.workspace});
+        if crate::research::Service::Jira.available(config, &machine.name, &workspace.policy) {
+            data["jira_thread_label"] = json!(format!(
+                "fridica-{}",
+                worker.session_id.replace([':', '.'], "-")
+            ));
+        }
         Ok(format!(
             "{}\n\n{}\n{UNTRUSTED}\n{NO_SIGN_OFF}\n{tools}\n{research}\n\nWorker data:\n{}",
             crate::config::provisions::shared(),

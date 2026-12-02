@@ -17,8 +17,7 @@ use serde_json::{json, Value};
 pub(super) struct Outcome {
     pub(super) request: ParentRequest,
     pub(super) decision: Decision,
-    pub(super) group_action: Option<super::group::Action>,
-    pub(super) project: Option<super::projects::Command>,
+    pub(super) jira_issue: Option<String>,
     pub(super) work: super::delegation::Work,
     pub(super) calls: Vec<Call>,
     pub(super) verdict: String,
@@ -28,12 +27,10 @@ pub(super) struct Outcome {
 }
 /// The actor's settings a commit applies.
 pub(super) struct Rules {
-    pub(super) config: Option<std::sync::Arc<crate::config::Config>>,
     pub(super) owner: String,
     pub(super) now: f64,
     /// The wait or no-progress streak that opens a signal.
     pub(super) signal: usize,
-    pub(super) review_interval: u32,
     pub(super) reply_limit: usize,
 }
 /// The thread's streak counters and status, as this turn leaves them.
@@ -63,7 +60,6 @@ fn superseded(
     request: &ParentRequest,
     decision: &Decision,
     owner: &str,
-    with_roles: bool,
 ) -> Result<bool> {
     let Fence { version, active } = u.fence_turn(session, id)?;
     let result_stale = if is_result(request) {
@@ -85,8 +81,7 @@ fn superseded(
         .fold(f64::NEG_INFINITY, f64::max);
     let Arrival { arrived, reread } =
         u.arrival(session, id, seen.is_finite().then_some(seen), owner)?;
-    Ok((with_roles && !super::group::current(u, request)?)
-        || Some(version) != request.session["version"].as_i64()
+    Ok(Some(version) != request.session["version"].as_i64()
         || !active
         || result_stale
         || notes_changed
@@ -329,17 +324,6 @@ pub(super) async fn commit(
     store
         .transact(move |u| {
             let now = rules.now;
-            // A completion can also bump the thread version. Yield to its result
-            // before the ordinary stale-turn path requeues this older timer.
-            let request = &outcome.request;
-            if request.trigger["kind"] == "project_review"
-                && u.thread_active(&session)?
-                && u.inbox_attempts(id)?.1 == "processing"
-                && super::projects::result_arrived(u, request)?
-            {
-                u.defer_turn(id, now + 1.)?;
-                return Ok(Step::Deferred);
-            }
             if superseded(
                 u,
                 id,
@@ -347,15 +331,11 @@ pub(super) async fn commit(
                 &outcome.request,
                 &outcome.decision,
                 &rules.owner,
-                rules
-                    .config
-                    .as_ref()
-                    .is_some_and(|config| config.with_roles),
             )? {
                 u.return_turn(id)?;
                 return Ok(Step::Stale);
             }
-
+            let request = &outcome.request;
             if let Some(cooldown) = outcome
                 .cooldown
                 .filter(|_| outcome.decision.reply.is_some())
@@ -369,12 +349,12 @@ pub(super) async fn commit(
                     return Ok(Step::Deferred);
                 }
             }
-            let internal = request.trigger["payload"]["role_version"].is_u64()
-                && request.session["group"].is_object();
+            if let Some(url) = &outcome.jira_issue {
+                u.patch_context(&session, &json!({"jira_issue":url}).to_string())?;
+            }
             let mut progress = Progress {
                 waiting: request.session["wait_streak"].as_i64().unwrap_or(0),
-                quiet: request.session["no_progress"].as_i64().unwrap_or(0)
-                    + i64::from(!internal && request.trigger["kind"] != "project_review"),
+                quiet: request.session["no_progress"].as_i64().unwrap_or(0) + 1,
                 status: request.session["status"]
                     .as_str()
                     .unwrap_or("new")
@@ -396,28 +376,12 @@ pub(super) async fn commit(
             let files = super::results::Files::load(u, request, &session)?;
             if let Some(reply) = outcome.decision.reply.as_mut().filter(|r| r.send) {
                 files.describe(reply);
-                super::replies::render(
-                    u,
-                    request,
-                    &rules.owner,
-                    reply,
-                    rules.reply_limit,
-                    outcome.project.is_some(),
-                )?;
+                super::replies::render(u, request, &rules.owner, reply, rules.reply_limit)?;
             }
             let decision = &outcome.decision;
             let mut posted = None;
             if let Some(reply) = decision.reply.as_ref().filter(|r| r.send) {
-                let scheduled_reminder = request.trigger["payload"]["role_clock"] == true
-                    && request.session["group"]["manager"] == rules.owner
-                    && matches!(reply.status, ReplyStatus::Waiting)
-                    && request.trigger["payload"]["followups"]
-                        .as_object()
-                        .is_some_and(|due| {
-                            super::replies::member_tags(&reply.text)
-                                .any(|(id, _)| due.values().any(|member| member == id))
-                        });
-                let explicit = repeat["allowed"] == true || scheduled_reminder;
+                let explicit = repeat["allowed"] == true;
                 if queue_reply(
                     u,
                     id,
@@ -436,34 +400,9 @@ pub(super) async fn commit(
             if decision.reply.as_ref().is_none_or(|r| r.send) {
                 files.queue(u, request, posted, &session, id, now)?;
             }
-            if let Some(a) = &outcome.group_action {
-                progress.quiet = 0;
-                super::group::propose(
-                    &mut super::group::ContextTx {
-                        u,
-                        thread: &session,
-                        config: rules
-                            .config
-                            .as_deref()
-                            .context("missing coordination config")?,
-                        now,
-                    },
-                    request,
-                    a.clone(),
-                )?;
-            }
             let work = &outcome.work;
             u.add_workers(&work.workers, now)?;
             u.queue_jobs(&work.jobs, now)?;
-            super::projects::commit(
-                u,
-                request,
-                outcome.project.as_ref(),
-                &work.jobs,
-                &rules.owner,
-                now,
-                rules.review_interval,
-            )?;
             u.queue_worker_controls(request, &decision.worker_control, now)?;
             if is_result(request) {
                 let jobs: Vec<Option<String>> = request.trigger["results"]
@@ -529,24 +468,15 @@ pub(super) async fn commit(
                 .collect();
             u.open_asks(&session, &asks, now)?;
             let signal = rules.signal as i64;
-            if !internal
-                && request.trigger["kind"] != "project_review"
-                && (progress.waiting == signal || progress.quiet == signal)
-            {
+            if progress.waiting == signal || progress.quiet == signal {
                 let key = format!("streak:{session}:{id}");
                 u.open_streak_signal(&key, &session, &json!({"inbox_id":id}).to_string(), now)?;
             }
-            let mut action = serde_json::to_value(decision)?;
-            if let Some(a) = &outcome.group_action {
-                action["group_action"] = json!(a);
-            }
-            if let Some(project) = &outcome.project {
-                action["manage_project"] = json!(project);
-            }
+            let action = serde_json::to_string(decision)?;
             u.record_parent_calls(
                 &session,
                 id,
-                &action.to_string(),
+                &action,
                 &parent_turns(&outcome.calls, id),
                 now,
             )?;
@@ -565,7 +495,7 @@ pub(super) async fn commit(
             u.record(
                 "actor_commit",
                 now,
-                &json!({"inbox_id":id,"request":request,"decision":action,
+                &json!({"inbox_id":id,"request":request,"decision":decision,
                     "workers":work.workers,"jobs":work.jobs,"reply_repeat":repeat})
                 .to_string(),
                 true,

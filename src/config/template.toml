@@ -125,8 +125,6 @@ enabled = false
 # Read-only placements get read tools; scoped-fetch placements get no MCP.
 
 [state]
-# Seconds between automatic project reviews.
-project_review_interval_seconds = 900
 path = "~/.local/state/fridica/state.sqlite3"
 # parent_quota_dir = "/path/to/shared/login-state" # for daemons sharing a parent login
 # archive_after_days = 7          # quiet, finished threads move to weekly archives beside the database; 0 keeps them
@@ -136,6 +134,10 @@ path = "~/.local/state/fridica/state.sqlite3"
 # Optional literature research; also allow api.alphaxiv.org in workspace network.
 # Supply ALPHAXIV_TOKEN in the daemon environment.
 [alphaxiv]
+enabled = false
+
+# Jira project tracking on writable workspaces with access to mcp.atlassian.com.
+[jira]
 enabled = false
 
 # NASA ADS searches and library edits on writable workspaces.

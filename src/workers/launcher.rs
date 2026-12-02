@@ -206,6 +206,10 @@ impl Launcher for SystemLauncher {
         let native_allowed = crate::overleaf::worker::server(&self.native_config, spec)
             .is_some_and(|expected| spec.mcp_servers.iter().any(|s| s == &expected));
         let mut spec = spec.clone();
+        if !spec.mcp_servers.iter().any(|server| server.name == "jira") {
+            spec.excluded_env
+                .push(fridica_agent::jira::TOKEN_ENV.into());
+        }
         if !native_allowed {
             spec.excluded_env.push(NATIVE_ENV.into());
         }

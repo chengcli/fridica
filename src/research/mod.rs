@@ -6,15 +6,22 @@ use std::{path::Path, sync::LazyLock};
 
 #[derive(Clone, Copy)]
 pub enum Service {
+    Jira,
     Alphaxiv,
     Scix,
     Overleaf,
 }
-pub const SERVICES: [Service; 3] = [Service::Alphaxiv, Service::Scix, Service::Overleaf];
+pub const SERVICES: [Service; 4] = [
+    Service::Jira,
+    Service::Alphaxiv,
+    Service::Scix,
+    Service::Overleaf,
+];
 
 impl Service {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Jira => "jira",
             Self::Alphaxiv => "alphaxiv",
             Self::Scix => "scix",
             Self::Overleaf => "overleaf",
@@ -22,6 +29,7 @@ impl Service {
     }
     pub fn enabled(self, config: &Config) -> bool {
         match self {
+            Self::Jira => config.jira.enabled,
             Self::Alphaxiv => config.alphaxiv.enabled,
             Self::Scix => config.scix.enabled,
             Self::Overleaf => config.overleaf.enabled,
@@ -35,6 +43,10 @@ impl Service {
                 .is_some_and(|m| matches!(m.transport.as_str(), "local" | "ssh"))
             && policy.fetch_repos.is_empty()
             && match self {
+                Self::Jira => {
+                    matches!(policy.mode.as_str(), "write" | "full")
+                        && allows_host(policy, "mcp.atlassian.com")
+                }
                 Self::Alphaxiv => allows_host(policy, "api.alphaxiv.org"),
                 // ADS also exposes tools that modify the owner's libraries.
                 Self::Scix => {
@@ -48,6 +60,12 @@ impl Service {
             }
     }
     pub fn instructions(self) -> &'static str {
+        static JIRA: LazyLock<String> = LazyLock::new(|| {
+            format!(
+            "{} For a brief starting with 'Jira tracking:', use the requested primary issue. Before creating one, search the intended project for jira_thread_label from worker data. Include that label in the create operation. If a write is uncertain, check Jira and report uncertainty if you cannot confirm the outcome. Check link direction and existing links or evidence comments before writing. Finish a successful report with the primary issue's canonical URL on a separate line: Jira issue: https://SITE.atlassian.net/browse/KEY-123.",
+            fridica_agent::jira::INSTRUCTIONS
+        )
+        });
         static OVERLEAF: LazyLock<String> = LazyLock::new(|| {
             format!(
                 "{}\nUnbound tasks may discover and read permitted projects. Use the host-confirmed \
@@ -57,6 +75,7 @@ impl Service {
             )
         });
         match self {
+            Self::Jira => &JIRA,
             Self::Alphaxiv => fridica_agent::alphaxiv::INSTRUCTIONS,
             Self::Scix => fridica_agent::scix::INSTRUCTIONS,
             Self::Overleaf => &OVERLEAF,
@@ -77,6 +96,7 @@ impl Service {
             return None;
         }
         let mut server = match self {
+            Self::Jira => fridica_agent::jira::jira("fridica"),
             Self::Alphaxiv => fridica_agent::alphaxiv::alphaxiv("fridica"),
             Self::Scix => fridica_agent::scix::scix("fridica"),
             Self::Overleaf => fridica_agent::overleaf::overleaf("fridica"),

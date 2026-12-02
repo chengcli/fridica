@@ -92,11 +92,6 @@ pub struct State {
     pub parent_quota_dir: Option<PathBuf>,
     pub path: PathBuf,
     pub control_socket: PathBuf,
-    #[serde(
-        default = "default_review_interval",
-        skip_serializing_if = "is_default_review_interval"
-    )]
-    pub project_review_interval_seconds: u32,
     /// Days a finished thread stays quiet before it moves to its weekly
     /// archive (#114); completed replay events older than this move too.
     /// 0 keeps everything in the live database.
@@ -124,12 +119,6 @@ impl State {
     pub const ARCHIVE_EVENTS_AFTER_HOURS: f64 = 24.;
     pub const ARCHIVE_AFTER_DAYS: f64 = 7.;
 }
-pub const fn default_review_interval() -> u32 {
-    900
-}
-fn is_default_review_interval(seconds: &u32) -> bool {
-    *seconds == default_review_interval()
-}
 fn record_mode() -> String {
     State::RECORD.into()
 }
@@ -150,9 +139,6 @@ fn is_archive_default(days: &f64) -> bool {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Config {
-    /// Process-level opt-in supplied by the daemon launcher.
-    #[serde(skip)]
-    pub with_roles: bool,
     pub owner: Owner,
     pub slack: Slack,
     pub parent: Parent,
@@ -164,6 +150,8 @@ pub struct Config {
     pub python_envs: std::collections::BTreeMap<String, String>,
     pub state: State,
     pub github: GitHub,
+    #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]
+    pub jira: super::research::Settings,
     #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]
     pub alphaxiv: super::research::Settings,
     #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]
