@@ -7064,7 +7064,7 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
     .await;
     let mut manager = manager;
     let mut restarted = false;
-    let mut large_deliveries = std::collections::BTreeSet::new();
+    let mut shared_evidence = false;
     for _ in 0..30 {
         let accounts = [&manager, &worker, &reviewer];
         let mut delivered = 0;
@@ -7077,27 +7077,20 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
             }
             let calls = std::mem::take(&mut *h.sink.calls.lock().unwrap());
             for call in calls {
+                if call.post.meta.as_ref().unwrap()["kind"] == "role_thread_note" {
+                    assert_eq!(call.post.channel, "CROOM");
+                    assert_eq!(call.post.thread_ts.as_deref(), Some("100.1"));
+                    shared_evidence |= call.post.text.contains("verified revision B on GPU");
+                    continue;
+                }
+                assert!(!call.post.text.contains("verified revision B on GPU"));
+                assert!(!call.post.text.contains("Verify the paper"));
                 assert_eq!(call.post.meta.as_ref().unwrap()["kind"], "role_dm");
                 let dest = accounts
                     .iter()
                     .find(|other| other.config.owner.slack_user == call.post.channel)
                     .unwrap();
-                let mut envelope = role_envelope(h, &call);
-                // Model the single Block Kit event Slack delivers for a large packet.
-                let event = &mut envelope["payload"]["event"];
-                if call.post.text.len() > 3000 {
-                    let packet: Value = serde_json::from_str(&call.post.text).unwrap();
-                    large_deliveries.insert(packet["body"]["type"].as_str().unwrap().to_owned());
-                    let heading = "Fridica role update — Test update";
-                    let mut blocks =
-                        vec![json!({"type":"header","text":{"type":"plain_text","text":heading}})];
-                    for chunk in call.post.text.as_bytes().chunks(3000) {
-                        blocks.push(json!({"type":"section","text":{
-                            "type":"plain_text","text":std::str::from_utf8(chunk).unwrap()}}));
-                    }
-                    event["text"] = json!(heading);
-                    event["blocks"] = json!(blocks);
-                }
+                let envelope = role_envelope(h, &call);
                 // Slack may redeliver a committed event after a disconnect.
                 for _ in 0..2 {
                     deliver_role(dest, &envelope).await;
@@ -7116,12 +7109,10 @@ async fn thread_roles_move_work_across_accounts_without_advancing_time() {
         }
     }
     assert!(restarted);
-    for kind in ["request", "result", "snapshot"] {
-        assert!(large_deliveries.contains(kind));
-    }
+    assert!(shared_evidence);
     let redundant_snapshots = manager.scalar(
         "SELECT count(*)||'' FROM outbox s JOIN outbox r ON s.channel=r.channel
-         WHERE s.state='sent' AND r.state='sent'
+         WHERE s.state='sent' AND r.state='sent' AND json_valid(s.text) AND json_valid(r.text)
          AND json_extract(s.text,'$.body.type')='snapshot'
          AND json_extract(r.text,'$.body.type')='result'
          AND json_extract(s.text,'$.body.data.group.version')=json_extract(r.text,'$.body.data.group.version')"
@@ -7265,6 +7256,7 @@ async fn thread_roles_adopt_verified_dependencies_only_after_private_peer_confir
     for call in replies {
         deliver_role(&manager, &role_envelope(&worker, &call)).await;
     }
+    assert_eq!(manager.scalar("SELECT count(*)||'' FROM outbox WHERE channel='UWORK' AND json_extract(text,'$.body.type')='ack'").await, "0", "the initial roster already confirms Ready");
     let board: Value = serde_json::from_str(
         &manager
             .scalar("SELECT json_extract(context_json,'$.role_state[0].group') FROM threads")

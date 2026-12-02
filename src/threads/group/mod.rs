@@ -37,6 +37,9 @@ pub(crate) struct Local {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     followup_at: BTreeMap<String, f64>,
     goal: String,
+    /// First global version for which each recipient's current view is valid.
+    #[serde(default)]
+    peer_versions: BTreeMap<String, u64>,
     #[serde(default)]
     receipts: BTreeMap<String, bool>,
     pub group: Option<Group>,
@@ -65,6 +68,11 @@ impl Local {
             to: to.into(),
             body,
         };
+        if let Body::Request { action, .. } = &p.body {
+            if let Some(text) = action.thread_note() {
+                wire::thread_note(c, &p.id, &text)?;
+            }
+        }
         wire::queue(c, &p)?;
         self.pending.insert(p.id.clone(), p);
         Ok(())
@@ -167,6 +175,18 @@ impl Local {
         }
         if self.authority == *user {
             for peer in &self.ready.clone() {
+                let view = g.for_peer(peer);
+                if self.peer_versions.contains_key(peer)
+                    && peer != &g.manager
+                    && self.group.as_ref().is_some_and(|old| {
+                        let mut before = old.for_peer(peer);
+                        before.version = view.version;
+                        before == view
+                    })
+                {
+                    continue;
+                }
+                self.peer_versions.insert(peer.clone(), g.version);
                 // A result carries the new group. Only a snapshot carries the ready roster,
                 // so keep sending it until the peer has acknowledged its previous snapshot.
                 if Some(peer.as_str()) == result_recipient
@@ -184,7 +204,7 @@ impl Local {
                     c,
                     peer,
                     Body::Snapshot {
-                        group: g.clone(),
+                        group: view,
                         ready: self.ready.clone(),
                     },
                 )?;
@@ -539,6 +559,13 @@ pub(crate) fn propose(c: &mut ContextTx, r: &ParentRequest, a: Action) -> Result
     let owner_override = sender == l.authority && r.trigger["kind"] == "owner_instruction";
     let next = verify(g, &sender, owner_override, &l.ready, &a)?;
     if sender == l.authority {
+        if let Some(text) = a.thread_note() {
+            // Local assignments are visible to their recipients in this thread.
+            // Closures already receive an outcome post through the manager.
+            if !matches!(a, Action::CloseMergedPull { .. }) {
+                wire::thread_note(c, &uuid::Uuid::new_v4().to_string(), &text)?;
+            }
+        }
         l.update(c, next)?
     } else {
         ensure!(

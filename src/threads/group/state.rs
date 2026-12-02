@@ -87,6 +87,50 @@ pub enum Action {
         evidence: String,
     },
 }
+impl Action {
+    /// Keep human work in the originating thread. The request carries only its reference.
+    pub(super) fn thread_note(&self) -> Option<String> {
+        match self {
+            Self::Assign {
+                id, worker, brief, ..
+            } => Some(format!("Assignment {id} for <@{worker}>\n{brief}")),
+            Self::Submit {
+                id,
+                revision,
+                evidence,
+            } => Some(format!("Submission for {id} at {revision}\n{evidence}")),
+            Self::Review {
+                id,
+                revision,
+                accept,
+                findings,
+            } => Some(format!(
+                "Review of {id} at {revision} ({})\n{findings}",
+                if *accept {
+                    "accepted"
+                } else {
+                    "changes requested"
+                }
+            )),
+            Self::Close { outcome, evidence } | Self::CloseMergedPull { outcome, evidence } => {
+                Some(format!("{outcome}\n{evidence}"))
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn reference_details(&mut self, reference: &str) {
+        match self {
+            Self::Assign { brief, .. } => *brief = reference.into(),
+            Self::Submit { evidence, .. } => *evidence = reference.into(),
+            Self::Review { findings, .. } => *findings = reference.into(),
+            Self::Close { outcome, evidence } | Self::CloseMergedPull { outcome, evidence } => {
+                *outcome = reference.into();
+                *evidence = reference.into();
+            }
+            _ => {}
+        }
+    }
+}
 impl Group {
     pub fn new(manager: &str, goal: String) -> Self {
         Self {
@@ -106,6 +150,45 @@ impl Group {
             closed: false,
             closure_evidence: String::new(),
         }
+    }
+    /// Only assignments the peer owns or reviews affect its local work. A
+    /// transferred manager also needs the roster and all assignment stages.
+    pub(super) fn for_peer(&self, peer: &str) -> Self {
+        let mut view = self.clone();
+        view.goal.clear();
+        view.project_criteria.clear();
+        view.closure_evidence.clear();
+        let manager = peer == self.manager;
+        if !manager {
+            view.role_unavailable.clear();
+            view.tasks
+                .retain(|_, a| a.worker == peer || a.reviewer.as_deref() == Some(peer));
+            view.members.retain(|member, _| {
+                member == peer
+                    || member == &self.manager
+                    || view
+                        .tasks
+                        .values()
+                        .any(|a| a.worker == *member || a.reviewer.as_ref() == Some(member))
+            });
+        }
+        for a in view.tasks.values_mut() {
+            a.brief.clear();
+            a.evidence.clear();
+            a.findings.clear();
+            if !manager {
+                a.backups.clear();
+                // An unmet dependency may belong to someone else. Keep its ID
+                // until accepted; absence from this view then correctly blocks work.
+                a.dependencies.retain(|id| {
+                    !self
+                        .tasks
+                        .get(id)
+                        .is_some_and(|d| d.stage == Stage::Accepted)
+                });
+            }
+        }
+        view
     }
     pub fn has(&self, id: &str, role: Role) -> bool {
         self.members.get(id).is_some_and(|m| m.role == role)
@@ -327,6 +410,45 @@ impl Group {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unrelated_assignments_do_not_change_a_workers_view() {
+        let mut group = Group::new("UM", "private tracker goal".into());
+        for member in ["UA", "UB"] {
+            group
+                .apply(
+                    "UM",
+                    false,
+                    Action::Appoint {
+                        member: member.into(),
+                        role: Role::Worker,
+                    },
+                )
+                .unwrap();
+        }
+        let before = group.for_peer("UA");
+        group
+            .apply(
+                "UM",
+                false,
+                Action::Assign {
+                    id: "other".into(),
+                    worker: "UB".into(),
+                    reviewer: None,
+                    brief: "scientific manuscript".into(),
+                    dependencies: vec![],
+                },
+            )
+            .unwrap();
+        let mut after = group.for_peer("UA");
+        after.version = before.version;
+        assert_eq!(before, after);
+        let worker = group.for_peer("UB");
+        assert!(worker.goal.is_empty());
+        assert!(worker.tasks["other"].brief.is_empty());
+        assert_eq!(worker.tasks["other"].stage, Stage::Work);
+        assert_eq!(group.tasks["other"].brief, "scientific manuscript");
+    }
 
     #[test]
     fn handover_reassigns_roles_atomically_and_reviews_bind_to_the_author_and_revision() {

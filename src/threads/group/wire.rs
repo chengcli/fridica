@@ -10,19 +10,27 @@ const MAX_PACKET_BYTES: usize = 24000;
 
 // The durable outbox stores JSON. Choose the Slack representation at send time
 // so a retry of a packet queued before an upgrade also uses the bounded format.
-pub(crate) fn slack_message(channel: &str, packet: &str, summary: &str) -> Value {
-    let heading = format!("Fridica role update — {summary}");
+pub(crate) fn slack_message(channel: &str, packet: &str) -> Value {
+    let heading = "Fridica role update — Thread coordination";
     let mut blocks = vec![json!({"type":"header","text":{"type":"plain_text","text":heading}})];
-    let mut remaining = packet;
-    while !remaining.is_empty() {
-        let (chunk, rest) = remaining.split_at(remaining.floor_char_boundary(SECTION_LEN));
-        blocks.push(
-            json!({"type":"section","text":{"type":"plain_text","text":chunk,"emoji":false}}),
-        );
-        remaining = rest;
+    // Bound the escaped size as well, for recipients running the old decoder.
+    let mut start = 0;
+    let mut size = 0;
+    for (offset, ch) in packet.char_indices() {
+        let n = match ch {
+            '&' => 5,
+            '<' | '>' => 4,
+            _ => ch.len_utf8(),
+        };
+        if size + n > SECTION_LEN {
+            blocks.push(json!({"type":"section","text":{"type":"plain_text","text":&packet[start..offset],"emoji":false}}));
+            start = offset;
+            size = 0;
+        }
+        size += n;
     }
-    json!({"channel":channel, "text":heading, "blocks":blocks, "mrkdwn":false,
-           "unfurl_links":false,"unfurl_media":false})
+    blocks.push(json!({"type":"section","text":{"type":"plain_text","text":&packet[start..],"emoji":false}}));
+    json!({"channel":channel, "text":heading,"blocks":blocks,"mrkdwn":false,"unfurl_links":false,"unfurl_media":false})
 }
 
 fn packet_bytes(event: &Value) -> Option<Vec<u8>> {
@@ -51,7 +59,7 @@ fn packet_bytes(event: &Value) -> Option<Vec<u8>> {
         (
             sections,
             MAX_PACKET_BYTES,
-            MAX_PACKET_BYTES.div_ceil(SECTION_LEN - 3),
+            (MAX_PACKET_BYTES * 5).div_ceil(SECTION_LEN - 4),
         )
     };
     if blocks.is_empty() || blocks.len() > max_blocks {
@@ -59,7 +67,22 @@ fn packet_bytes(event: &Value) -> Option<Vec<u8>> {
     }
     let mut payload = String::new();
     for block in blocks {
-        let chunk = block["text"]["text"].as_str()?;
+        let raw = block["text"]["text"].as_str()?;
+        // Slack escapes &, < and > per plain-text section. Undo exactly one
+        // layer before enforcing the original byte budget or parsing the JSON.
+        if raw.len() > SECTION_LEN * 5 {
+            return None;
+        }
+        let restored;
+        let chunk = if !legacy && raw.contains('&') {
+            restored = raw
+                .replace("&lt;", "<")
+                .replace("&gt;", ">")
+                .replace("&amp;", "&");
+            restored.as_str()
+        } else {
+            raw
+        };
         if block["type"] != "section"
             || block["text"]["type"] != "plain_text"
             || chunk.is_empty()
@@ -111,19 +134,45 @@ pub(crate) struct Packet {
     pub(super) body: Body,
 }
 impl Packet {
-    pub(crate) fn summary(&self) -> &'static str {
-        match &self.body {
-            Body::Hello => "Invitation to coordinate",
-            Body::Ready => "Participant ready",
-            Body::Snapshot { .. } => "Updated assignments and group status",
-            Body::Request { .. } => "Requested group action",
-            Body::Result { accepted: true, .. } => "Group action accepted",
-            Body::Result {
-                accepted: false, ..
-            } => "Group action declined",
-            Body::Ack(_) => "Delivery acknowledged",
+    // Apply the same boundary to durable packets created by earlier versions.
+    pub(crate) fn metadata(mut self, has_thread_note: bool) -> Self {
+        match &mut self.body {
+            Body::Snapshot { group, ready } => {
+                if group.manager != self.to {
+                    ready.retain(|member| member == &self.to);
+                }
+                *group = group.for_peer(&self.to);
+            }
+            Body::Result { group, .. } => *group = group.for_peer(&self.to),
+            Body::Request { action, .. } => {
+                // Old pending requests may already have a receipt. They can fetch
+                // that receipt without publishing their previously private prose.
+                let reference = if has_thread_note {
+                    format!("Thread note {}", self.id)
+                } else {
+                    String::new()
+                };
+                action.reference_details(&reference)
+            }
+            _ => {}
         }
+        self
     }
+}
+pub(super) fn thread_note(c: &mut ContextTx, id: &str, text: &str) -> Result<()> {
+    let thread: ThreadId = c.thread.parse().map_err(anyhow::Error::msg)?;
+    let key = format!("role-thread-note:{id}");
+    let mut post = crate::threads::posts::post(
+        key,
+        c.thread,
+        "notice",
+        &thread.channel.0,
+        Some(thread.root_ts.0),
+    );
+    post.text = format!("Thread note {id}\n{text}");
+    post.meta = Some(json!({"kind":"role_thread_note"}));
+    c.u.queue_post(&post, c.now)?;
+    Ok(())
 }
 pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     ensure!(
@@ -137,8 +186,18 @@ pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
         &p.to,
         None,
     );
+    if matches!(p.body, Body::Request { .. }) {
+        let key = format!("role-thread-note:{}", p.id);
+        if c.u
+            .thread_posts(c.thread)?
+            .iter()
+            .any(|row| row.idem_key == key)
+        {
+            post.after = key;
+        }
+    }
     post.meta = Some(json!({"kind":"role_dm"}));
-    post.text = serde_json::to_string(p)?;
+    post.text = serde_json::to_string(&p.clone().metadata(!post.after.is_empty()))?;
     ensure!(
         post.text.len() <= MAX_PACKET_BYTES,
         "private control exceeds Slack limit"
@@ -239,9 +298,18 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                 } else {
                     activate(c, &mut l)?;
                 }
+                // The first roster snapshot confirms readiness. If activation
+                // is deferred or an older peer retries Ready, send the usual ack.
+                if l.group.is_some() {
+                    return l.clock(c);
+                }
             }
         }
         Body::Snapshot { group: g, ready } if sender == l.authority && owner != l.authority => {
+            if ready.contains(owner) {
+                l.pending
+                    .retain(|_, p| !(p.to == sender && matches!(p.body, Body::Ready)));
+            }
             if l.group.as_ref().is_none_or(|old| old.version <= g.version) {
                 l.ready = ready;
             }
@@ -261,7 +329,10 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
             let receipt = format!("{sender}:{}", p.id);
             let accepted = if let Some(previous) = l.receipts.get(&receipt) {
                 *previous
-            } else if g.version == version && !ordinary_pr_close {
+            } else if !ordinary_pr_close
+                && version <= g.version
+                && version >= l.peer_versions.get(sender).copied().unwrap_or(g.version)
+            {
                 if let Ok(next) = verify(g, sender, false, &l.ready, &action) {
                     l.update_with_result(c, next, Some(sender))?;
                     true
@@ -416,19 +487,72 @@ mod transport_tests {
     use super::*;
 
     #[test]
+    fn pending_request_references_only_an_existing_thread_note() {
+        let packet = Packet {
+            epoch: "epoch".into(),
+            thread: "thread".into(),
+            id: "request-id".into(),
+            to: "UPEER".into(),
+            body: Body::Request {
+                version: 1,
+                action: Action::Submit {
+                    id: "task".into(),
+                    revision: "revision".into(),
+                    evidence: "private legacy evidence".into(),
+                },
+            },
+        };
+        for (exists, expected) in [(false, ""), (true, "Thread note request-id")] {
+            let Body::Request {
+                action: Action::Submit { evidence, .. },
+                ..
+            } = packet.clone().metadata(exists).body
+            else {
+                panic!("expected submission")
+            };
+            assert_eq!(evidence, expected);
+        }
+    }
+
+    #[test]
     fn one_slack_event_round_trips_small_and_maximum_role_packets() {
         for size in [100, SECTION_LEN, 4000, MAX_PACKET_BYTES] {
-            let packet = format!(r#"{{"evidence":"{}"}}"#, "x".repeat(size - 15));
-            let event = slack_message("DPAIR", &packet, "Group action accepted");
-            assert!(event["blocks"][1]["text"]["text"]
-                .as_str()
-                .unwrap()
-                .starts_with(r#"{"evidence":"#));
+            let packet = format!(r#"{{"evidence":"{}"}}"#, "&".repeat(size - 15));
+            let event = slack_message("DPAIR", &packet);
             assert_eq!(packet_bytes(&event).unwrap(), packet.as_bytes());
+            assert!(event["blocks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .all(|b| b["text"]["text"]
+                    .as_str()
+                    .unwrap()
+                    .replace('&', "&amp;")
+                    .len()
+                    <= SECTION_LEN));
         }
-        let packet = format!("{}🪐<@U123> & <tag>", "a".repeat(SECTION_LEN - 1));
-        let event = slack_message("DPAIR", &packet, "Requested group action");
-        assert_eq!(packet_bytes(&event).unwrap(), packet.as_bytes());
+    }
+
+    #[test]
+    fn old_slack_sections_can_expand_past_the_original_byte_limit() {
+        let prefix = "<@U123> &amp; 🪐";
+        let packet = format!("{prefix}{}", "x".repeat(SECTION_LEN - prefix.len()));
+        let escaped = packet
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
+        assert!(escaped.len() > SECTION_LEN);
+        let heading = "Fridica role update — Updated assignments and group status";
+        let event = json!({"text":heading,"blocks":[
+            {"type":"header","text":{"type":"plain_text","text":heading}},
+            {"type":"section","text":{"type":"plain_text","text":escaped}},
+            {"type":"section","text":{"type":"plain_text","text":"tail"}}
+        ]});
+        assert_eq!(
+            packet_bytes(&event).unwrap(),
+            format!("{packet}tail").as_bytes()
+        );
     }
 
     #[test]
@@ -442,14 +566,9 @@ mod transport_tests {
 
     #[test]
     fn reject_malformed_and_oversized_block_packets() {
-        let mut event = slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES), "Update");
+        let mut event = slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES));
         event["blocks"][0]["text"]["type"] = json!("mrkdwn");
         assert!(packet_bytes(&event).is_none());
-        assert!(packet_bytes(&slack_message(
-            "DPAIR",
-            &"a".repeat(MAX_PACKET_BYTES + 1),
-            "Update"
-        ))
-        .is_none());
+        assert!(packet_bytes(&slack_message("DPAIR", &"a".repeat(MAX_PACKET_BYTES + 1))).is_none());
     }
 }
