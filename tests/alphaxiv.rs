@@ -46,7 +46,6 @@ fn research_tools_follow_configuration_and_network_policy() {
 #[test]
 fn bundled_bridge_reports_missing_credentials_without_leaking_secrets() {
     for (command, token) in [
-        ("jira-mcp", "ATLASSIAN_MCP_TOKEN"),
         ("alphaxiv-mcp", "ALPHAXIV_TOKEN"),
         ("scix-mcp", "ADS_TOKEN"),
         ("overleaf-mcp", "OVERLEAF_GIT_TOKEN"),
@@ -255,6 +254,13 @@ fn write_mode_overleaf_confines_git_checkouts_to_the_assigned_directory() {
 #[test]
 fn jira_requires_an_enabled_writable_network_placement() {
     use fridica::research::Service::Jira;
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
+        .args(["jira-mcp", "--probe"])
+        .env("ATLASSIAN_MCP_TOKEN", "invalid fixture")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("valid Atlassian API token"));
     let mut config = config();
     let mut policy = config.machines.get("local").unwrap().workspaces[0]
         .policy

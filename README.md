@@ -251,7 +251,7 @@ Customize the owner's voice and delegation rules in `contract.md` beside the con
 
 ### Track a project in Jira
 
-Set `[jira].enabled = true` and allow `mcp.atlassian.com` on a writable local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` on the execution target. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
+Set `[jira].enabled = true` and allow `mcp.atlassian.com` on a writable local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` or store the token with `fridica secret set jira/token`. To copy it to an SSH worker, run `fridica secret copy user@host jira/token`. The bridge reads the execution account’s keyring if the environment token is empty. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
 
 In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira site and project, or give it an existing issue URL. The worker returns the issue link to the thread. Ask in that thread for current status or to link a prerequisite. Jira holds the assignments, links, evidence and workflow status. Updates follow requests and work results.
 

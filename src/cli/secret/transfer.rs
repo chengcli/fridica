@@ -195,9 +195,17 @@ mod tests {
     #[test]
     fn environment_sources_select_known_tokens_and_prefer_gh_token() {
         let names = environment_sources(|var| {
-            ["GH_TOKEN", "GITHUB_TOKEN", "ADS_TOKEN", "PATH"].contains(&var)
+            [
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "ADS_TOKEN",
+                "ATLASSIAN_MCP_TOKEN",
+                "PATH",
+            ]
+            .contains(&var)
         });
-        assert_eq!(names.len(), 2);
+        assert_eq!(names.len(), 3);
+        assert_eq!(names["fridica/jira/token"], "ATLASSIAN_MCP_TOKEN");
         assert_eq!(names["fridica/github/mcp-token"], "GH_TOKEN");
         assert_eq!(names["fridica/ads/token"], "ADS_TOKEN");
         assert_eq!(
@@ -270,6 +278,7 @@ mod tests {
         let source = Store::default();
         source.set("fridica/slack/app-token", b"fixture\nwith spaces")?;
         source.set("fridica/test/binary", &[0, 255])?;
+        source.set("fridica/jira/token", b"fixture-jira-keyring")?;
         let capture = tempfile::NamedTempFile::new()?;
         let mut ssh = Command::new("sh");
         let home = tempfile::tempdir()?;

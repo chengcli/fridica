@@ -237,6 +237,26 @@ async fn run(cli: Cli) -> Result<()> {
             tokio::task::spawn_blocking(move || fridica::cli::secret::run(command)).await??;
         }
         Command::JiraMcp { probe } => {
+            use fridica_agent::jira::TOKEN_ENV;
+            use std::os::unix::process::CommandExt;
+            // The agent bridge reads its token from the environment. A copied
+            // credential lives in the execution account's keyring. Re-exec
+            // with that token scoped to this bridge, preserving its MCP pipes.
+            if std::env::var_os(TOKEN_ENV).is_none_or(|v| v.is_empty()) {
+                let entry = fridica::core::secret::KeyringRef::named("jira/token")?;
+                let token = fridica::secrets::resolve(
+                    &fridica::secrets::NativeStore,
+                    TOKEN_ENV,
+                    None,
+                    Some(&entry),
+                )?;
+                anyhow::ensure!(!token.is_empty(), "empty {TOKEN_ENV} in keyring");
+                return Err(std::process::Command::new(std::env::current_exe()?)
+                    .args(std::env::args_os().skip(1))
+                    .env(TOKEN_ENV, token)
+                    .exec()
+                    .into());
+            }
             if probe {
                 fridica_agent::jira::probe().await?;
                 println!("fridica-jira-mcp:ready");
