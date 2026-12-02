@@ -7091,7 +7091,7 @@ async fn thread_roles_manager_records_ordinary_replies_without_work_dms() {
     let dm_count = "SELECT count(*)||'' FROM outbox WHERE channel IN ('UWORK','UREVIEW','UOWNER')";
     let before = manager.scalar(dm_count).await;
     manager.parent.responses.lock().unwrap().push_back(json!({"group_action":{
-        "op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify paper","dependencies":[]
+        "op":"assign","id":"paper","worker":"UWORK","reviewer":"UREVIEW","brief":"Verify https://github.com/o/r/pull/19","dependencies":[]
     }}));
     manager.project_instruction("Track the paper").await;
     manager = manager.restart().await;
@@ -7100,16 +7100,24 @@ async fn thread_roles_manager_records_ordinary_replies_without_work_dms() {
             920.,
             "910.1",
             "UWORK",
-            "I finished revision B and verified it on the GPU.",
-            json!({"op":"submit","id":"paper","message_ts":"910.1","revision":"B","evidence":"GPU check passed"}),
-            "review",
+            "Testing https://github.com/o/r/pull/19, no result yet.",
+            json!({"op":"keep_open","id":"paper","message_ts":"910.1","reason":"GPU run still in progress"}),
+            "work",
         ),
         (
             1820.,
             "1810.1",
+            "UWORK",
+            "I finished revision B and verified it on the GPU. https://github.com/o/r/pull/19#pullrequestreview-123",
+            json!({"op":"submit","id":"paper","message_ts":"1810.1","revision":"B","evidence":"GPU check passed"}),
+            "review",
+        ),
+        (
+            2720.,
+            "2710.1",
             "UREVIEW",
             "I checked revision B independently and approve.",
-            json!({"op":"review","id":"paper","message_ts":"1810.1","revision":"B","findings":"Independent approval","accept":true}),
+            json!({"op":"review","id":"paper","message_ts":"2710.1","revision":"B","findings":"Independent approval","accept":true}),
             "accepted",
         ),
     ] {
@@ -7122,6 +7130,9 @@ async fn thread_roles_manager_records_ordinary_replies_without_work_dms() {
             deliver_role(&manager, &message).await;
         }
         manager.runtime.pass().await.unwrap();
+        if sender == "UWORK" {
+            manager.parent.responses.lock().unwrap().push_back(json!({"summary":"I saw the worker's update."}));
+        }
         manager
             .parent
             .responses
@@ -7131,6 +7142,9 @@ async fn thread_roles_manager_records_ordinary_replies_without_work_dms() {
         manager.clock.set(now);
         manager.runtime.pass().await.unwrap();
         assert_eq!(manager.scalar("SELECT json_extract(context_json,'$.role_state[0].group.tasks.paper.stage') FROM threads").await, stage);
+        if sender == "UWORK" {
+            assert!(manager.parent.calls.lock().unwrap().iter().any(|r| r.call == "repair" && r.session["group_report"]["ts"] == ts));
+        }
         assert!(manager
             .parent
             .calls

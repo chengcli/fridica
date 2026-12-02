@@ -20,6 +20,62 @@ pub(super) fn attach_links(l: &mut Local, u: &mut dyn Unit, r: &mut ParentReques
     Ok(())
 }
 
+/// Revisit the latest matching report on each open assignment, including reports
+/// that have scrolled out of the ordinary model history. The manager judges its meaning.
+pub(super) fn attach_report(
+    group: &super::Group,
+    u: &mut dyn Unit,
+    r: &mut ParentRequest,
+) -> Result<()> {
+    let mut open = group
+        .tasks
+        .iter()
+        .filter_map(|(id, task)| {
+            let member = group.next_member(task).filter(|m| *m != group.manager)?;
+            Some((id, task, member))
+        })
+        .peekable();
+    if open.peek().is_none() {
+        return Ok(());
+    }
+    let thread = r.session["id"].as_str().context("missing thread")?;
+    let messages = u.thread_messages(thread, -1)?;
+    let mut candidates = Vec::new();
+    for (id, task, member) in open {
+        let links = crate::github::links::links(std::slice::from_ref(&task.brief));
+        let cutoff = task.last_report(member);
+        let latest = messages
+            .iter()
+            .filter(|m| m.sender == member)
+            .filter_map(|m| Some((m.ts.parse::<f64>().ok()?, m)))
+            .rfind(|(ts, m)| *ts > cutoff && mentions_assignment(&m.text, id, &links));
+        if let Some((ts, m)) = latest {
+            candidates.push((ts, id, m));
+        }
+    }
+    if let Some((_, id, m)) = candidates.into_iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
+        r.session["group_report"] = json!({"assignment":id,"ts":m.ts,"sender":m.sender,"text":m.text.chars().take(3000).collect::<String>()});
+    }
+    Ok(())
+}
+
+fn mentions_assignment(text: &String, id: &str, links: &[crate::github::links::Link]) -> bool {
+    if text
+        .split(|c: char| !(c.is_alphanumeric() || "-_./".contains(c)))
+        .any(|word| word.trim_end_matches('.') == id)
+    {
+        return true;
+    }
+    !links.is_empty()
+        && crate::github::links::links(std::slice::from_ref(text))
+            .iter()
+            .any(|link| {
+                links
+                    .iter()
+                    .any(|task_link| task_link.url().eq_ignore_ascii_case(&link.url()))
+            })
+}
+
 pub(super) fn tracked_links(
     l: &mut Local,
     u: &mut dyn Unit,
@@ -165,6 +221,11 @@ pub(in crate::threads) fn checkpoint_reply(
         return Ok(());
     }
     let manager = r.session["group_role"]["role"] == "manager";
+    if manager && action.is_none() {
+        if let Some(id) = r.session["group_report"]["assignment"].as_str() {
+            anyhow::bail!("Assess the thread report for {id}. Record submit or review with its supporting timestamp, or use keep_open with what is missing. A summary alone leaves the assignment pending.");
+        }
+    }
     if let Some(reply) = &d.reply {
         let targeted = matches!(reply.status, ReplyStatus::Waiting)
             && member_tags(&reply.text).any(|(id, _)| r.session["group"]["manager"] != id);
@@ -273,7 +334,7 @@ mod tests {
             )
             .unwrap();
         let r: ParentRequest = serde_json::from_value(json!({
-            "session":{"group":group,"group_ready":[]}, "inbox_id":1, "call":"decide",
+            "session":{"group":group,"group_ready":[], "group_report":{"assignment":"paper","ts":"9.1","sender":"UR","text":"Reviewed revision B."}}, "inbox_id":1, "call":"decide",
             "trigger":{}, "history":[{"ts":"10.1","sender":"UW","text":"Done"},
                 {"ts":"10.2","sender":"UR","text":"I approve revision B"}], "obligations":[], "errors":[]
         })).unwrap();
@@ -286,6 +347,7 @@ mod tests {
                 owner,
             )
         };
+        assert!(review("UM", "9.1", "B").is_ok());
         assert!(review("UM", "10.2", "B").is_ok());
         assert!(review("UM", "10.1", "B").is_err());
         assert!(review("UM", "10.2", "A").is_err());

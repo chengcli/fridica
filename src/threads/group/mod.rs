@@ -349,6 +349,8 @@ fn migrate(ctx: &Value, peers: &BTreeSet<String>, g: &mut Group) -> Result<Optio
                     author: String::new(),
                     evidence: a["evidence"].as_str().unwrap_or("").into(),
                     findings: String::new(),
+                    assessed_through: BTreeMap::new(),
+                    pending_reason: String::new(),
                     backups: a["backups"]
                         .as_array()
                         .into_iter()
@@ -489,6 +491,9 @@ pub(crate) fn attach(
         .is_some_and(|g| !g.closed && g.manager == user)
     {
         manager::attach_links(&mut l, u, r)?;
+        if r.trigger["payload"]["role_clock"] == true {
+            manager::attach_report(l.group.as_ref().unwrap(), u, r)?;
+        }
     }
 
     r.session["group_unavailable"] = json!(l.unavailable);
@@ -602,6 +607,7 @@ pub(crate) fn schema(schema: &mut Value) {
             "assign",
             json!({"id":s,"worker":s,"reviewer":nullable,"brief":s,"dependencies":{"type":"array","items":s}}),
         ),
+        ("keep_open", json!({"id":s,"message_ts":s,"reason":s})),
         ("reassign", json!({"id":s,"worker":s,"reviewer":nullable})),
         (
             "submit",
@@ -637,18 +643,22 @@ fn observed_author<'a>(
     owner: &'a str,
     action: &Action,
 ) -> Result<&'a str> {
-    let ts = match action {
-        Action::Submit { message_ts, .. } | Action::Review { message_ts, .. } => message_ts,
+    let (id, ts) = match action {
+        Action::Submit { id, message_ts, .. }
+        | Action::Review { id, message_ts, .. }
+        | Action::KeepOpen { id, message_ts, .. } => (id, message_ts),
         _ => return Ok(owner),
     };
     ensure!(
         owner == g.manager,
         "the manager records progress from thread messages"
     );
-    ensure!(!ts.is_empty(), "cite the thread message timestamp");
+    ensure!(!ts.is_empty(), "cite the supporting thread message");
+    let report = &r.session["group_report"];
     r.history
         .iter()
         .chain(std::iter::once(&r.trigger["message"]))
+        .chain(Some(report).filter(|m| m["assignment"] == id.as_str()))
         .find(|m| {
             m["ts"] == ts.as_str()
                 && m["text"]

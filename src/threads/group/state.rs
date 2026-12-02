@@ -28,8 +28,28 @@ pub struct Assignment {
     pub author: String,
     pub evidence: String,
     pub findings: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub assessed_through: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub pending_reason: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub backups: Vec<String>,
+}
+impl Assignment {
+    pub(super) fn last_report(&self, sender: &str) -> f64 {
+        self.assessed_through
+            .get(sender)
+            .and_then(|ts| ts.parse().ok())
+            .unwrap_or(0.)
+    }
+    fn record_report(&mut self, sender: &str, ts: &str) {
+        if ts
+            .parse::<f64>()
+            .is_ok_and(|time| time > self.last_report(sender))
+        {
+            self.assessed_through.insert(sender.into(), ts.into());
+        }
+    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Group {
@@ -63,6 +83,11 @@ pub enum Action {
         id: String,
         worker: String,
         reviewer: Option<String>,
+    },
+    KeepOpen {
+        id: String,
+        message_ts: String,
+        reason: String,
     },
     Submit {
         #[serde(default)]
@@ -254,6 +279,8 @@ impl Group {
                         author: String::new(),
                         evidence: String::new(),
                         findings: String::new(),
+                        assessed_through: BTreeMap::new(),
+                        pending_reason: String::new(),
                         backups: Vec::new(),
                     },
                 );
@@ -278,11 +305,36 @@ impl Group {
                     a.stage == Stage::Planning || a.worker != worker || a.reviewer != reviewer,
                     "assignment already current"
                 );
+                a.pending_reason.clear();
                 a.worker = worker;
                 a.reviewer = reviewer;
                 if a.stage == Stage::Planning {
                     a.stage = Stage::Work;
                 }
+            }
+            Action::KeepOpen {
+                id,
+                message_ts,
+                reason,
+            } => {
+                let a = self.tasks.get(&id).context("unknown assignment")?;
+                ensure!(
+                    self.next_member(a) == Some(sender) && sender != self.manager,
+                    "expected the assigned participant's report"
+                );
+                ensure!(
+                    !reason.trim().is_empty() && reason.len() <= 2000,
+                    "identify what is still missing"
+                );
+                let a = self.tasks.get_mut(&id).unwrap();
+                ensure!(
+                    message_ts
+                        .parse::<f64>()
+                        .is_ok_and(|t| t > a.last_report(sender)),
+                    "this report was already assessed"
+                );
+                a.record_report(sender, &message_ts);
+                a.pending_reason = reason;
             }
             Action::Submit {
                 id,
@@ -313,6 +365,8 @@ impl Group {
                 };
                 a.author = sender.into();
                 a.revision = revision;
+                a.record_report(sender, &message_ts);
+                a.pending_reason.clear();
                 a.evidence = cited(evidence, &message_ts);
                 a.findings.clear();
             }
@@ -337,6 +391,8 @@ impl Group {
                 );
                 ensure!(!findings.trim().is_empty(), "review evidence required");
                 a.stage = if accept { Stage::Accepted } else { Stage::Work };
+                a.record_report(sender, &message_ts);
+                a.pending_reason.clear();
                 a.findings = cited(findings, &message_ts);
             }
             Action::Close { outcome, evidence } | Action::CloseMergedPull { outcome, evidence } => {
