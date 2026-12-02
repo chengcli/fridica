@@ -343,7 +343,7 @@ strict versions, scoped authorization and durable no-replay receipts.
 
 Cross-account thread roles are off by default. Start each participating daemon with `fridica start --with-roles`. For a systemd user service, generate the unit with `fridica service-print --with-roles`. Ordinary Slack replies and worker delegation are available with the default startup.
 
-A coordinated Slack thread has one manager. Each participating Slack account holds one role in that thread and can hold a different role elsewhere. The starter's daemon records appointments, assignments, submissions and review decisions. It remains the authority when the manager changes.
+A coordinated Slack thread has one manager. Each participating Slack account holds one role in that thread and can hold a different role elsewhere. The starter’s daemon maintains the roster. The current manager tracks assignments and decides how ordinary thread replies affect progress.
 
 When a Slack app posts a plain, unedited message on behalf of the thread starter in a channel enabled for delegation, Fridica appoints the starter as manager if that role is empty. This works on the root message or a later post by the starter. A review request sent through Slack’s API can appoint the starter and invite the reviewers it @mentions in one message. The starter can also become manager before inviting anyone.
 
@@ -357,7 +357,7 @@ The manager moves branches, resolves rebase conflicts, marks PRs ready for revie
 
 A worker submits an artifact revision with evidence. When an assignment names a reviewer, the reviewer accepts that revision or requests a fix. Appointing a successor as manager transfers the outgoing manager into the successor's previous role (worker for a first appointment). The thread starter can issue an owner instruction to recover a stalled appointment.
 
-The starter keeps the authoritative tracker. Assignment briefs, findings and evidence go in the shared thread. Coordination DMs carry uncompressed routing, role and assignment metadata. Workers and reviewers receive updates about their own work; a successor manager receives the roster and assignment states. The initial roster confirms readiness. A committed assignment or review wakes the next participant immediately. The internal clock uses `state.project_review_interval_seconds` (900 by default) to retry missing deliveries and reconsider outstanding work. The starter can be offline during a submission. Its peers retain their requests for delivery when it returns.
+Role DMs handle enrollment, appointments, and the end of appointments when the manager closes the group. Work has no separate messaging protocol. Workers and reviewers reply in the Slack thread as usual. The manager reads their replies, checks the author and revision, and records the decision locally. A successor manager uses the existing conversation to reconstruct outstanding work. The internal clock uses `state.project_review_interval_seconds` (900 by default) to retry missing roster deliveries and monitor progress.
 
 On each interval the manager checks progress even while a worker or reviewer is busy. With GitHub context enabled, the manager checks PR links from the goal and the root message for changes to the head, base, CI and reviews. It can run an authorized rebase under its manager appointment and request re-review on the published head. A verified stale branch calls for action or a named person with a concrete next step.
 

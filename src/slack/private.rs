@@ -86,8 +86,8 @@ impl Private {
             .as_str()
             .filter(|s| slack_id(s, "D"))
             .ok_or(Failure::InvalidResponse)?;
-        let payload = serde_json::to_string(&packet.metadata(!p.after.is_empty()))
-            .map_err(|_| Failure::Configuration)?;
+        let payload =
+            serde_json::to_string(&packet.metadata()).map_err(|_| Failure::Configuration)?;
         let message = slack_message(channel, &payload);
         let sent = self.call("chat.postMessage", message).await?;
         if sent["channel"] != channel || !sent["ts"].as_str().is_some_and(super::ingress::timestamp)

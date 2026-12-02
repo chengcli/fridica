@@ -251,6 +251,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn manager_must_cite_the_assigned_reviewers_message_for_the_current_revision() {
+        let mut group = Group::new("UM", "Verify paper".into());
+        for action in [
+            json!({"op":"appoint","member":"UW","role":"worker"}),
+            json!({"op":"appoint","member":"UR","role":"reviewer"}),
+            json!({"op":"assign","id":"paper","worker":"UW","reviewer":"UR","brief":"Verify paper","dependencies":[]}),
+        ] {
+            group
+                .apply("UM", false, serde_json::from_value(action).unwrap())
+                .unwrap();
+        }
+        group
+            .apply(
+                "UW",
+                false,
+                serde_json::from_value(
+                    json!({"op":"submit","id":"paper","revision":"B","evidence":"delivered"}),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let r: ParentRequest = serde_json::from_value(json!({
+            "session":{"group":group,"group_ready":[]}, "inbox_id":1, "call":"decide",
+            "trigger":{}, "history":[{"ts":"10.1","sender":"UW","text":"Done"},
+                {"ts":"10.2","sender":"UR","text":"I approve revision B"}], "obligations":[], "errors":[]
+        })).unwrap();
+        let review = |owner: &str, ts: &str, revision: &str| {
+            super::super::validate_action(
+                &json!({"group_action":{
+                    "op":"review","id":"paper","message_ts":ts,"revision":revision,"accept":true,"findings":"approved"
+                }}),
+                &r,
+                owner,
+            )
+        };
+        assert!(review("UM", "10.2", "B").is_ok());
+        assert!(review("UM", "10.1", "B").is_err());
+        assert!(review("UM", "10.2", "A").is_err());
+        assert!(review("UM", "99.9", "B").is_err());
+        assert!(review("UR", "10.2", "B").is_err());
+    }
+
+    #[test]
     fn a_clock_turn_cannot_silently_idle_on_a_verified_branch_problem() {
         let url = "https://github.com/o/r/pull/392";
         let mut r: ParentRequest = serde_json::from_value(json!({

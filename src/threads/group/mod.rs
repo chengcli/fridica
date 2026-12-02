@@ -1,5 +1,5 @@
-//! A thread's starter owns its state. Replicas receive numbered snapshots and
-//! submit conditional transitions. State and outgoing requests commit together.
+//! The starter owns the shared roster. The appointed manager tracks work locally
+//! from ordinary messages in the thread.
 mod enrollment;
 pub(super) mod manager;
 pub(crate) use enrollment::{observe_message, Enrollment};
@@ -37,6 +37,8 @@ pub(crate) struct Local {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     followup_at: BTreeMap<String, f64>,
     goal: String,
+    #[serde(default)]
+    roster_version: Option<u64>,
     /// First global version for which each recipient's current view is valid.
     #[serde(default)]
     peer_versions: BTreeMap<String, u64>,
@@ -53,8 +55,12 @@ impl Local {
         if context["role_state"].is_null() {
             return Ok(Self::default());
         }
-        serde_json::from_value(context["role_state"][0].clone())
-            .context("invalid stored thread group")
+        let mut local: Self = serde_json::from_value(context["role_state"][0].clone())
+            .context("invalid stored thread group")?;
+        local.pending.retain(
+            |_, p| !matches!(&p.body, Body::Request {action, ..} if !action.changes_roster()),
+        );
+        Ok(local)
     }
     fn save(&self, u: &mut dyn Unit, thread: &str) -> Result<()> {
         // Arrays replace atomically under SQLite json_patch, including removed keys.
@@ -68,11 +74,6 @@ impl Local {
             to: to.into(),
             body,
         };
-        if let Body::Request { action, .. } = &p.body {
-            if let Some(text) = action.thread_note() {
-                wire::thread_note(c, &p.id, &text)?;
-            }
-        }
         wire::queue(c, &p)?;
         self.pending.insert(p.id.clone(), p);
         Ok(())
@@ -85,7 +86,10 @@ impl Local {
                 || (self.authority == c.config.owner.slack_user
                     && self.group.is_none()
                     && (self.manager_pending || !self.ready.is_empty()))
-                || self.group.as_ref().is_some_and(|g| !g.closed))
+                || self
+                    .group
+                    .as_ref()
+                    .is_some_and(|g| !g.closed && g.manager == c.config.owner.slack_user))
         {
             let id = format!("{TIMER}{}", uuid::Uuid::new_v4());
             c.u.open_asks(
@@ -107,18 +111,20 @@ impl Local {
     }
     fn refresh_roster(&mut self, c: &mut ContextTx) -> Result<()> {
         if let Some(mut g) = self.group.clone().filter(|g| !g.closed) {
+            self.peer_versions.remove(&g.manager);
             g.version += 1;
             self.update(c, g)?;
         }
         Ok(())
     }
     fn update(&mut self, c: &mut ContextTx, g: Group) -> Result<()> {
-        self.update_with_result(c, g, None)
+        self.apply_update(c, g, true, None)
     }
-    fn update_with_result(
+    fn apply_update(
         &mut self,
         c: &mut ContextTx,
         mut g: Group,
+        share_roster: bool,
         result_recipient: Option<&str>,
     ) -> Result<()> {
         let user = &c.config.owner.slack_user;
@@ -138,6 +144,10 @@ impl Local {
             g.role_unavailable.clone_from(&self.unavailable);
         } else {
             self.unavailable.clone_from(&g.role_unavailable);
+        }
+        if g.manager != *user {
+            g.tasks.clear();
+            g.project_criteria.clear();
         }
         let after = g.actions_for(user);
         self.followup_at.retain(|id, _| {
@@ -173,11 +183,10 @@ impl Local {
                 .is_some_and(|old| !g.role_unavailable.is_subset(&old.role_unavailable));
             wake(c, &g, timeout, BTreeMap::new())?;
         }
-        if self.authority == *user {
+        if share_roster && self.authority == *user {
             for peer in &self.ready.clone() {
                 let view = g.for_peer(peer);
                 if self.peer_versions.contains_key(peer)
-                    && peer != &g.manager
                     && self.group.as_ref().is_some_and(|old| {
                         let mut before = old.for_peer(peer);
                         before.version = view.version;
@@ -425,25 +434,22 @@ pub(crate) fn tick(c: &mut ContextTx, id: &str) -> Result<()> {
     }
     if let Some(g) = &l.group {
         let manager = !g.closed && g.manager == c.config.owner.slack_user;
-        if (manager || !g.actions_for(&c.config.owner.slack_user).is_empty())
+        if manager
             && !l
                 .pending
                 .values()
                 .any(|p| matches!(p.body, Body::Request { .. }))
-            && (manager || !c.u.jobs_running(c.thread)?)
         {
             let mut due = BTreeMap::new();
-            if manager {
-                let interval = f64::from(c.config.state.project_review_interval_seconds);
-                for (id, task) in &g.tasks {
-                    let Some(assignee) = g.next_member(task).filter(|m| *m != g.manager) else {
-                        continue;
-                    };
-                    let next = l.followup_at.entry(id.clone()).or_insert(c.now + interval);
-                    if *next <= c.now {
-                        due.insert(id.as_str(), assignee);
-                        *next = c.now + 2. * interval;
-                    }
+            let interval = f64::from(c.config.state.project_review_interval_seconds);
+            for (id, task) in &g.tasks {
+                let Some(assignee) = g.next_member(task).filter(|m| *m != g.manager) else {
+                    continue;
+                };
+                let next = l.followup_at.entry(id.clone()).or_insert(c.now + interval);
+                if *next <= c.now {
+                    due.insert(id.as_str(), assignee);
+                    *next = c.now + 2. * interval;
                 }
             }
             wake(c, g, true, due)?;
@@ -557,16 +563,12 @@ pub(crate) fn propose(c: &mut ContextTx, r: &ParentRequest, a: Action) -> Result
     );
     let sender = c.config.owner.slack_user.clone();
     let owner_override = sender == l.authority && r.trigger["kind"] == "owner_instruction";
-    let next = verify(g, &sender, owner_override, &l.ready, &a)?;
-    if sender == l.authority {
-        if let Some(text) = a.thread_note() {
-            // Local assignments are visible to their recipients in this thread.
-            // Closures already receive an outcome post through the manager.
-            if !matches!(a, Action::CloseMergedPull { .. }) {
-                wire::thread_note(c, &uuid::Uuid::new_v4().to_string(), &text)?;
-            }
-        }
-        l.update(c, next)?
+    let author = observed_author(g, r, &sender, &a)?;
+    let next = verify(g, author, owner_override, &l.ready, &a)?;
+    if !a.changes_roster() {
+        l.apply_update(c, next, false, None)?;
+    } else if sender == l.authority {
+        l.update(c, next)?;
     } else {
         ensure!(
             !l.pending
@@ -579,7 +581,7 @@ pub(crate) fn propose(c: &mut ContextTx, r: &ParentRequest, a: Action) -> Result
             c,
             &authority,
             Body::Request {
-                version: g.version,
+                version: l.roster_version.unwrap_or(g.version),
                 action: a,
             },
         )?;
@@ -601,10 +603,13 @@ pub(crate) fn schema(schema: &mut Value) {
             json!({"id":s,"worker":s,"reviewer":nullable,"brief":s,"dependencies":{"type":"array","items":s}}),
         ),
         ("reassign", json!({"id":s,"worker":s,"reviewer":nullable})),
-        ("submit", json!({"id":s,"revision":s,"evidence":s})),
+        (
+            "submit",
+            json!({"message_ts":s,"id":s,"revision":s,"evidence":s}),
+        ),
         (
             "review",
-            json!({"id":s,"revision":s,"accept":{"type":"boolean"},"findings":s}),
+            json!({"message_ts":s,"id":s,"revision":s,"accept":{"type":"boolean"},"findings":s}),
         ),
         (
             "close",
@@ -623,6 +628,35 @@ pub(crate) fn schema(schema: &mut Value) {
         .as_array_mut()
         .unwrap()
         .push(json!("group_action"));
+}
+// Only the manager interprets ordinary replies. Bind its decision to the
+// actual sender in this thread; the model cannot supply an author's identity.
+fn observed_author<'a>(
+    g: &Group,
+    r: &'a ParentRequest,
+    owner: &'a str,
+    action: &Action,
+) -> Result<&'a str> {
+    let ts = match action {
+        Action::Submit { message_ts, .. } | Action::Review { message_ts, .. } => message_ts,
+        _ => return Ok(owner),
+    };
+    ensure!(
+        owner == g.manager,
+        "the manager records progress from thread messages"
+    );
+    ensure!(!ts.is_empty(), "cite the thread message timestamp");
+    r.history
+        .iter()
+        .chain(std::iter::once(&r.trigger["message"]))
+        .find(|m| {
+            m["ts"] == ts.as_str()
+                && m["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty())
+        })
+        .and_then(|m| m["sender"].as_str())
+        .context("missing thread evidence")
 }
 pub(crate) fn validate_action(
     raw: &Value,
@@ -645,7 +679,7 @@ pub(crate) fn validate_action(
     let action = manager::verify_close(serde_json::from_value(a.clone())?, r)?;
     verify(
         &g,
-        owner,
+        observed_author(&g, r, owner, &action)?,
         r.session["group_authority"] == owner && r.trigger["kind"] == "owner_instruction",
         &ready,
         &action,

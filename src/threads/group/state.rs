@@ -65,11 +65,15 @@ pub enum Action {
         reviewer: Option<String>,
     },
     Submit {
+        #[serde(default)]
+        message_ts: String,
         id: String,
         revision: String,
         evidence: String,
     },
     Review {
+        #[serde(default)]
+        message_ts: String,
         id: String,
         revision: String,
         accept: bool,
@@ -88,47 +92,18 @@ pub enum Action {
     },
 }
 impl Action {
-    /// Keep human work in the originating thread. The request carries only its reference.
-    pub(super) fn thread_note(&self) -> Option<String> {
-        match self {
-            Self::Assign {
-                id, worker, brief, ..
-            } => Some(format!("Assignment {id} for <@{worker}>\n{brief}")),
-            Self::Submit {
-                id,
-                revision,
-                evidence,
-            } => Some(format!("Submission for {id} at {revision}\n{evidence}")),
-            Self::Review {
-                id,
-                revision,
-                accept,
-                findings,
-            } => Some(format!(
-                "Review of {id} at {revision} ({})\n{findings}",
-                if *accept {
-                    "accepted"
-                } else {
-                    "changes requested"
-                }
-            )),
-            Self::Close { outcome, evidence } | Self::CloseMergedPull { outcome, evidence } => {
-                Some(format!("{outcome}\n{evidence}"))
-            }
-            _ => None,
-        }
+    pub(super) fn changes_roster(&self) -> bool {
+        matches!(
+            self,
+            Self::Appoint { .. } | Self::Close { .. } | Self::CloseMergedPull { .. }
+        )
     }
-    pub(super) fn reference_details(&mut self, reference: &str) {
-        match self {
-            Self::Assign { brief, .. } => *brief = reference.into(),
-            Self::Submit { evidence, .. } => *evidence = reference.into(),
-            Self::Review { findings, .. } => *findings = reference.into(),
-            Self::Close { outcome, evidence } | Self::CloseMergedPull { outcome, evidence } => {
-                *outcome = reference.into();
-                *evidence = reference.into();
-            }
-            _ => {}
-        }
+}
+fn cited(text: String, message_ts: &str) -> String {
+    if message_ts.is_empty() {
+        text
+    } else {
+        format!("{text} (thread message {message_ts})")
     }
 }
 impl Group {
@@ -151,42 +126,16 @@ impl Group {
             closure_evidence: String::new(),
         }
     }
-    /// Only assignments the peer owns or reviews affect its local work. A
-    /// transferred manager also needs the roster and all assignment stages.
     pub(super) fn for_peer(&self, peer: &str) -> Self {
         let mut view = self.clone();
+        view.tasks.clear();
         view.goal.clear();
         view.project_criteria.clear();
         view.closure_evidence.clear();
-        let manager = peer == self.manager;
-        if !manager {
+        if peer != self.manager {
             view.role_unavailable.clear();
-            view.tasks
-                .retain(|_, a| a.worker == peer || a.reviewer.as_deref() == Some(peer));
-            view.members.retain(|member, _| {
-                member == peer
-                    || member == &self.manager
-                    || view
-                        .tasks
-                        .values()
-                        .any(|a| a.worker == *member || a.reviewer.as_ref() == Some(member))
-            });
-        }
-        for a in view.tasks.values_mut() {
-            a.brief.clear();
-            a.evidence.clear();
-            a.findings.clear();
-            if !manager {
-                a.backups.clear();
-                // An unmet dependency may belong to someone else. Keep its ID
-                // until accepted; absence from this view then correctly blocks work.
-                a.dependencies.retain(|id| {
-                    !self
-                        .tasks
-                        .get(id)
-                        .is_some_and(|d| d.stage == Stage::Accepted)
-                });
-            }
+            view.members
+                .retain(|id, _| id == peer || id == &self.manager);
         }
         view
     }
@@ -339,6 +288,7 @@ impl Group {
                 id,
                 revision,
                 evidence,
+                message_ts,
             } => {
                 let a = self.tasks.get(&id).context("unknown assignment")?;
                 ensure!(
@@ -363,7 +313,7 @@ impl Group {
                 };
                 a.author = sender.into();
                 a.revision = revision;
-                a.evidence = evidence;
+                a.evidence = cited(evidence, &message_ts);
                 a.findings.clear();
             }
             Action::Review {
@@ -371,6 +321,7 @@ impl Group {
                 revision,
                 accept,
                 findings,
+                message_ts,
             } => {
                 ensure!(
                     self.has(sender, Role::Reviewer),
@@ -386,7 +337,7 @@ impl Group {
                 );
                 ensure!(!findings.trim().is_empty(), "review evidence required");
                 a.stage = if accept { Stage::Accepted } else { Stage::Work };
-                a.findings = findings;
+                a.findings = cited(findings, &message_ts);
             }
             Action::Close { outcome, evidence } | Action::CloseMergedPull { outcome, evidence } => {
                 ensure!(
@@ -445,8 +396,7 @@ mod tests {
         assert_eq!(before, after);
         let worker = group.for_peer("UB");
         assert!(worker.goal.is_empty());
-        assert!(worker.tasks["other"].brief.is_empty());
-        assert_eq!(worker.tasks["other"].stage, Stage::Work);
+        assert!(worker.tasks.is_empty());
         assert_eq!(group.tasks["other"].brief, "scientific manuscript");
     }
 

@@ -130,8 +130,14 @@ impl<D: Delivery> Dispatcher<D> {
                         } else {
                             None
                         };
-                        let obsolete = private_call.is_some()
-                            && (!with_roles || !super::group::wire::deliverable(u, &post.post)?);
+                        let obsolete = post
+                            .post
+                            .meta
+                            .as_ref()
+                            .is_some_and(|m| m["kind"] == "role_thread_note")
+                            || private_call.is_some()
+                                && (!with_roles
+                                    || !super::group::wire::deliverable(u, &post.post)?);
                         Ok(Some((post, private_call, obsolete)))
                     })
                     .await?

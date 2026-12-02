@@ -135,7 +135,7 @@ pub(crate) struct Packet {
 }
 impl Packet {
     // Apply the same boundary to durable packets created by earlier versions.
-    pub(crate) fn metadata(mut self, has_thread_note: bool) -> Self {
+    pub(crate) fn metadata(mut self) -> Self {
         match &mut self.body {
             Body::Snapshot { group, ready } => {
                 if group.manager != self.to {
@@ -144,35 +144,18 @@ impl Packet {
                 *group = group.for_peer(&self.to);
             }
             Body::Result { group, .. } => *group = group.for_peer(&self.to),
-            Body::Request { action, .. } => {
-                // Old pending requests may already have a receipt. They can fetch
-                // that receipt without publishing their previously private prose.
-                let reference = if has_thread_note {
-                    format!("Thread note {}", self.id)
-                } else {
-                    String::new()
-                };
-                action.reference_details(&reference)
+            Body::Request {
+                action:
+                    Action::Close { outcome, evidence } | Action::CloseMergedPull { outcome, evidence },
+                ..
+            } => {
+                *outcome = "Appointments ended".into();
+                *evidence = "Verified by the appointed manager".into();
             }
             _ => {}
         }
         self
     }
-}
-pub(super) fn thread_note(c: &mut ContextTx, id: &str, text: &str) -> Result<()> {
-    let thread: ThreadId = c.thread.parse().map_err(anyhow::Error::msg)?;
-    let key = format!("role-thread-note:{id}");
-    let mut post = crate::threads::posts::post(
-        key,
-        c.thread,
-        "notice",
-        &thread.channel.0,
-        Some(thread.root_ts.0),
-    );
-    post.text = format!("Thread note {id}\n{text}");
-    post.meta = Some(json!({"kind":"role_thread_note"}));
-    c.u.queue_post(&post, c.now)?;
-    Ok(())
 }
 pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
     ensure!(
@@ -186,18 +169,8 @@ pub(super) fn queue(c: &mut ContextTx, p: &Packet) -> Result<()> {
         &p.to,
         None,
     );
-    if matches!(p.body, Body::Request { .. }) {
-        let key = format!("role-thread-note:{}", p.id);
-        if c.u
-            .thread_posts(c.thread)?
-            .iter()
-            .any(|row| row.idem_key == key)
-        {
-            post.after = key;
-        }
-    }
     post.meta = Some(json!({"kind":"role_dm"}));
-    post.text = serde_json::to_string(&p.clone().metadata(!post.after.is_empty()))?;
+    post.text = serde_json::to_string(&p.clone().metadata())?;
     ensure!(
         post.text.len() <= MAX_PACKET_BYTES,
         "private control exceeds Slack limit"
@@ -240,6 +213,38 @@ pub(crate) fn decode(config: &Config, payload: &Value) -> Option<(String, Packet
         return None;
     }
     Some((sender.to_owned(), p))
+}
+// The manager's work and the starter's roster advance independently.
+fn receive_roster(
+    c: &mut ContextTx,
+    l: &mut Local,
+    incoming: Group,
+    ready: Option<BTreeSet<String>>,
+) -> Result<()> {
+    let version = l
+        .roster_version
+        .or_else(|| l.group.as_ref().map(|g| g.version));
+    if version.is_some_and(|v| incoming.version < v) {
+        return Ok(());
+    }
+    if let Some(ready) = ready {
+        l.ready = ready;
+    }
+    if version == Some(incoming.version) {
+        return Ok(());
+    }
+    l.roster_version = Some(incoming.version);
+    let owner = &c.config.owner.slack_user;
+    let mut roster = incoming.for_peer(owner);
+    if let Some(old) = &l.group {
+        roster.version = roster.version.max(old.version + 1);
+        if old.manager == *owner && roster.manager == *owner {
+            roster.tasks.clone_from(&old.tasks);
+            roster.project_criteria.clone_from(&old.project_criteria);
+            roster.goal.clone_from(&old.goal);
+        }
+    }
+    l.update(c, roster)
 }
 pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> {
     let Some(view) = c.u.thread(c.thread)? else {
@@ -310,14 +315,12 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                 l.pending
                     .retain(|_, p| !(p.to == sender && matches!(p.body, Body::Ready)));
             }
-            if l.group.as_ref().is_none_or(|old| old.version <= g.version) {
-                l.ready = ready;
-            }
-            if l.group.as_ref().is_none_or(|old| old.version < g.version) {
-                l.update(c, g)?;
-            }
+            receive_roster(c, &mut l, g, Some(ready))?;
         }
         Body::Request { version, action } if owner == l.authority && l.ready.contains(sender) => {
+            if !action.changes_roster() {
+                return l.clock(c);
+            }
             // An older manager can send an ordinary close after reviews arrive.
             // PR trackers require the verified merge action from the manager host.
             let ordinary_pr_close = matches!(action, Action::Close { .. })
@@ -334,7 +337,7 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                 && version >= l.peer_versions.get(sender).copied().unwrap_or(g.version)
             {
                 if let Ok(next) = verify(g, sender, false, &l.ready, &action) {
-                    l.update_with_result(c, next, Some(sender))?;
+                    l.apply_update(c, next, true, Some(sender))?;
                     true
                 } else {
                     false
@@ -368,12 +371,22 @@ pub(crate) fn receive(c: &mut ContextTx, sender: &str, p: Packet) -> Result<()> 
                 .get(&request)
                 .is_some_and(|p| p.to == sender && matches!(p.body, Body::Request { .. }))
             {
-                l.pending.remove(&request);
-                if l.group
-                    .as_ref()
-                    .is_none_or(|old| old.version < group.version)
+                let pending = l.pending.remove(&request).unwrap();
+                receive_roster(c, &mut l, group, None)?;
+                if let Some(g) = l
+                    .group
+                    .as_mut()
+                    .filter(|g| accepted && g.closed && g.manager == owner)
                 {
-                    l.update(c, group)?;
+                    if let Body::Request {
+                        action:
+                            Action::Close { outcome, evidence }
+                            | Action::CloseMergedPull { outcome, evidence },
+                        ..
+                    } = pending.body
+                    {
+                        g.closure_evidence = format!("{outcome}\n{evidence}");
+                    }
                 }
                 if let Some(g) = l
                     .group
@@ -426,26 +439,29 @@ pub(crate) fn deliverable(u: &mut dyn Unit, post: &fridica_core::delivery::Post)
         return Ok(false);
     };
     let l = Local::load(u, &post.session_id)?;
-    Ok(thread.control == "active"
-        && thread.driver != "external"
-        && packet.thread == post.session_id
-        && packet.to == post.channel
-        && l.epoch == packet.epoch
-        && match packet.body {
-            Body::Hello => {
-                l.invited.contains(&packet.to)
-                    && !l.ready.contains(&packet.to)
-                    && l.group.as_ref().is_none_or(|g| !g.closed)
-            }
-            Body::Result { .. } => l.ready.contains(&packet.to),
-            Body::Snapshot { .. } => {
-                l.ready.contains(&packet.to) && l.pending.contains_key(&packet.id)
-            }
-            Body::Request { .. } | Body::Ready => {
-                packet.to == l.authority && l.pending.contains_key(&packet.id)
-            }
-            Body::Ack(_) => packet.to == l.authority || l.invited.contains(&packet.to),
-        })
+    Ok(
+        !matches!(&packet.body, Body::Request {action, ..} if !action.changes_roster())
+            && thread.control == "active"
+            && thread.driver != "external"
+            && packet.thread == post.session_id
+            && packet.to == post.channel
+            && l.epoch == packet.epoch
+            && match packet.body {
+                Body::Hello => {
+                    l.invited.contains(&packet.to)
+                        && !l.ready.contains(&packet.to)
+                        && l.group.as_ref().is_none_or(|g| !g.closed)
+                }
+                Body::Result { .. } => l.ready.contains(&packet.to),
+                Body::Snapshot { .. } => {
+                    l.ready.contains(&packet.to) && l.pending.contains_key(&packet.id)
+                }
+                Body::Request { .. } | Body::Ready => {
+                    packet.to == l.authority && l.pending.contains_key(&packet.id)
+                }
+                Body::Ack(_) => packet.to == l.authority || l.invited.contains(&packet.to),
+            },
+    )
 }
 
 /// Seal the delivery ledger without inserting a private control into channel message history.
@@ -485,34 +501,6 @@ pub(crate) fn confirm_delivery(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
-
-    #[test]
-    fn pending_request_references_only_an_existing_thread_note() {
-        let packet = Packet {
-            epoch: "epoch".into(),
-            thread: "thread".into(),
-            id: "request-id".into(),
-            to: "UPEER".into(),
-            body: Body::Request {
-                version: 1,
-                action: Action::Submit {
-                    id: "task".into(),
-                    revision: "revision".into(),
-                    evidence: "private legacy evidence".into(),
-                },
-            },
-        };
-        for (exists, expected) in [(false, ""), (true, "Thread note request-id")] {
-            let Body::Request {
-                action: Action::Submit { evidence, .. },
-                ..
-            } = packet.clone().metadata(exists).body
-            else {
-                panic!("expected submission")
-            };
-            assert_eq!(evidence, expected);
-        }
-    }
 
     #[test]
     fn one_slack_event_round_trips_small_and_maximum_role_packets() {
