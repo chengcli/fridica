@@ -43,10 +43,7 @@ impl Service {
                 .is_some_and(|m| matches!(m.transport.as_str(), "local" | "ssh"))
             && policy.fetch_repos.is_empty()
             && match self {
-                Self::Jira => {
-                    matches!(policy.mode.as_str(), "write" | "full")
-                        && allows_host(policy, "mcp.atlassian.com")
-                }
+                Self::Jira => allows_host(policy, "mcp.atlassian.com"),
                 Self::Alphaxiv => allows_host(policy, "api.alphaxiv.org"),
                 // ADS also exposes tools that modify the owner's libraries.
                 Self::Scix => {
@@ -106,6 +103,9 @@ impl Service {
             Self::Overleaf => fridica_agent::overleaf::overleaf("fridica"),
         };
         server.args = vec![format!("{}-mcp", self.name())];
+        if matches!(self, Self::Jira) && policy.mode == "read-only" {
+            restrict_jira(&mut server);
+        }
         if matches!(self, Self::Overleaf) && policy.mode == "write" {
             server
                 .args
@@ -127,6 +127,14 @@ impl Service {
         }
         Some(server)
     }
+}
+
+pub(crate) fn restrict_jira(server: &mut McpServer) {
+    server.args = vec!["jira-mcp".into(), "--read-only".into()];
+    server.env_vars = vec![
+        fridica_agent::jira::READ_TOKEN_ENV.into(),
+        fridica_agent::jira::EMAIL_ENV.into(),
+    ];
 }
 
 fn allows_host(policy: &Policy, host: &str) -> bool {

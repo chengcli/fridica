@@ -13,6 +13,7 @@ Install Fridica in a Python 3.11+ virtual environment with `python -m pip instal
 | GitHub daemon reader (optional) | `fridica secret set github/read-prs` | Uses existing `gh` credentials when no reader keyring entry is configured |
 | GitHub worker MCP | `fridica secret set github/mcp-token` | `GH_TOKEN` or `GITHUB_TOKEN` |
 | Jira MCP | `fridica secret set jira/token` | `ATLASSIAN_MCP_TOKEN` |
+| Jira MCP reader | `fridica secret set jira/read-token` | `ATLASSIAN_MCP_READ_TOKEN` |
 | alphaXiv MCP | `fridica secret set alphaxiv/token` | `ALPHAXIV_TOKEN` |
 | NASA ADS (SciX) MCP | `fridica secret set ads/token` | `ADS_TOKEN` |
 | Overleaf Git mode | `fridica secret set overleaf/git-token` | `OVERLEAF_GIT_TOKEN` |
@@ -251,7 +252,9 @@ Customize the owner's voice and delegation rules in `contract.md` beside the con
 
 ### Track a project in Jira
 
-Set `[jira].enabled = true` and allow `mcp.atlassian.com` on a writable local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` or store the token with `fridica secret set jira/token`. To copy it to an SSH worker, run `fridica secret copy user@host jira/token`. The bridge reads the execution account’s keyring if the environment token is empty. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
+For thread jobs, the root Slack message identifies the one owner whose Fridica can write Jira. Other owners and threads with an unknown root get the read-only MCP catalog on Jira-enabled placements. Configure a separate Atlassian credential with read-only Jira permissions using `fridica secret set jira/read-token` or `ATLASSIAN_MCP_READ_TOKEN`. The reader bridge requires that credential. Install the updated Fridica on SSH workers as well. This controls Fridica job launches; Jira account permissions and independent user sessions are managed in Atlassian.
+
+Set `[jira].enabled = true` and allow `mcp.atlassian.com` on the intended local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` or store the token with `fridica secret set jira/token`. To copy it to an SSH worker, run `fridica secret copy user@host jira/token`. The bridge reads the execution account’s keyring if the environment token is empty. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
 
 In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira site and project, or give it an existing issue URL. Fridica tracks a campaign as one Jira sprint. Use an Epic for each large PR milestone and a standard Task under that Epic for each independently trackable finding, fix, or ruling. Include the Tasks in the campaign sprint. Link dependencies between milestones. It tracks a standalone task as an issue. The worker returns the confirmed sprint or issue link to the thread and reuses it for updates. Ask in that thread for current status or to link a prerequisite. Jira holds the assignments, links, evidence and workflow status. Updates follow requests and work results.
 

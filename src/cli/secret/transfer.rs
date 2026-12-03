@@ -200,11 +200,13 @@ mod tests {
                 "GITHUB_TOKEN",
                 "ADS_TOKEN",
                 "ATLASSIAN_MCP_TOKEN",
+                "ATLASSIAN_MCP_READ_TOKEN",
                 "PATH",
             ]
             .contains(&var)
         });
-        assert_eq!(names.len(), 3);
+        assert_eq!(names.len(), 4);
+        assert_eq!(names["fridica/jira/read-token"], "ATLASSIAN_MCP_READ_TOKEN");
         assert_eq!(names["fridica/jira/token"], "ATLASSIAN_MCP_TOKEN");
         assert_eq!(names["fridica/github/mcp-token"], "GH_TOKEN");
         assert_eq!(names["fridica/ads/token"], "ADS_TOKEN");

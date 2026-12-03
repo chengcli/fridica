@@ -252,7 +252,7 @@ fn write_mode_overleaf_confines_git_checkouts_to_the_assigned_directory() {
 }
 
 #[test]
-fn jira_requires_an_enabled_writable_network_placement() {
+fn jira_respects_network_and_read_only_placements() {
     use fridica::research::Service::Jira;
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
         .args(["jira-mcp", "--probe"])
@@ -274,7 +274,9 @@ fn jira_requires_an_enabled_writable_network_placement() {
     assert_eq!(server.env_vars, ["ATLASSIAN_MCP_TOKEN", "JIRA_EMAIL"]);
     assert!(!server.auto_approve);
     policy.mode = "read-only".into();
-    assert!(!Jira.available(&config, "local", &policy));
+    let reader = Jira.server(&config, "local", &policy).unwrap();
+    assert_eq!(reader.args, ["jira-mcp", "--read-only"]);
+    assert_eq!(reader.env_vars, ["ATLASSIAN_MCP_READ_TOKEN", "JIRA_EMAIL"]);
     policy.mode = "write".into();
     policy.fetch_repos.push("owner/project".into());
     assert!(!Jira.available(&config, "local", &policy));

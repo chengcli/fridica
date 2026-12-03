@@ -266,16 +266,33 @@ impl Supervisor {
             };
             let mut view = w.clone();
             view.slot = slot;
+            let jira_writer = if config.jira.enabled {
+                let session = j.session_id.clone();
+                let owner = config.owner.slack_user.clone();
+                let workspace = config.slack.workspace.clone();
+                self.store
+                    .transact(move |u| {
+                        let messages = u.thread_messages(&session, -1)?;
+                        Ok(owns_slack_root(&session, &workspace, &owner, &messages))
+                    })
+                    .await?
+            } else {
+                false
+            };
             let spec = make_spec(
                 &config,
                 &view,
                 &j.session_id,
                 crate::overleaf::worker::job_project(&j.brief),
+                jira_writer,
             )
             .and_then(|mut spec| {
                 spec.instructions = self.factory.instructions(&config, &view)?;
                 if spec.instructions.trim().is_empty() {
                     bail!("worker instructions are empty");
+                }
+                if spec.mcp_servers.iter().any(|s| s.name == "jira") && !jira_writer {
+                    spec.instructions.push_str("\nJira is read-only for this thread. Return evidence and proposed updates to the thread starter.");
                 }
                 Ok(spec)
             });
@@ -594,11 +611,31 @@ impl Supervisor {
         Ok(())
     }
 }
+fn owns_slack_root(
+    session: &str,
+    workspace: &str,
+    owner: &str,
+    messages: &[fridica_core::store::MessageView],
+) -> bool {
+    let parts: Vec<_> = session.split(':').collect();
+    let [team, _, ts] = parts.as_slice() else {
+        return false;
+    };
+    if *team != workspace {
+        return false;
+    }
+    let mut roots = messages
+        .iter()
+        .filter(|m| m.ts == *ts && m.thread_ts.is_none());
+    roots.next().is_some_and(|m| m.sender == owner) && roots.all(|m| m.sender == owner)
+}
+
 fn make_spec(
     config: &Config,
     w: &WorkerRecord,
     session_id: &str,
     project: Option<&str>,
+    jira_writer: bool,
 ) -> Result<WorkerSpec> {
     let m = config.machines.get(&w.machine).context("machine removed")?;
     if m.transport == "slurm" {
@@ -645,6 +682,11 @@ fn make_spec(
         excluded_env: config.secret_env().into_iter().map(str::to_owned).collect(),
         slot: w.slot,
     };
+    if !jira_writer {
+        if let Some(jira) = spec.mcp_servers.iter_mut().find(|s| s.name == "jira") {
+            crate::research::restrict_jira(jira);
+        }
+    }
     if let Some(server) = crate::overleaf::worker::server(config, &spec) {
         if let Some(builtin) = spec.mcp_servers.iter_mut().find(|s| s.name == "overleaf") {
             *builtin = server;
@@ -1081,4 +1123,30 @@ async fn record_close_failure(store: &impl Backend, worker_id: &str, now: f64) -
             Ok(())
         })
         .await
+}
+
+#[cfg(test)]
+mod jira_access_tests {
+    use super::owns_slack_root;
+    use fridica_core::store::MessageView;
+
+    #[test]
+    fn only_the_original_slack_author_can_write() {
+        let root = MessageView {
+            ts: "1.0".into(),
+            sender: "UOWNER".into(),
+            ..Default::default()
+        };
+        let reply = MessageView {
+            ts: "2.0".into(),
+            thread_ts: Some("1.0".into()),
+            sender: "UPEER".into(),
+            ..Default::default()
+        };
+        let thread = [reply.clone(), root];
+        assert!(owns_slack_root("T:C:1.0", "T", "UOWNER", &thread));
+        assert!(!owns_slack_root("T:C:1.0", "T", "UPEER", &thread));
+        assert!(!owns_slack_root("T:C:1.0", "T", "UPEER", &[reply]));
+        assert!(!owns_slack_root("T:C:1.0", "OTHER", "UOWNER", &thread));
+    }
 }
