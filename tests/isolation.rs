@@ -403,15 +403,31 @@ async fn system_launcher_applies_isolation_only_to_confined_local_workers() {
         String::from_utf8_lossy(&result.stderr)
     );
     spec.workspace.policy.gpu_confine = Some(false);
-    let launch = launcher.launch(&spec, vec!["/bin/true".into()]).unwrap();
-    // Unconfined launches still strip an unauthorized native session.
-    assert_eq!(
-        launch.argv,
-        vec!["/usr/bin/env", "-u", "OVERLEAF_NATIVE_SESSION", "/bin/true"]
-    );
+    let mut launch = launcher.launch(&spec, vec!["/usr/bin/env".into()]).unwrap();
     assert!(!launch
         .env
         .contains_key(std::ffi::OsStr::new("FRIDICA_MCP_KEY")));
+    // Simulate credentials introduced by the execution environment after launch preparation.
+    for name in [
+        "ATLASSIAN_MCP_TOKEN",
+        "ATLASSIAN_MCP_READ_TOKEN",
+        "OVERLEAF_NATIVE_SESSION",
+    ] {
+        launch.env.insert(name.into(), "fixture".into());
+    }
+    launch
+        .env
+        .insert("VISIBLE_CONTROL".into(), "present".into());
+    let result = process::run_once(launch, vec![], Duration::from_secs(5), 4096)
+        .await
+        .unwrap();
+    assert_eq!(result.returncode, 0);
+    let output = std::str::from_utf8(&result.stdout).unwrap();
+    assert!(output.lines().any(|line| line == "VISIBLE_CONTROL=present"));
+    assert!(!output.lines().any(|line| matches!(
+        line.split_once('=').map(|(name, _)| name),
+        Some("ATLASSIAN_MCP_TOKEN" | "ATLASSIAN_MCP_READ_TOKEN" | "OVERLEAF_NATIVE_SESSION")
+    )));
 }
 
 #[cfg(target_os = "linux")]
