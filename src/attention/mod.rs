@@ -34,6 +34,11 @@ fn socket_source() -> String {
     "socket".into()
 }
 impl Message {
+    pub(crate) fn instruction_body(&self) -> Option<&str> {
+        let rest = self.text.trim_start().strip_prefix("!f")?;
+        (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+    }
+
     pub fn session_id(&self) -> String {
         format!(
             "{}:{}:{}",
@@ -82,6 +87,11 @@ pub(crate) fn intake_tx(
 ) -> Result<Option<i64>> {
     if !now.is_finite() || !grace.is_finite() || grace <= 0. {
         bail!("invalid intake time or grace");
+    }
+    // Another account's command must not enter this parent's thread context,
+    // even when the command mentions our owner or arrives through catch-up.
+    if msg.sender != owner && msg.instruction_body().is_some() {
+        return Ok(None);
     }
     msg.session_id()
         .parse::<ThreadId>()

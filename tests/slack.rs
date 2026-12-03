@@ -122,7 +122,7 @@ async fn owner_prefix_instructs_the_addressed_thread_once() {
         }
     }
     for (index, (user, text, extra)) in [
-        ("UALICE", "!f peer", json!({})),
+        ("UALICE", " !f\ttrack this thread <@UOWNER>", json!({})),
         ("UOWNER", "!foo near miss", json!({})),
         ("UOWNER", "!f ", json!({})),
         ("UOWNER", "!f bot", json!({"bot_id":"B1"})),
@@ -155,7 +155,32 @@ async fn owner_prefix_instructs_the_addressed_thread_once() {
             ("TTEAM:CROOM:100.1".into(), "Inspect the TeX file".into()),
         ]
     );
-    assert_eq!(h.count("thread_inbox").await, 7);
+    assert_eq!(h.count("thread_inbox").await, 6);
+    assert_eq!(h.count("messages WHERE sender='UALICE'").await, 0);
+    assert_eq!(h.count("obligations WHERE kind='mention'").await, 0);
+}
+
+#[tokio::test]
+async fn catchup_ignores_other_accounts_commands_but_keeps_ordinary_mentions() {
+    let h = Harness::new().await;
+    h.clock.set(110.);
+    let history = Arc::new(FakeHistory::default());
+    history.responses.lock().unwrap().push_back(Ok(json!({
+        "ok": true,
+        "messages": [
+            payload("100.1", "!f track this thread <@UOWNER>")["event"],
+            payload("101.1", "!foo <@UOWNER> help")["event"],
+        ]
+    })));
+    Catchup::new(h.receiver.clone(), history, Duration::from_secs(1))
+        .unwrap()
+        .run(60., None)
+        .await
+        .unwrap();
+    assert_eq!(h.count("messages WHERE ts='100.1'").await, 0);
+    assert_eq!(h.count("messages WHERE ts='101.1'").await, 1);
+    assert_eq!(h.count("thread_inbox").await, 1);
+    assert_eq!(h.count("obligations WHERE kind='mention'").await, 1);
 }
 
 #[tokio::test]

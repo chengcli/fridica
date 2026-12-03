@@ -241,7 +241,7 @@ fridica start
 
 ## In Slack
 
-From your configured Slack owner account, send `!f <instruction>` in a configured channel to start a thread, or reply with it to instruct an existing thread. For example, send `!f Use the project workspace to inspect <Overleaf project URL> and identify the main TeX file.`
+From your configured Slack owner account, send `!f <instruction>` in a configured channel to start a thread, or reply with it to instruct an existing thread. Daemons configured for other Slack accounts ignore your `!f` messages, including commands that @mention their owners. For example, send `!f Use the project workspace to inspect <Overleaf project URL> and identify the main TeX file.`
 
 Other channel members can mention the owner and ask for work in a named workspace. For the example workspace above, ask “Run the tests in the project workspace and summarize the failures.” Reply in the same thread to refine the request. The parent can reuse a worker, delegate to several machines, or ask for clarification. Set `[slack].general_messages = false` to turn off unsolicited participation in general conversation.
 

@@ -105,9 +105,10 @@ impl Receiver {
         {
             return None;
         }
-        let (prefix, body) = msg.text.trim().split_once(char::is_whitespace)?;
-        let body = body.trim();
-        (prefix == "!f" && (1..=4000).contains(&body.chars().count())).then(|| body.to_owned())
+        let body = msg.instruction_body()?;
+        (1..=4000)
+            .contains(&body.chars().count())
+            .then(|| body.to_owned())
     }
     pub(crate) fn scoped(&self, payload: &serde_json::Value) -> bool {
         payload["team_id"] == self.config.slack.workspace
