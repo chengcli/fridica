@@ -250,3 +250,35 @@ fn write_mode_overleaf_confines_git_checkouts_to_the_assigned_directory() {
     assert_eq!(rows[1]["result"]["isError"], true, "{rows:?}");
     assert!(!outside.join("paper").exists());
 }
+
+#[test]
+fn jira_requires_an_enabled_writable_network_placement() {
+    use fridica::research::Service::Jira;
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
+        .args(["jira-mcp", "--probe"])
+        .env("ATLASSIAN_MCP_TOKEN", "invalid fixture")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("valid Atlassian API token"));
+    let mut config = config();
+    let mut policy = config.machines.get("local").unwrap().workspaces[0]
+        .policy
+        .clone();
+    policy.network = vec!["mcp.atlassian.com".into()];
+    assert!(!Jira.available(&config, "local", &policy));
+    config.jira.enabled = true;
+    let server = Jira.server(&config, "local", &policy).unwrap();
+    assert_eq!(server.name, "jira");
+    assert_eq!(server.args, ["jira-mcp"]);
+    assert_eq!(server.env_vars, ["ATLASSIAN_MCP_TOKEN", "JIRA_EMAIL"]);
+    assert!(!server.auto_approve);
+    policy.mode = "read-only".into();
+    assert!(!Jira.available(&config, "local", &policy));
+    policy.mode = "write".into();
+    policy.fetch_repos.push("owner/project".into());
+    assert!(!Jira.available(&config, "local", &policy));
+    policy.fetch_repos.clear();
+    policy.network.clear();
+    assert!(!Jira.available(&config, "local", &policy));
+}

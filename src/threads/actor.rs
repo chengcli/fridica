@@ -39,8 +39,6 @@ enum Quiet {
     },
     /// A worker's progress note goes to the thread as a notice.
     Progress,
-    /// A linked job finished while its joined group is still running.
-    ProjectChange,
     /// The thread's external driver acts on it.
     External,
     /// A kind this daemon does not know: kept, and looked at again later.
@@ -67,37 +65,6 @@ enum Gate {
     /// Settled by the triage call, with this verdict.
     Triage(String),
 }
-
-fn slack_instruction(request: &ParentRequest) -> bool {
-    request.trigger["kind"] == "owner_instruction"
-        && request.trigger["ref"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("slack-"))
-}
-
-fn parent_blocked(request: &ParentRequest, invalid: bool) -> Decision {
-    let mut decision = super::failure::blocked(invalid);
-    if let Some(reply) = decision
-        .reply
-        .as_mut()
-        .filter(|_| slack_instruction(request))
-    {
-        reply.send = true;
-        reply.text = if invalid {
-            "I couldn't carry out this command because the proposed action failed validation twice."
-        } else {
-            "I couldn't process this command. Please send it again to retry."
-        }
-        .into();
-    } else if let Some(reason) = super::group::manager::idle_pr_blocker(request) {
-        if let Some(reply) = &mut decision.reply {
-            reply.send = true;
-            reply.text = reason.into();
-            decision.note.blocker = reason.into();
-        }
-    }
-    decision
-}
 /// The turns that answer without the attention gate: every kind but a message.
 fn respond_without_gate(kind: &str, request: &ParentRequest) -> Option<Respond> {
     let turns = request.session["turns"].as_u64().unwrap_or(0);
@@ -109,9 +76,7 @@ fn respond_without_gate(kind: &str, request: &ParentRequest) -> Option<Respond> 
                 .unwrap_or("human"),
             turns,
         ),
-        "project_review" => ("human", turns),
         "owner_instruction" => ("owner", turns.saturating_add(1)),
-        "handoff" if request.trigger["payload"]["role_version"].is_u64() => ("peer", turns),
         // The class of the turn that handed off or whose post was refused,
         // so reply limits still hold.
         "handoff" | "post_refused" => (
@@ -361,7 +326,7 @@ impl<P: Parent> Actor<P> {
             session.clone(),
             self.owner.clone(),
             origin.to_owned(),
-            self.config.as_ref().is_some_and(|c| c.with_roles),
+            self.clock.now(),
         )
         .await?;
         if let Some(config) = &self.config {
@@ -384,77 +349,9 @@ impl<P: Parent> Actor<P> {
             // parent-driven thread's recorded requests stay as they were.
             request.session["driver"] = json!("external");
         }
-        if !external && !self.observe_only && request.session["control"] == "active" {
-            let timer = request.trigger["ref"]
-                .as_str()
-                .filter(|s| kind == "obligation_due" && s.starts_with(super::group::TIMER))
-                .filter(|_| self.config.as_ref().is_some_and(|config| config.with_roles));
-            let start = request.trigger["payload"]["text"]
-                .as_str()
-                .filter(|_| {
-                    kind == "owner_instruction" && request.session["project_manager"] == self.owner
-                })
-                .and_then(|s| s.strip_prefix("group start "));
-            if let (Some(config), Some((text, is_timer))) = (
-                self.config.clone(),
-                timer
-                    .map(|s| (s, true))
-                    .or_else(|| start.map(|s| (s, false))),
-            ) {
-                let settled =
-                    settlement(id, &request, "internal thread coordination".into(), None)?;
-                let now = self.clock.now();
-                let text = text.to_owned();
-                return self
-                    .store
-                    .transact(move |u| {
-                        if !u.settle_turn(&settled)? {
-                            return Ok(Step::Stale);
-                        }
-                        let mut c = super::group::ContextTx {
-                            u,
-                            config: &config,
-                            thread: &session,
-                            now,
-                        };
-                        if !config.with_roles {
-                            let mut post = super::posts::post(
-                                format!("roles-disabled:{id}"), &session, "reply",
-                                request.session["channel"].as_str().context("missing channel")?,
-                                request.session["root_ts"].as_str().map(str::to_owned),
-                            );
-                            post.text = "Thread roles are off. Start Fridica with --with-roles to use this command.".into();
-                            u.queue_post(&post, now)?;
-                        } else if is_timer {
-                            super::group::tick(&mut c, &text)?;
-                        } else {
-                            super::group::start(&mut c, &text)?;
-                        }
-                        Ok(Step::Observed)
-                    })
-                    .await;
-            }
-        }
-        let timer = request.trigger["kind"] == "project_review";
-        let kind = if timer { "project_review" } else { kind };
         match self.quiet(kind, external, &request) {
             Quiet::Settle { verdict, until } => {
                 return settle(&self.store, id, &request, verdict.into(), until).await
-            }
-            Quiet::ProjectChange => {
-                let settled =
-                    settlement(id, &request, "observe: project job changed".into(), None)?;
-                let now = self.clock.now();
-                return self
-                    .store
-                    .transact(move |u| {
-                        if !u.settle_turn(&settled)? {
-                            return Ok(Step::Stale);
-                        }
-                        super::projects::wake_pending(u, &request, now)?;
-                        Ok(Step::Observed)
-                    })
-                    .await;
             }
             Quiet::Progress => return super::progress::handle(self, request).await,
             Quiet::External => return settle_external(&self.store, id, &request).await,
@@ -489,28 +386,31 @@ impl<P: Parent> Actor<P> {
                 }
             },
         };
-        let role_work = request.session["group"].is_object()
-            && (request.trigger["payload"]["role_version"].is_u64()
-                || matches!(kind, "worker_result" | "worker_interrupted"));
-        let reserve = || {
-            attention::reserve(
-                &self.store,
-                session.clone(),
-                id,
-                respond.class.clone(),
-                self.clock.now(),
-                self.ids.next("reply"),
-                self.limits.clone(),
-            )
-        };
-        if !role_work && matches!(reserve().await?, Capacity::Deferred(_)) {
+        if let Capacity::Deferred(_) = attention::reserve(
+            &self.store,
+            session.clone(),
+            id,
+            respond.class,
+            self.clock.now(),
+            self.ids.next("reply"),
+            self.limits.clone(),
+        )
+        .await?
+        {
             return Ok(Step::Deferred);
         }
         let reply_limit = self.config.as_ref().map_or(7000, |c| c.limits.reply_chars);
         let worker_result = matches!(kind, "worker_result" | "worker_interrupted");
-        let project_review =
-            request.trigger["project_id"].is_string() || request.session["group"].is_object();
-        let mut result = if worker_result && !project_review {
+        let jira_issue = self
+            .config
+            .as_ref()
+            .filter(|_| worker_result)
+            .and_then(|config| super::jira::issue_from_result(config, &request.trigger))
+            .map(str::to_owned);
+        let tracked_result = jira_issue.is_none()
+            && self.config.as_ref().is_some_and(|c| c.jira.enabled)
+            && request.session["context"]["jira_issue"].is_string();
+        let mut result = if worker_result && !tracked_result {
             super::results::direct(
                 &request,
                 self.config
@@ -521,15 +421,15 @@ impl<P: Parent> Actor<P> {
         } else {
             None
         };
-        if result.is_none() && worker_result && !project_review {
+        if result.is_none() && worker_result {
             if let Some(scope) =
                 delegation_scope(self.config.as_deref(), &request).filter(|s| s.allowed)
             {
                 result = super::results::recover_local(&self.store, scope, &mut request).await?;
             }
         }
-        let (decision, project, group_action) = match result {
-            Some(decision) => (decision, None, None),
+        let decision = match result {
+            Some(decision) => decision,
             None => {
                 self.attach_load(&mut request).await?;
                 match self.decide(&mut request, &mut calls).await? {
@@ -542,40 +442,12 @@ impl<P: Parent> Actor<P> {
                 }
             }
         };
-        // Private assignment handoffs can advance even when the thread has
-        // spent its public reply allowance. Reserve only an actual public reply.
-        if role_work
-            && decision.reply.as_ref().is_some_and(|r| r.send)
-            && matches!(reserve().await?, Capacity::Deferred(_))
-        {
-            return Ok(Step::Deferred);
-        }
-        let mut work = super::delegation::prepare(
+        let work = super::delegation::prepare(
             &decision,
             &request,
             delegation_scope(self.config.as_deref(), &request),
             Some(self.ids.as_ref()),
         )?;
-        if let Some(role) = request.session["group_role"]["role"].as_str() {
-            let binding = fridica_agent::Appointment {
-                // A cleaned and restarted group in the same Slack thread has
-                // its own appointment namespace, even if generations repeat.
-                thread: format!(
-                    "{session}/{}",
-                    request.session["group_epoch"]
-                        .as_str()
-                        .context("missing group epoch")?
-                ),
-                member: self.owner.clone(),
-                role: serde_json::from_value(json!(role))?,
-                generation: request.session["group_role"]["generation"]
-                    .as_u64()
-                    .context("missing appointment")?,
-            };
-            for job in &work.jobs {
-                work.context["role_jobs"][&job.id] = json!(binding);
-            }
-        }
         commit(
             &self.store,
             id,
@@ -583,9 +455,8 @@ impl<P: Parent> Actor<P> {
             Outcome {
                 request,
                 decision,
-                project,
-                group_action,
                 work,
+                jira_issue,
                 calls,
                 verdict: respond.verdict,
                 turn: respond.turn,
@@ -596,16 +467,9 @@ impl<P: Parent> Actor<P> {
                 },
             },
             Rules {
-                config: self.config.clone(),
                 owner: self.owner.clone(),
                 now: self.clock.now(),
                 signal: self.limits.streak_signal,
-                review_interval: self
-                    .config
-                    .as_ref()
-                    .map_or_else(crate::config::schema::default_review_interval, |c| {
-                        c.state.project_review_interval_seconds
-                    }),
                 reply_limit,
             },
         )
@@ -614,63 +478,8 @@ impl<P: Parent> Actor<P> {
     /// Whether the item settles without a parent call, and how. The checks
     /// run in this order; the first that applies decides.
     fn quiet(&self, kind: &str, external: bool, request: &ParentRequest) -> Quiet {
-        if request.trigger["payload"]["role_version"].is_u64()
-            && kind == "handoff"
-            && (request.session["group"].is_null()
-                || request.session["group_pending"] == true
-                || (request.trigger["payload"]["role_clock"] == true
-                    && request.trigger["payload"]["role_version"]
-                        != request.session["group"]["version"])
-                || request.trigger["payload"]["appointment"] != request.session["group_role"]
-                || request.trigger["payload"]["actions"] != request.session["group_actions"])
-        {
-            return Quiet::Settle {
-                verdict: "observe: superseded role handoff",
-                until: None,
-            };
-        }
-        if kind == "obligation_due"
-            && request.trigger["ref"]
-                .as_str()
-                .is_some_and(|id| id.starts_with(super::group::TIMER))
-        {
-            return Quiet::Settle {
-                verdict: "observe: inactive role clock",
-                until: Some(self.clock.now() + 60.),
-            };
-        }
         let worker_result = matches!(kind, "worker_result" | "worker_interrupted");
         let now = self.clock.now();
-        if kind == "project_review" {
-            if request.session["group"].is_object() {
-                return Quiet::Settle {
-                    verdict: "observe: adopted project timer",
-                    until: None,
-                };
-            }
-            if request.trigger["awaiting_thread_starter"] == true {
-                return Quiet::Settle {
-                    verdict: "observe: missing Slack thread starter",
-                    until: Some(now + 60.),
-                };
-            }
-            if request.trigger["project_id"].is_null() {
-                return Quiet::Settle {
-                    verdict: "observe: superseded project review",
-                    until: None,
-                };
-            }
-            if external
-                || self.observe_only
-                || request.session["control"] != "active"
-                || request.session["parent_review_required"] == true
-            {
-                return Quiet::Settle {
-                    verdict: "observe: project review on hold",
-                    until: Some(now + 60.),
-                };
-            }
-        }
         if self.observe_only || request.session["control"] != "active" {
             return Quiet::Settle {
                 verdict: if self.observe_only {
@@ -679,6 +488,12 @@ impl<P: Parent> Actor<P> {
                     "observe: thread is paused or closed"
                 },
                 until: worker_result.then_some(now + 60.),
+            };
+        }
+        if kind == "handoff" && request.trigger["payload"]["role_version"].is_u64() {
+            return Quiet::Settle {
+                verdict: "observe: thread roles removed",
+                until: None,
             };
         }
         if kind == "debrief" {
@@ -706,12 +521,6 @@ impl<P: Parent> Actor<P> {
             return Quiet::External;
         }
         if worker_result
-            && request.trigger["project_id"].is_string()
-            && request.trigger["pending"] == true
-        {
-            return Quiet::ProjectChange;
-        }
-        if worker_result
             && (request.trigger["pending"] == true
                 || request.trigger["results"]
                     .as_array()
@@ -727,7 +536,6 @@ impl<P: Parent> Actor<P> {
             "message"
                 | "owner_instruction"
                 | "obligation_due"
-                | "project_review"
                 | "worker_result"
                 | "worker_interrupted"
                 | "handoff"
@@ -795,13 +603,7 @@ impl<P: Parent> Actor<P> {
         };
         // Addressed messages in a blocked thread reach the parent so it can
         // decide whether the new instruction actually resolves the blocker.
-        let mentioned = gate.text.contains(&format!("<@{}>", self.owner));
-        if gate.generated && gate.meta_kind == "project_assignment" && !mentioned {
-            return Ok(Gate::Settle(
-                "observe: assignment addressed to another member".into(),
-            ));
-        }
-        let outcome = attention_gate(&gate, mentioned);
+        let outcome = attention_gate(&gate, gate.text.contains(&format!("<@{}>", self.owner)));
         let mut verdict = format!("{}: {}", outcome.kind, outcome.reason);
         if matches!(outcome.kind.as_str(), "ignore" | "observe") {
             return Ok(Gate::Settle(verdict));
@@ -855,16 +657,7 @@ impl<P: Parent> Actor<P> {
         &self,
         request: &mut ParentRequest,
         calls: &mut Vec<Call>,
-    ) -> Result<
-        std::result::Result<
-            (
-                Decision,
-                Option<super::projects::Command>,
-                Option<super::group::Action>,
-            ),
-            (&'static str, f64),
-        >,
-    > {
+    ) -> Result<std::result::Result<Decision, (&'static str, f64)>> {
         for round in 0..2 {
             request.call = if round == 0 { "decide" } else { "repair" }.into();
             let (raw, mut call) = self.call(request).await?;
@@ -876,55 +669,11 @@ impl<P: Parent> Actor<P> {
             let Some(raw) = raw else {
                 call.settlement_error = Some("parent_unavailable");
                 calls.push(call);
-                return Ok(Ok((parent_blocked(request, false), None, None)));
+                return Ok(Ok(super::failure::blocked(false)));
             };
-            let mut action = raw.clone();
-            if let Some(fields) = action.as_object_mut() {
-                fields.remove("manage_project");
-                fields.remove("group_action");
-            }
-            match validate(&action, request, now).and_then(|mut d| {
-                if request.session["group"].is_object() && !d.delegations.is_empty() {
-                    let role = request.session["group_role"]["role"].as_str();
-                    anyhow::ensure!(
-                        matches!(role, Some("manager" | "worker" | "reviewer"))
-                            && request.session["group"]["closed"] != true,
-                        "delegation requires a current appointment in an open group"
-                    );
-                }
-                let group_action = super::group::validate_action(&raw, request, &self.owner)?;
-                if matches!(&group_action, Some(super::group::Action::Close { .. } | super::group::Action::CloseMergedPull { .. })) {
-                    let busy = request.session["work"]["jobs"].as_array().is_some_and(|jobs| !jobs.is_empty());
-                    anyhow::ensure!(d.delegations.is_empty() && !busy, "wait for outstanding jobs before closing the group");
-                }
-                if let Some(config) = &self.config {
-                    super::group::manager::checkpoint_reply(request, &mut d, group_action.as_ref(), now,
-                        f64::from(config.state.project_review_interval_seconds))?;
-                }
-                let project = super::projects::command(&raw, request, &self.owner)?;
-                // Legacy project transitions already publish their own receipt.
-                if slack_instruction(request) && d.reply.is_none() && project.is_none() {
-                    let text = if !d.delegations.is_empty() {
-                        "I’ve queued the requested work. I’ll report the result here."
-                    } else if group_action.is_some() {
-                        "I’ve submitted the requested group update."
-                    } else if !d.worker_control.is_empty() || !d.handoffs.is_empty() {
-                        "I’ve queued the requested action."
-                    } else if !d.asks.is_empty() || !d.dispositions.is_empty() || !d.decisions.is_empty() {
-                        "I’ve recorded the requested update."
-                    } else {
-                        bail!("reply to the owner's Slack command with the action taken, the answer, or a specific blocker")
-                    };
-                    d.reply = Some(serde_json::from_value(json!({"text":text,"status":"complete"}))?);
-                }
-                super::replies::check_manager_reply(
-                    request,
-                    &self.owner,
-                    project.is_some(),
-                    d.reply.as_ref(),
-                )?;
+            match validate(&raw, request, now).and_then(|mut d| {
                 if let Err(question) = super::overleaf::check(&mut d, request) {
-                    return Ok((super::overleaf::clarify(question), None, None));
+                    return Ok(super::overleaf::clarify(question));
                 }
                 super::delegation::prepare(
                     &d,
@@ -932,7 +681,7 @@ impl<P: Parent> Actor<P> {
                     delegation_scope(self.config.as_deref(), request),
                     None,
                 )?;
-                Ok((d, project, group_action))
+                Ok(d)
             }) {
                 Ok(decision) => {
                     calls.push(call);
@@ -941,23 +690,9 @@ impl<P: Parent> Actor<P> {
                 Err(error) => {
                     // Kept with the call, so both the decide and the repair
                     // errors are in parent_turns.
-                    let incomplete = error.downcast_ref::<super::projects::Incomplete>();
-                    let reason = if incomplete.is_some() {
-                        format!("{error:#}")
-                    } else {
-                        error.to_string()
-                    };
-                    call.validation_error = Some(reason.clone());
-                    if let Some(project) = incomplete.filter(|_| round == 1) {
-                        calls.push(call);
-                        return Ok(Ok((
-                            Decision::default(),
-                            Some(project.keep_active(reason)),
-                            None,
-                        )));
-                    }
+                    call.validation_error = Some(error.to_string());
                     request.previous = Some(raw);
-                    request.errors = vec![reason];
+                    request.errors = vec![error.to_string()];
                     if round == 1 {
                         call.settlement_error = Some("parent_invalid_after_repair");
                     }
@@ -965,7 +700,7 @@ impl<P: Parent> Actor<P> {
                 }
             }
         }
-        Ok(Ok((parent_blocked(request, true), None, None)))
+        Ok(Ok(super::failure::blocked(true)))
     }
     /// The parent hit its backend's usage limit (#107). That is temporary:
     /// the item stays pending and is retried after `failure::RATE_LIMIT_RETRY`, the
@@ -1007,7 +742,7 @@ impl<P: Parent> Actor<P> {
         let current = self.store.transact(move |u| u.retry_turn(&retry)).await?;
         Ok(if current { Step::Deferred } else { Step::Stale })
     }
-    pub(super) async fn call(&self, request: &mut ParentRequest) -> Result<(Option<Value>, Call)> {
+    pub(super) async fn call(&self, request: &ParentRequest) -> Result<(Option<Value>, Call)> {
         let started = self.clock.now();
         let timeout = self.parent_timeout.saturating_add(
             self.parent
@@ -1029,12 +764,11 @@ impl<P: Parent> Actor<P> {
             .store
             .transact(move |u| u.record("parent_call", started, &encoded, false))
             .await?;
-        let ((response, reset_at), github_state) =
-            crate::parent::attachments::with_github_state(crate::parent::with_rate_limit_reset(
-                tokio::time::timeout(timeout, self.parent.decide(request.clone())),
-            ))
-            .await;
-        request.github_state = github_state;
+        let (response, reset_at) = crate::parent::with_rate_limit_reset(tokio::time::timeout(
+            timeout,
+            self.parent.decide(request.clone()),
+        ))
+        .await;
         let (raw, error, failure) = match response {
             Ok(Ok(value)) => (Some(value), None, None),
             Ok(Err(failure)) => (None, Some("parent_unavailable"), Some(failure)),
@@ -1119,7 +853,7 @@ async fn load(
     session: String,
     owner: String,
     origin: String,
-    with_roles: bool,
+    now: f64,
 ) -> Result<ParentRequest> {
     store.transact(move|u| {
         let TurnInput{thread:data,kind,reference,payload,message,from_peer,history,obligations,review_required:review}=u.turn_input(&session,id)?;
@@ -1167,11 +901,53 @@ async fn load(
         let mut result=ParentRequest{github_state:vec![],linked:vec![],inbox_id:id,call:"decide".into(),session:session_data,trigger,
             history:history.iter().rev().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,
             obligations:obligations.iter().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,previous:None,errors:vec![]};
-        super::projects::attach(u, &mut result, &owner)?;
-        super::group::attach(u,&mut result,&owner,with_roles)?;
+        retire_coordination(u, &mut result, &session, now)?;
         super::overleaf::attach(u, &mut result, &owner, &origin)?;
         Ok(result)
     }).await
+}
+
+/// Old timer asks would otherwise keep the thread open and reach the parent.
+fn retire_coordination(
+    u: &mut dyn fridica_core::store::Unit,
+    request: &mut ParentRequest,
+    session: &str,
+    now: f64,
+) -> Result<()> {
+    let mut timers = Vec::new();
+    request.obligations.retain(|o| {
+        let id = o["id"].as_str().unwrap_or_default();
+        if !id.starts_with("project-review:") && !id.starts_with("thread-role-clock:") {
+            return true;
+        }
+        if matches!(o["state"].as_str(), Some("open" | "deferred")) {
+            timers.push(fridica_core::store::ObligationChange {
+                id: id.into(),
+                state: "declined".into(),
+                details: r#"{"reason":"coordination removed"}"#.into(),
+                due: None,
+            });
+        }
+        false
+    });
+    if !timers.is_empty() {
+        anyhow::ensure!(
+            u.change_obligations(session, &timers, now)?,
+            "retired timer changed"
+        );
+    }
+    if let Some(ctx) = request.session["context"].as_object_mut() {
+        for key in [
+            "projects",
+            "role_state",
+            "role_jobs",
+            "role_mention_from",
+            "retired_role_epochs",
+        ] {
+            ctx.remove(key);
+        }
+    }
+    Ok(())
 }
 
 /// Whether a valid decision ends the owner-review hold a failed parent call
@@ -1520,7 +1296,7 @@ mod lifecycle_tests {
                 session.clone(),
                 String::new(),
                 crate::config::overleaf::DEFAULT_ORIGIN.into(),
-                false,
+                20.,
             )
             .await
             .unwrap();
@@ -1564,7 +1340,7 @@ mod lifecycle_tests {
                 session.clone(),
                 String::new(),
                 crate::config::overleaf::DEFAULT_ORIGIN.into(),
-                false,
+                20.,
             )
             .await
             .unwrap();

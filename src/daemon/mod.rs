@@ -271,16 +271,15 @@ async fn run(
     let shared: Shared = Arc::new(store.clone());
     let (finished, following) = watch::channel(false);
     let clock = Arc::new(SystemClock);
-    let web = Arc::new(
-        crate::slack::web::SlackClient::from(crate::slack::web::client(
+    let web = Arc::new(crate::slack::web::SlackClient::from(
+        crate::slack::web::client(
             &config,
             shared.clone(),
             clock.clone(),
-            credentials.user.clone(),
+            credentials.user,
             Duration::from_secs(30),
-        )?)
-        .with_private(credentials.user, &config)?,
-    );
+        )?,
+    ));
     let follower = tokio::spawn(log::follow(
         shared.clone(),
         config.slack.clone(),

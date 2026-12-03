@@ -344,7 +344,7 @@ impl JsonlWorker {
                 "",
             ));
         };
-        let agent = Agent::new_for_appointment(
+        let agent = Agent::new(
             driver_spec(&spec, backend),
             driver_options(&options),
             Arc::new(WorkerLauncher {
@@ -353,7 +353,6 @@ impl JsonlWorker {
             }),
             Arc::new(SessionUuids(ids)),
             Arc::new(Recording(recorder)),
-            spec.appointment.clone(),
         )
         .map_err(worker_failure)?;
         Ok(Self {

@@ -27,13 +27,8 @@ pub struct Contract {
     pub delegation: String,
     pub workers: String,
     pub extra: String,
-    #[serde(skip)]
-    role_sections: HashMap<String, String>,
 }
 impl Contract {
-    pub fn role(&self, role: &str) -> &str {
-        self.role_sections.get(role).map_or("", String::as_str)
-    }
     pub fn parent(&self) -> String {
         join(&[&self.replies, &self.delegation, &self.extra])
     }
@@ -87,13 +82,12 @@ pub fn parse(text: &str) -> Result<Contract> {
         let key = match title.to_lowercase().as_str() {
             "participation" | "triage" => "participation",
             "replies" | "reply" => "replies",
-            "thread manager" => "manager",
-            "thread reviewer" => "reviewer",
-            "thread worker" => "group_worker",
             "delegation" => "delegation",
             "worker reports" | "workers" | "worker" => "workers",
             // Ignore retired sections in existing owner contracts.
-            "debriefs" | "debrief" => continue,
+            "thread manager" | "thread worker" | "thread reviewer" | "debriefs" | "debrief" => {
+                continue
+            }
             _ => "",
         };
         if key.is_empty() {
@@ -116,14 +110,6 @@ pub fn parse(text: &str) -> Result<Contract> {
         );
     }
     Ok(Contract {
-        role_sections: [
-            ("manager", "manager"),
-            ("reviewer", "reviewer"),
-            ("worker", "group_worker"),
-        ]
-        .into_iter()
-        .filter_map(|(role, key)| Some((role.to_owned(), found.remove(key)?)))
-        .collect(),
         participation: found.remove("participation").unwrap_or_default(),
         replies: found.remove("replies").unwrap_or_default(),
         delegation: found.remove("delegation").unwrap_or_default(),
@@ -143,9 +129,6 @@ pub fn load(path: Option<&Path>) -> Result<Contract> {
     }
     if contract.workers.is_empty() {
         contract.workers = defaults.workers;
-    }
-    for (key, value) in defaults.role_sections {
-        contract.role_sections.entry(key).or_insert(value);
     }
     Ok(contract)
 }

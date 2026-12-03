@@ -2,9 +2,8 @@
 //! an obligation share a transaction with the inbox/outbox effects they describe.
 pub mod backfill;
 use crate::{
-    config::{Attention, Config},
+    config::Attention,
     core::{ids::ThreadId, Authority},
-    threads::group::{self, Enrollment},
 };
 use anyhow::{bail, Context, Result};
 use fridica_core::store::{
@@ -35,6 +34,11 @@ fn socket_source() -> String {
     "socket".into()
 }
 impl Message {
+    pub(crate) fn instruction_body(&self) -> Option<&str> {
+        let rest = self.text.trim_start().strip_prefix("!f")?;
+        (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+    }
+
     pub fn session_id(&self) -> String {
         format!(
             "{}:{}:{}",
@@ -60,17 +64,7 @@ pub async fn intake(
     obligation_id: String,
 ) -> Result<Option<i64>> {
     store
-        .transact(move |u| {
-            intake_tx(
-                u,
-                msg,
-                &owner,
-                now,
-                grace,
-                &obligation_id,
-                (Intake::Message, None),
-            )
-        })
+        .transact(move |u| intake_tx(u, msg, &owner, now, grace, &obligation_id, Intake::Message))
         .await
 }
 
@@ -89,10 +83,15 @@ pub(crate) fn intake_tx(
     now: f64,
     grace: f64,
     obligation_id: &str,
-    (route, enrollment): (Intake, Option<(&Config, Enrollment)>),
+    route: Intake,
 ) -> Result<Option<i64>> {
     if !now.is_finite() || !grace.is_finite() || grace <= 0. {
         bail!("invalid intake time or grace");
+    }
+    // Another account's command must not enter this parent's thread context,
+    // even when the command mentions our owner or arrives through catch-up.
+    if msg.sender != owner && msg.instruction_body().is_some() {
+        return Ok(None);
     }
     msg.session_id()
         .parse::<ThreadId>()
@@ -143,20 +142,6 @@ pub(crate) fn intake_tx(
     u.open_thread(&session, &msg.workspace, &msg.channel, root, created)?;
     // The channel ledger (#108): what this message refers to.
     u.record_links(&msg.workspace, &msg.channel, &session, &msg.text, created)?;
-    if let Some((config, kind)) = enrollment {
-        if group::observe_message(
-            &mut group::ContextTx {
-                u,
-                config,
-                thread: &session,
-                now,
-            },
-            &msg,
-            kind,
-        )? {
-            return Ok(None);
-        }
-    }
     if let Intake::OwnerInstruction(text) = route {
         let client_id = format!("slack-{}", msg.ts.replace('.', "-"));
         return match crate::threads::controls::instruct_tx(

@@ -82,14 +82,6 @@ impl<D: Delivery> Dispatcher<D> {
     /// A SIGN-OFF line written as such is not checked here (#109); a verdict
     /// line is signed against the live head, in the copy that is sent.
     pub async fn drain_checked(&self, limit: usize, deny: Option<&Path>) -> Result<usize> {
-        self.drain_with_roles(limit, deny, false).await
-    }
-    pub async fn drain_with_roles(
-        &self,
-        limit: usize,
-        deny: Option<&Path>,
-        with_roles: bool,
-    ) -> Result<usize> {
         if self.observe_only {
             return Ok(0);
         }
@@ -119,39 +111,23 @@ impl<D: Delivery> Dispatcher<D> {
             let mut progressed = false;
             for id in batch {
                 let now = self.clock.now();
-                let Some((post, private_call, obsolete)) = self
+                let Some(post) = self
                     .store
-                    .transact(move |u| {
-                        let Some(post) = u.claim_post(now, Some(id))? else {
-                            return Ok(None);
-                        };
-                        let private_call = if super::group::wire::private_notice(&post.post) {
-                            Some(u.last_seq()?)
-                        } else {
-                            None
-                        };
-                        let obsolete = post
-                            .post
-                            .meta
-                            .as_ref()
-                            .is_some_and(|m| m["kind"] == "role_thread_note")
-                            || private_call.is_some()
-                                && (!with_roles
-                                    || !super::group::wire::deliverable(u, &post.post)?);
-                        Ok(Some((post, private_call, obsolete)))
-                    })
+                    .transact(move |u| u.claim_post(now, Some(id)))
                     .await?
                 else {
                     continue;
                 };
                 attempted += 1;
-                // Old durable posts must not revive the retired channel debrief workflow.
-                if obsolete || post.post.kind == "debrief_root" {
-                    let code = if obsolete {
-                        "role_epoch_inactive"
-                    } else {
-                        "debrief_removed"
-                    };
+                // A durable queue may still contain posts from a removed workflow.
+                let retired = match post.post.meta.as_ref().and_then(|m| m["kind"].as_str()) {
+                    Some(
+                        "role_dm" | "role_thread_note" | "project_assignment" | "project_notice",
+                    ) => Some("coordination_removed"),
+                    _ if post.post.kind == "debrief_root" => Some("debrief_removed"),
+                    _ => None,
+                };
+                if let Some(code) = retired {
                     let owner = self.owner.clone();
                     self.store
                         .transact(move |u| {
@@ -170,9 +146,7 @@ impl<D: Delivery> Dispatcher<D> {
                 let meta = post.post.meta.as_ref().map(|m| m["review"].clone());
                 let review: Vec<String> =
                     serde_json::from_value(meta.unwrap_or_default()).unwrap_or_default();
-                sending.post.text = if crate::threads::group::wire::private_notice(&post.post) {
-                    post.post.text.clone()
-                } else if post
+                sending.post.text = if post
                     .post
                     .meta
                     .as_ref()
@@ -229,13 +203,6 @@ impl<D: Delivery> Dispatcher<D> {
                                     mentions_owner: false,
                                 })?;
                             }
-                        }
-                        if let (Some(call), DeliveryOutcome::Sent { reference }) =
-                            (private_call, &result)
-                        {
-                            return super::group::wire::confirm_delivery(
-                                u, &post, call, reference, now,
-                            );
                         }
                         let outcome = u.finish_delivery(&post, &result, &owner, now)?;
                         if refused.is_empty()

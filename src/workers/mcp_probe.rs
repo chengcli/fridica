@@ -38,7 +38,6 @@ pub(crate) fn launch(
     let launcher =
         SystemLauncher::from_config(config, home.to_owned(), environment, directory.to_owned())?;
     let spec = crate::workers::protocol::WorkerSpec {
-        appointment: None,
         python_env: config
             .python_envs
             .get(&machine.name)

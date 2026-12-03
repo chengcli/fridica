@@ -78,8 +78,9 @@ pub fn init_with(path: &Path, starter: impl FnOnce() -> String) -> Result<()> {
     create(path, &starter(), false)
 }
 /// Section, standard worker environment variable and dedicated Fridica keyring entry.
-pub(crate) const MCP_TOKENS: [(&str, &str, &str); 4] = [
+pub(crate) const MCP_TOKENS: [(&str, &str, &str); 5] = [
     ("github.mcp", "GH_TOKEN", "fridica/github/mcp-token"),
+    ("jira", "ATLASSIAN_MCP_TOKEN", "fridica/jira/token"),
     ("alphaxiv", "ALPHAXIV_TOKEN", "fridica/alphaxiv/token"),
     ("scix", "ADS_TOKEN", "fridica/ads/token"),
     (

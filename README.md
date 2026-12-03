@@ -12,6 +12,7 @@ Install Fridica in a Python 3.11+ virtual environment with `python -m pip instal
 | Slack user | `fridica secret set slack/user-token` | `SLACK_USER_TOKEN` |
 | GitHub daemon reader (optional) | `fridica secret set github/read-prs` | Uses existing `gh` credentials when no reader keyring entry is configured |
 | GitHub worker MCP | `fridica secret set github/mcp-token` | `GH_TOKEN` or `GITHUB_TOKEN` |
+| Jira MCP | `fridica secret set jira/token` | `ATLASSIAN_MCP_TOKEN` |
 | alphaXiv MCP | `fridica secret set alphaxiv/token` | `ALPHAXIV_TOKEN` |
 | NASA ADS (SciX) MCP | `fridica secret set ads/token` | `ADS_TOKEN` |
 | Overleaf Git mode | `fridica secret set overleaf/git-token` | `OVERLEAF_GIT_TOKEN` |
@@ -120,11 +121,10 @@ Run `sudo systemctl reload apparmor` and repeat the sandbox check as the worker 
 
 ## Configure Slack
 
-1. In [Slack app management](https://api.slack.com/apps), choose **Create New App → From an app manifest**, select your workspace and import the generated `manifest.yaml`. Use one app per owner. The current manifest enables Socket Mode and subscribes to messages in public channels and direct messages.
+1. In [Slack app management](https://api.slack.com/apps), choose **Create New App → From an app manifest**, select your workspace and import the generated `manifest.yaml`. Use one app per owner. The current manifest enables Socket Mode and subscribes to messages in public channels.
 2. Under **Basic Information → App-Level Tokens**, generate an `xapp-` token with `connections:write`. For private channels, also add the `groups:read` and `groups:history` **user token scopes** and the `message.groups` **user event** before installing the app.
-3. If you plan to run `fridica start --with-roles`, check each participant’s Slack app, including existing installations. Under **OAuth & Permissions → User Token Scopes**, add `im:write` and `im:history`. Under **Event Subscriptions → Subscribe to events on behalf of users**, add `message.im`. Fridica opens a direct conversation to send role invitations and listens there for confirmations.
-4. Under **OAuth & Permissions**, install the app to your workspace as the person Fridica will represent. Reinstall an existing app after changing its scopes to grant the new permissions. Copy the `xoxp-` **User OAuth Token**. If Slack issued a replacement token, update the daemon’s stored token or environment variable and restart Fridica. That Slack account must belong to each channel you configure.
-5. As the OS user who will run the daemon, run `fridica doctor` to see which tokens are available and whether Slack accepts them. You can run it before `fridica init`. The starter configuration automatically uses existing environment or keyring tokens. Store any missing or newly issued tokens, then select your channels:
+3. Under **OAuth & Permissions**, install the app to your workspace as the person Fridica will represent. Reinstall an existing app after changing its scopes to grant the new permissions. Copy the `xoxp-` **User OAuth Token**. If Slack issued a replacement token, update the daemon’s stored token or environment variable and restart Fridica. That Slack account must belong to each channel you configure.
+4. As the OS user who will run the daemon, run `fridica doctor` to see which tokens are available and whether Slack accepts them. You can run it before `fridica init`. The starter configuration automatically uses existing environment or keyring tokens. Store any missing or newly issued tokens, then select your channels:
 
    ```sh
    fridica secret set slack/app-token
@@ -241,7 +241,7 @@ fridica start
 
 ## In Slack
 
-From your configured Slack owner account, send `!f <instruction>` in a configured channel to start a thread, or reply with it to instruct an existing thread. For example, send `!f Use the project workspace to inspect <Overleaf project URL> and identify the main TeX file.`
+From your configured Slack owner account, send `!f <instruction>` in a configured channel to start a thread, or reply with it to instruct an existing thread. Daemons configured for other Slack accounts ignore your `!f` messages, including commands that @mention their owners. For example, send `!f Use the project workspace to inspect <Overleaf project URL> and identify the main TeX file.`
 
 Other channel members can mention the owner and ask for work in a named workspace. For the example workspace above, ask “Run the tests in the project workspace and summarize the failures.” Reply in the same thread to refine the request. The parent can reuse a worker, delegate to several machines, or ask for clarification. Set `[slack].general_messages = false` to turn off unsolicited participation in general conversation.
 
@@ -249,15 +249,13 @@ The parent reads thread history, selected text attachments and worker summaries.
 
 Customize the owner's voice and delegation rules in `contract.md` beside the configuration. Keep the required `## Participation` and `## Replies` headings. Use `## Delegation` for parent instructions and `## Worker reports` for instructions given to workers. [Default contract](assets/contract.md)
 
-### Project follow-through
+### Track a project in Jira
 
-When you delegate an outcome that needs follow-through, the parent can start a project in the thread. It records the original instruction, completion criteria, assignments, dependencies, and evidence. Ask in the thread for status or to pause, resume, or cancel a project. The Slack account that started the thread holds the project manager role across participating daemons. Fridica posts each committed manager action and scheduled review to that thread. The manager keeps follow-up assignments open until each has a verified outcome and its dependencies are resolved. Closure also requires evidence for the overall outcome and all linked jobs to have stopped.
+Set `[jira].enabled = true` and allow `mcp.atlassian.com` on a writable local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` or store the token with `fridica secret set jira/token`. To copy it to an SSH worker, run `fridica secret copy user@host jira/token`. The bridge reads the execution account’s keyring if the environment token is empty. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
 
-Assignments form a directed acyclic graph. Each dependency is the ID of a prerequisite assignment in the same project. The manager reports each assignment as `ready`, `working`, `waiting`, `blocked`, or `complete`. An open prerequisite makes its dependent effectively `blocked`. Once all prerequisites are verified, the reported status applies again. An explicit blocker stays in effect until the manager updates it. When an assignment becomes ready, Fridica mentions its Slack assignee in the project thread with the requested next action. Reassigning ready work addresses the new owner. Routine reviews preserve the recorded handoff. Completion requires evidence. Reopening one invalidates downstream completions until they are verified again. Older free-text blockers remain visible for the manager to reconcile.
+In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira site and project, or give it an existing issue URL. The worker returns the issue link to the thread. Ask in that thread for current status or to link a prerequisite. Jira holds the assignments, links, evidence and workflow status. Updates follow requests and work results.
 
-The manager uses its configured review interval (15 minutes by default) to verify work. An ETA or rewritten status note leaves the checkpoint clock running. For an unchanged active assignment owned by a Slack member, a scheduled review asks for verifiable progress or confirmation of availability. A second interval without a state change raises the issue in the project thread. A confirmed `unavailable` report activates the first designated backup for that assignment. A `changes_requested` report requires an open fix assignment as its first prerequisite, so the reviewer’s assignment becomes ready again after the repair is verified.
-
-The daemon reviews a project when a linked job finishes, a reported assignment changes status or dependencies, or the next review is due. Routine updates keep the existing deadline. Set `project_review_interval_seconds` in `[state]` to change the default interval of 900 seconds. Review deadlines survive a daemon restart.
+**Upgrading from the local tracker.** Regenerate service units that pass `--with-roles` and remove `state.project_review_interval_seconds` from your config. Open local assignments are not imported into Jira.
 
 ## GitHub links
 
@@ -338,31 +336,3 @@ Build a wheel with `maturin build --release --locked --out dist`. The wheel smok
 The [native Overleaf backend](src/overleaf/README.md) is bundled Rust
 through fridica-agent and MIT-licensed Interleaf. It preserves pending suggestions,
 strict versions, scoped authorization and durable no-replay receipts.
-
-### Thread coordination across accounts
-
-Cross-account thread roles are off by default. Start each participating daemon with `fridica start --with-roles`. For a systemd user service, generate the unit with `fridica service-print --with-roles`. Ordinary Slack replies and worker delegation are available with the default startup.
-
-A coordinated Slack thread has one manager. Each participating Slack account holds one role in that thread and can hold a different role elsewhere. The starter’s daemon maintains the roster. The current manager tracks assignments and decides how ordinary thread replies affect progress.
-
-When a Slack app posts a plain, unedited message on behalf of the thread starter in a channel enabled for delegation, Fridica appoints the starter as manager if that role is empty. This works on the root message or a later post by the starter. A review request sent through Slack’s API can appoint the starter and invite the reviewers it @mentions in one message. The starter can also become manager before inviting anyone.
-
-To invite someone, the thread starter selects their Slack @mention in the root message or a reply. For example, “@Alex check the release and @Sam review it” invites Alex and Sam. The explicit command `!f group start @Alex @Sam -- Verify the release candidate` also works. A group can invite up to 12 peers.
-
-Each mentioned person's daemon checks the starter and the invitation against the original thread, then confirms by DM. The manager can appoint the first confirmed peer immediately. After one review interval (15 minutes by default), an unanswered invitation is marked **role unavailable** for that person in that thread. The check is private. A late confirmation enrolls the person, and a fresh mention can retry the invitation. Existing managed projects retain their previous workflow and timers until their unfinished assignments can migrate and outstanding jobs finish.
-
-Enable the project channel for delegation on each account. Install the Slack app with the `im:history` and `im:write` user scopes and the `message.im` user event. For a private channel, each account also needs access to that channel, the `groups:read` and `groups:history` user scopes, and the `message.groups` user event. Multiple threads can share a channel and the same DM conversation. Each control message identifies its originating thread and group.
-
-The manager moves branches, resolves rebase conflicts, marks PRs ready for review or draft, updates status, and assigns work. During a rebase, the manager edits conflicted files as needed and verifies the result. Workers carry out derivations, research the literature, debate technical choices, implement changes, edit source and tests, and write documentation and manuscripts. In a technical disagreement, the manager serves only as arbitrator. The manager weighs the workers' evidence and records the decision within the project's delegated authority.
-
-A worker submits an artifact revision with evidence. When an assignment names a reviewer, the reviewer accepts that revision or requests a fix. Appointing a successor as manager transfers the outgoing manager into the successor's previous role (worker for a first appointment). The thread starter can issue an owner instruction to recover a stalled appointment.
-
-Role DMs handle enrollment, appointments, and the end of appointments when the manager closes the group. Work has no separate messaging protocol. Workers and reviewers reply in the Slack thread as usual. The manager reads their replies, checks the author and revision, and records the decision locally. A successor manager uses the existing conversation to reconstruct outstanding work. The internal clock uses `state.project_review_interval_seconds` (900 by default) to retry missing roster deliveries and monitor progress.
-
-On each interval the manager checks progress even while a worker or reviewer is busy. With GitHub context enabled, the manager checks PR links from the goal and the root message for changes to the head, base, CI and reviews. It can run an authorized rebase under its manager appointment and request re-review on the published head. A verified stale branch calls for action or a named person with a concrete next step.
-
-Before sending a scheduled reminder, the manager checks the thread for reports from the assigned participant that name the assignment or link its GitHub work. It records the delivered revision or review decision, or records why the assignment is still open. Each decision cites the Slack message.
-
-When a tracked assignment stays ready for a full interval without an update, the manager can ask its assignee for a revision, review link or blocker. Automatic reminders for the same assignment are spaced at least two intervals apart. A recent reply from the assignee or a recent mention from the manager suppresses the automatic reminder. The tracker stays active until the original task is finished. Reviews are checkpoints. The manager follows up on unresolved findings, verifies the final deliverable against the goal, and records both the outcome and its evidence when closing. A PR tracker stays active after all reviews and CI checks pass. Close it once GitHub confirms every tracked PR has merged, citing each PR URL and its full head SHA.
-
-Send `!f bring the PR up to date and ask for re-review` from the owner's Slack account in the project thread to direct the manager. The command gets a thread reply when the action is queued or when Fridica cannot carry it out.

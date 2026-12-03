@@ -12,7 +12,7 @@ pub fn build(
     request: &ParentRequest,
 ) -> Result<(String, serde_json::Value, String)> {
     let rules = contract::load(config.owner.contract.as_deref())?;
-    let (mut instructions, mut schema, model) = match request.call.as_str() {
+    let (mut instructions, schema, model) = match request.call.as_str() {
         "triage" => (
             format!("{}\n{TRIAGE}", rules.participation),
             super::schema::triage(),
@@ -23,14 +23,7 @@ pub fn build(
             },
         ),
         "decide" | "repair" => (
-            format!(
-                "{}\n\n{ACTION}\n",
-                if request.session["group"].is_object() {
-                    format!("{}\n{}", rules.replies, rules.extra)
-                } else {
-                    rules.parent()
-                }
-            ),
+            format!("{}\n\n{ACTION}\n", rules.parent()),
             super::schema::decision(&super::schema::Choices {
                 roles: crate::config::roles::worker_roles().to_vec(),
                 ..super::schema::Choices::from_session(&request.session)
@@ -39,22 +32,8 @@ pub fn build(
         ),
         _ => bail!("unsupported parent call"),
     };
-    if matches!(request.call.as_str(), "decide" | "repair")
-        && request.session["driver"] != "external"
-        && request.session["project_manager"] == config.owner.slack_user
-    {
-        instructions.push_str(crate::threads::projects::INSTRUCTIONS);
-        crate::threads::projects::extend_schema(&mut schema);
-    }
-    if matches!(request.call.as_str(), "decide" | "repair")
-        && request.session["driver"] != "external"
-        && request.session["group"].is_object()
-    {
-        if let Some(role) = request.session["group_role"]["role"].as_str() {
-            instructions.push('\n');
-            instructions.push_str(rules.role(role));
-        }
-        crate::threads::group::schema(&mut schema);
+    if config.jira.enabled && matches!(request.call.as_str(), "decide" | "repair") {
+        instructions.push_str(include_str!("../../assets/prompts/jira.md"));
     }
     let (mut history, trigger) = super::context::prepare(
         &request.history,

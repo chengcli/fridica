@@ -380,6 +380,7 @@ async fn machine(
                 }
                 use crate::research::Service;
                 let (label, success) = match service {
+                    Service::Jira => ("Jira", "listed projects on the configured Jira site"),
                     Service::Scix => ("NASA ADS (SciX)", "ADS accepted the worker token"),
                     Service::Overleaf => (
                         "Overleaf",
@@ -399,6 +400,9 @@ async fn machine(
                     report.add(Status::Skip, name, "workspace policy excludes this server");
                     continue;
                 };
+                if matches!(service, Service::Jira) {
+                    server.env_vars.push("JIRA_CLOUD_ID".into());
+                }
                 let native = matches!(service, Service::Overleaf)
                     && probe.config.overleaf.native_scope.is_some();
                 if native {
