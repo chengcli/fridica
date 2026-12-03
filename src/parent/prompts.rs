@@ -33,6 +33,8 @@ pub fn build(
         _ => bail!("unsupported parent call"),
     };
     if config.jira.enabled && matches!(request.call.as_str(), "decide" | "repair") {
+        instructions.push('\n');
+        instructions.push_str(fridica_agent::jira::INSTRUCTIONS);
         instructions.push_str(include_str!("../../assets/prompts/jira.md"));
     }
     let (mut history, trigger) = super::context::prepare(

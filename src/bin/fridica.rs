@@ -33,6 +33,9 @@ enum Command {
     },
     /// Serve Jira project tracking tools over stdio.
     JiraMcp {
+        /// Serve read tools with the dedicated reader credential.
+        #[arg(long)]
+        read_only: bool,
         /// Verify access by listing projects on JIRA_CLOUD_ID.
         #[arg(long)]
         probe: bool,
@@ -236,7 +239,15 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Secret(command) => {
             tokio::task::spawn_blocking(move || fridica::cli::secret::run(command)).await??;
         }
-        Command::JiraMcp { probe } => {
+        Command::JiraMcp { probe, read_only } => {
+            if read_only {
+                if probe {
+                    fridica_agent::jira::probe_read_only().await?;
+                    println!("fridica-jira-mcp:ready");
+                    return Ok(());
+                }
+                return fridica_agent::jira::run_read_only().await;
+            }
             use fridica_agent::jira::TOKEN_ENV;
             use std::os::unix::process::CommandExt;
             // The agent bridge reads its token from the environment. A copied

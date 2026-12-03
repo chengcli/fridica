@@ -43,10 +43,7 @@ impl Service {
                 .is_some_and(|m| matches!(m.transport.as_str(), "local" | "ssh"))
             && policy.fetch_repos.is_empty()
             && match self {
-                Self::Jira => {
-                    matches!(policy.mode.as_str(), "write" | "full")
-                        && allows_host(policy, "mcp.atlassian.com")
-                }
+                Self::Jira => allows_host(policy, "mcp.atlassian.com"),
                 Self::Alphaxiv => allows_host(policy, "api.alphaxiv.org"),
                 // ADS also exposes tools that modify the owner's libraries.
                 Self::Scix => {
@@ -62,9 +59,13 @@ impl Service {
     pub fn instructions(self) -> &'static str {
         static JIRA: LazyLock<String> = LazyLock::new(|| {
             format!(
-            "{} For a brief starting with 'Jira tracking:', use the requested primary issue. Before creating one, search the intended project for jira_thread_label from worker data. Include that label in the create operation. If a write is uncertain, check Jira and report uncertainty if you cannot confirm the outcome. Check link direction and existing links or evidence comments before writing. Finish a successful report with the primary issue's canonical URL on a separate line: Jira issue: https://SITE.atlassian.net/browse/KEY-123.",
-            fridica_agent::jira::INSTRUCTIONS
-        )
+                "{}\nFor a brief starting with 'Jira tracking:', include the thread permalink in the sprint goal. \
+                 Match items by jira_thread_label and their PR or deliverable. Apply the thread label to new items. \
+                 Check the job ID before posting evidence comments. End a successful campaign report with a separate line: \
+                 Jira sprint: https://SITE.atlassian.net/issues/?jql=sprint%20%3D%20ID (use the verified numeric ID). \
+                 For a standalone task end with: Jira issue: https://SITE.atlassian.net/browse/KEY-123.",
+                fridica_agent::jira::INSTRUCTIONS
+            )
         });
         static OVERLEAF: LazyLock<String> = LazyLock::new(|| {
             format!(
@@ -102,6 +103,9 @@ impl Service {
             Self::Overleaf => fridica_agent::overleaf::overleaf("fridica"),
         };
         server.args = vec![format!("{}-mcp", self.name())];
+        if matches!(self, Self::Jira) && policy.mode == "read-only" {
+            restrict_jira(&mut server);
+        }
         if matches!(self, Self::Overleaf) && policy.mode == "write" {
             server
                 .args
@@ -123,6 +127,14 @@ impl Service {
         }
         Some(server)
     }
+}
+
+pub(crate) fn restrict_jira(server: &mut McpServer) {
+    server.args = vec!["jira-mcp".into(), "--read-only".into()];
+    server.env_vars = vec![
+        fridica_agent::jira::READ_TOKEN_ENV.into(),
+        fridica_agent::jira::EMAIL_ENV.into(),
+    ];
 }
 
 fn allows_host(policy: &Policy, host: &str) -> bool {

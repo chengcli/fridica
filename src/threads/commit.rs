@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 pub(super) struct Outcome {
     pub(super) request: ParentRequest,
     pub(super) decision: Decision,
-    pub(super) jira_issue: Option<String>,
+    pub(super) jira_target: Option<super::jira::Target>,
     pub(super) work: super::delegation::Work,
     pub(super) calls: Vec<Call>,
     pub(super) verdict: String,
@@ -349,8 +349,19 @@ pub(super) async fn commit(
                     return Ok(Step::Deferred);
                 }
             }
-            if let Some(url) = &outcome.jira_issue {
-                u.patch_context(&session, &json!({"jira_issue":url}).to_string())?;
+            match &outcome.jira_target {
+                Some(super::jira::Target::Sprint(url)) => {
+                    u.patch_context(
+                        &session,
+                        &json!({"jira_sprint":url,"jira_issue":null}).to_string(),
+                    )?;
+                }
+                Some(super::jira::Target::Issue(url))
+                    if !request.session["context"]["jira_sprint"].is_string() =>
+                {
+                    u.patch_context(&session, &json!({"jira_issue":url}).to_string())?;
+                }
+                _ => {}
             }
             let mut progress = Progress {
                 waiting: request.session["wait_streak"].as_i64().unwrap_or(0),

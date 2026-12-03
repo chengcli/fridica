@@ -206,9 +206,16 @@ impl Launcher for SystemLauncher {
         let native_allowed = crate::overleaf::worker::server(&self.native_config, spec)
             .is_some_and(|expected| spec.mcp_servers.iter().any(|s| s == &expected));
         let mut spec = spec.clone();
-        if !spec.mcp_servers.iter().any(|server| server.name == "jira") {
-            spec.excluded_env
-                .push(fridica_agent::jira::TOKEN_ENV.into());
+        let jira = spec.mcp_servers.iter().find(|s| s.name == "jira");
+        let mut strip_jira = Vec::new();
+        for name in [
+            fridica_agent::jira::TOKEN_ENV,
+            fridica_agent::jira::READ_TOKEN_ENV,
+        ] {
+            if !jira.is_some_and(|s| s.env_vars.iter().any(|v| v == name)) {
+                spec.excluded_env.push(name.into());
+                strip_jira.push(name);
+            }
         }
         if !native_allowed {
             spec.excluded_env.push(NATIVE_ENV.into());
@@ -256,13 +263,16 @@ impl Launcher for SystemLauncher {
         // This inner command guard also strips target-side ambient credentials after
         // Python activation. Confined/Codex-startup helpers use excluded_env instead.
         let guarded = |command: Vec<String>| {
-            if native_available {
-                command
-            } else {
-                let mut words = vec!["/usr/bin/env".into(), "-u".into(), NATIVE_ENV.into()];
-                words.extend(command);
-                words
+            let mut words = vec!["/usr/bin/env".into()];
+            for name in strip_jira
+                .iter()
+                .copied()
+                .chain((!native_available).then_some(NATIVE_ENV))
+            {
+                words.extend(["-u".into(), name.into()]);
             }
+            words.extend(command);
+            words
         };
         let launch = match spec.machine.transport.as_str() {
             "local" => {
