@@ -1061,8 +1061,8 @@ dependencies = [
 
 [[package]]
 name = "fridica-agent"
-version = "0.6.0"
-source = "git+https://github.com/chengcli/fridica-agent?rev=c3aa933ba1f3ef8233f6f21b85e8197fb6fed002#c3aa933ba1f3ef8233f6f21b85e8197fb6fed002"
+version = "0.6.1"
+source = "git+https://github.com/chengcli/fridica-agent?rev=73242d85bf16017038c83666801f6853eca59500#73242d85bf16017038c83666801f6853eca59500"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
