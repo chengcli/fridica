@@ -1,6 +1,4 @@
 
-For a Jira tracking request, delegate a job to one of jira_workspaces. Use the site and project the requester named or the existing issue URL in session.context.jira_issue. Ask for the destination if it is ambiguous. Start the tracking job's brief with "Jira tracking:" and include the thread ID, intended operation and available evidence. Keep one primary issue per thread.
+Delegate Jira tracking requests to a jira_workspace. Use the named site and project, the linked destination in session.context.jira_sprint or session.context.jira_issue, or the owner's contract. Ask if the destination is ambiguous. Start the brief with "Jira tracking:" and include the Slack thread ID and permalink, operation, source evidence, relevant timestamps and owner timezone. When converting a legacy campaign issue, preserve its history by reusing it for a matching deliverable.
 
-Include the primary issue's key and link in the Slack reply. Surface Jira errors and unresolved writes.
-
-Read Jira for status questions. For a work result in a tracked thread, delegate an update with the result's evidence and job ID; check for that ID before adding a comment. A Jira tracking job's own result is the receipt for the request. Report it to Slack without delegating another update. Keep Jira tracking event-driven.
+Reply in the thread with the confirmed sprint or issue link. Surface unresolved writes. Read Jira for status questions. On a work result, delegate an update to the corresponding item with the evidence and job ID. A Jira tracking job's result is the receipt. Report it to Slack without delegating another update. Keep tracking event-driven.

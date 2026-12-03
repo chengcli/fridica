@@ -6251,7 +6251,25 @@ async fn parent_quota_gates_queued_messages_and_retries_once_after_restart() {
 
 #[tokio::test]
 async fn jira_tracking_job_binds_the_issue_without_scheduling_a_review() {
-    let issue = "https://example.atlassian.net/browse/OPS-42";
+    check_tracking_receipt(
+        "jira_issue",
+        "Jira issue",
+        "https://example.atlassian.net/browse/OPS-42",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn jira_campaign_binds_the_sprint_and_routes_evidence_after_restart() {
+    check_tracking_receipt(
+        "jira_sprint",
+        "Jira sprint",
+        "https://example.atlassian.net/issues/?jql=sprint%20%3D%2042",
+    )
+    .await;
+}
+
+async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
     let h = Harness::with_machines(vec![tracking], false, Arc::new(NoJobIo),
@@ -6259,7 +6277,7 @@ async fn jira_tracking_job_binds_the_issue_without_scheduling_a_review() {
     let receipt = || {
         Ok(Outcome {
             result: serde_json::from_value(json!({
-                "status":"done","summary":"Tracked OPS-42","report":format!("Jira issue: {issue}")
+                "status":"done","summary":"Tracked OPS-42","report":format!("{prefix}: {url}")
             }))
             .unwrap(),
             backend_session_id: "jira-test".into(),
@@ -6291,9 +6309,11 @@ async fn jira_tracking_job_binds_the_issue_without_scheduling_a_review() {
     );
     assert_eq!(h.runtime.pass().await.unwrap().turns, 0);
     assert_eq!(
-        h.scalar("SELECT json_extract(context_json,'$.jira_issue') FROM threads")
-            .await,
-        issue
+        h.scalar(&format!(
+            "SELECT json_extract(context_json,'$.{field}') FROM threads"
+        ))
+        .await,
+        url
     );
     assert_eq!(
         h.scalar("SELECT CAST(count(*) AS TEXT) FROM obligations WHERE state='open'")
@@ -6327,7 +6347,7 @@ async fn jira_tracking_job_binds_the_issue_without_scheduling_a_review() {
         let calls = h.parent.calls.lock().unwrap();
         let result = calls.last().unwrap();
         assert_eq!(result.trigger["kind"], "worker_result");
-        assert_eq!(result.session["context"]["jira_issue"], issue);
+        assert_eq!(result.session["context"][field], url);
     }
     h.finish(1, 3).await;
     let delivered = h.runtime.pass().await.unwrap();

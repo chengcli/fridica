@@ -253,7 +253,9 @@ Customize the owner's voice and delegation rules in `contract.md` beside the con
 
 Set `[jira].enabled = true` and allow `mcp.atlassian.com` on a writable local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` or store the token with `fridica secret set jira/token`. To copy it to an SSH worker, run `fridica secret copy user@host jira/token`. The bridge reads the execution account’s keyring if the environment token is empty. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
 
-In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira site and project, or give it an existing issue URL. The worker returns the issue link to the thread. Ask in that thread for current status or to link a prerequisite. Jira holds the assignments, links, evidence and workflow status. Updates follow requests and work results.
+In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira site and project, or give it an existing issue URL. Fridica tracks a campaign as one Jira sprint. Use an Epic for each large PR milestone and a standard Task under that Epic for each independently trackable finding, fix, or ruling. Include the Tasks in the campaign sprint. Link dependencies between milestones. It tracks a standalone task as an issue. The worker returns the confirmed sprint or issue link to the thread and reuses it for updates. Ask in that thread for current status or to link a prerequisite. Jira holds the assignments, links, evidence and workflow status. Updates follow requests and work results.
+
+Fridica fills missing Jira Start dates using the PR opening date for a PR Epic and the first recorded report or request for a finding, fix, or ruling. It uses the owner’s timezone and verifies the saved date.
 
 **Upgrading from the local tracker.** Regenerate service units that pass `--with-roles` and remove `state.project_review_interval_seconds` from your config. Open local assignments are not imported into Jira.
 

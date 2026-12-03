@@ -401,15 +401,15 @@ impl<P: Parent> Actor<P> {
         }
         let reply_limit = self.config.as_ref().map_or(7000, |c| c.limits.reply_chars);
         let worker_result = matches!(kind, "worker_result" | "worker_interrupted");
-        let jira_issue = self
+        let jira_target = self
             .config
             .as_ref()
             .filter(|_| worker_result)
-            .and_then(|config| super::jira::issue_from_result(config, &request.trigger))
-            .map(str::to_owned);
-        let tracked_result = jira_issue.is_none()
+            .and_then(|config| super::jira::target_from_result(config, &request.trigger));
+        let tracked_result = jira_target.is_none()
             && self.config.as_ref().is_some_and(|c| c.jira.enabled)
-            && request.session["context"]["jira_issue"].is_string();
+            && (request.session["context"]["jira_issue"].is_string()
+                || request.session["context"]["jira_sprint"].is_string());
         let mut result = if worker_result && !tracked_result {
             super::results::direct(
                 &request,
@@ -456,7 +456,7 @@ impl<P: Parent> Actor<P> {
                 request,
                 decision,
                 work,
-                jira_issue,
+                jira_target,
                 calls,
                 verdict: respond.verdict,
                 turn: respond.turn,
