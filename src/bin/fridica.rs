@@ -99,6 +99,8 @@ enum Command {
         #[arg(long)]
         project: String,
     },
+    /// Answer approved study questions in one private Slack thread.
+    StudyReply(fridica::cli::study::Args),
     /// Print the version, source fingerprint and native target.
     BuildInfo,
     /// Initialize fresh v6 state offline; existing legacy databases require migrate.
@@ -382,6 +384,7 @@ async fn run(cli: Cli) -> Result<()> {
             })
             .await?;
         }
+        Command::StudyReply(args) => fridica::cli::study::run(args).await?,
         Command::BuildInfo => println!(
             "{}",
             serde_json::to_string_pretty(&fridica::cli::candidate::Build::current())?
