@@ -22,6 +22,7 @@ pub fn catalog() -> Vec<(String, &'static [u8])> {
         "secrets.yml" => "../../assets/secrets.yml",
         "manifest.yaml" => "../../assets/slack-manifest.yaml",
         "prompts/jira.md" => "../../assets/prompts/jira.md",
+        "prompts/jira-bot-table.md" => "../../assets/prompts/jira-bot-table.md",
         "prompts/parent-action.md" => "../../assets/prompts/parent-action.md",
         "prompts/parent-triage.md" => "../../assets/prompts/parent-triage.md",
         "prompts/untrusted.md" => "../../assets/prompts/untrusted.md",

@@ -303,6 +303,10 @@ path="{}"
         }
     }
     async fn intake(&self, peer: bool) {
+        self.intake_from(if peer { "UPEER" } else { "UALICE" }, peer)
+            .await;
+    }
+    async fn intake_from(&self, sender: &str, peer: bool) {
         let message = Message {
             files: vec![],
             event_id: "e1".into(),
@@ -310,7 +314,7 @@ path="{}"
             channel: "CROOM".into(),
             ts: "100.1".into(),
             thread_ts: None,
-            sender: if peer { "UPEER" } else { "UALICE" }.into(),
+            sender: sender.into(),
             text: "<@UOWNER> run checks".into(),
             source: "socket".into(),
             meta: if peer {
@@ -6459,7 +6463,7 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
     let h = Harness::with_machines(vec![tracking], false, Arc::new(NoJobIo),
-        "[jira]\nenabled=true\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+        "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
     let receipt = || {
         Ok(Outcome {
             result: serde_json::from_value(json!({
@@ -6470,7 +6474,17 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
         })
     };
     h.worker.outcomes.lock().unwrap().push_back(receipt());
-    h.intake(false).await;
+    h.intake_from("UOWNER", false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 0);
+    h.runtime
+        .instruct(
+            SESSION.into(),
+            "Track this project in OPS".into(),
+            "track-ops".into(),
+            Authority::Owner,
+        )
+        .await
+        .unwrap();
     assert_eq!(h.runtime.pass().await.unwrap().started, 1);
     h.finish(1, 1).await;
     assert_eq!(h.runtime.pass().await.unwrap().delivered, 1);
@@ -6526,7 +6540,9 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
         .await
         .unwrap();
     assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.clock.set(2010.);
     h.finish(1, 2).await;
+    h.clock.set(2090.);
     h.worker.outcomes.lock().unwrap().push_back(receipt());
     assert_eq!(h.runtime.pass().await.unwrap().started, 1);
     {
@@ -6534,6 +6550,17 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
         let result = calls.last().unwrap();
         assert_eq!(result.trigger["kind"], "worker_result");
         assert_eq!(result.session["context"][field], url);
+        let source = &result.trigger["results"][0];
+        let reports = result.session["jira_worker_reports"].as_array().unwrap();
+        assert_eq!(reports.len(), 1);
+        let row = &reports[0];
+        assert_eq!(row["job_id"], source["id"]);
+        assert_eq!(row["worker_id"], source["worker_id"]);
+        assert_eq!(row["role"], source["role"]);
+        assert_eq!(row["task"], "Run focused checks");
+        assert_eq!(row["status"], "done");
+        assert_eq!(row["progress"], "Checks passed");
+        assert_eq!(row["reported_at"], "1970-01-01T00:33:30.000Z");
     }
     h.finish(1, 3).await;
     let delivered = h.runtime.pass().await.unwrap();

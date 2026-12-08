@@ -143,6 +143,9 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         fingerprint: format!("{:x}", Sha256::digest(source.as_bytes())),
     };
     super::github_mcp::validate(&config)?;
+    if let Some(table) = &config.jira.bot_table {
+        table.validate()?;
+    }
     super::overleaf::validate(&config)?;
     for (enabled, token) in [
         (config.jira.enabled, fridica_agent::jira::TOKEN_ENV),

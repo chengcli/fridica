@@ -28,7 +28,7 @@ impl super::backend::Instructions for OwnerInstructions {
         } else {
             "GitHub MCP is unavailable for this placement. Report review findings without claiming GitHub publication."
         };
-        let research = crate::research::SERVICES
+        let mut research = crate::research::SERVICES
             .into_iter()
             .filter(|service| service.available(config, &machine.name, &workspace.policy))
             .map(|service| service.instructions())
@@ -36,6 +36,10 @@ impl super::backend::Instructions for OwnerInstructions {
             .join("\n");
         let mut data = json!({"owner_id":config.owner.slack_user,"profile":config.owner.profile,"machine":machine.payload(0),"workspace":worker.workspace});
         if crate::research::Service::Jira.available(config, &machine.name, &workspace.policy) {
+            if let Some(table) = &config.jira.bot_table {
+                data["jira_bot_table"] = json!(table);
+                research.push_str(include_str!("../../assets/prompts/jira-bot-table.md"));
+            }
             data["jira_thread_label"] = json!(format!(
                 "fridica-{}",
                 worker.session_id.replace([':', '.'], "-")

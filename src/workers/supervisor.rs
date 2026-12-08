@@ -611,7 +611,7 @@ impl Supervisor {
         Ok(())
     }
 }
-fn owns_slack_root(
+pub(crate) fn owns_slack_root(
     session: &str,
     workspace: &str,
     owner: &str,

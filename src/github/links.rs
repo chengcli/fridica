@@ -55,6 +55,15 @@ impl Link {
     }
 }
 pub fn links(texts: &[String]) -> Vec<Link> {
+    matching_links(texts.iter().map(String::as_str), |_| true)
+}
+
+/// Return up to three matching links. Unwanted kinds consume neither a slot
+/// nor the repository/number key shared by GitHub issues and pull requests.
+pub(crate) fn matching_links<'a>(
+    texts: impl IntoIterator<Item = &'a str>,
+    matches: impl Fn(&Link) -> bool,
+) -> Vec<Link> {
     let mut found: Vec<Link> = vec![];
     for text in texts {
         for m in LINK.captures_iter(text) {
@@ -74,7 +83,7 @@ pub fn links(texts: &[String]) -> Vec<Link> {
                 kind: if &m[3] == "pull" { "pull" } else { "issue" }.into(),
                 number,
             };
-            if found.iter().any(|v| v.key() == entry.key()) {
+            if !matches(&entry) || found.iter().any(|v| v.key() == entry.key()) {
                 continue;
             }
             found.push(entry);

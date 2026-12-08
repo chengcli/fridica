@@ -317,18 +317,12 @@ impl<P: Parent> Actor<P> {
                 }
             }
         }
-        let origin = self
-            .config
-            .as_ref()
-            .map_or(crate::config::overleaf::DEFAULT_ORIGIN, |config| {
-                config.overleaf.origin()
-            });
         let mut request = load(
             &self.store,
             id,
             session.clone(),
             self.owner.clone(),
-            origin.to_owned(),
+            self.config.clone(),
             self.clock.now(),
         )
         .await?;
@@ -865,7 +859,7 @@ async fn load(
     id: i64,
     session: String,
     owner: String,
-    origin: String,
+    config: Option<Arc<Config>>,
     now: f64,
 ) -> Result<ParentRequest> {
     store.transact(move|u| {
@@ -916,7 +910,11 @@ async fn load(
             history:history.iter().rev().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,
             obligations:obligations.iter().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,previous:None,errors:vec![]};
         retire_coordination(u, &mut result, &session, now)?;
-        super::overleaf::attach(u, &mut result, &owner, &origin)?;
+        let origin = config.as_ref().map_or(crate::config::overleaf::DEFAULT_ORIGIN, |config| config.overleaf.origin());
+        super::overleaf::attach(u, &mut result, &owner, origin)?;
+        if let Some(config) = &config {
+            super::jira::attach_reports(u, &mut result, config)?;
+        }
         Ok(result)
     }).await
 }
@@ -1304,16 +1302,9 @@ mod lifecycle_tests {
                 .await
                 .unwrap()
                 .unwrap();
-            let paused = load(
-                &store,
-                id,
-                session.clone(),
-                String::new(),
-                crate::config::overleaf::DEFAULT_ORIGIN.into(),
-                20.,
-            )
-            .await
-            .unwrap();
+            let paused = load(&store, id, session.clone(), String::new(), None, 20.)
+                .await
+                .unwrap();
             controls::apply(
                 &store,
                 session.clone(),
@@ -1348,16 +1339,9 @@ mod lifecycle_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(claimed.0, id);
-            let before_clean = load(
-                &store,
-                id,
-                session.clone(),
-                String::new(),
-                crate::config::overleaf::DEFAULT_ORIGIN.into(),
-                20.,
-            )
-            .await
-            .unwrap();
+            let before_clean = load(&store, id, session.clone(), String::new(), None, 20.)
+                .await
+                .unwrap();
             controls::apply(
                 &store,
                 session.clone(),

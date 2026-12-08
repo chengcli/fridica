@@ -80,6 +80,35 @@ fn frozen_configuration_resolution_and_validation_match() {
 fn basic(root: &Path) -> String {
     format!("[owner]\nslack_user='UOWNER'\n[slack]\nworkspace='TTEAM'\nchannels=['CROOM']\n[machines.local.workspaces]\nproject='{}'\n[state]\npath='{}'\n",root.join("project").display(),root.join("db").display())
 }
+
+#[test]
+fn jira_bot_table_requires_distinct_site_scoped_custom_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("project")).unwrap();
+    let source = format!("{}\n[jira]\nenabled = true\n", basic(root));
+    let parse = |s: &str| loader::parse(s, &root.join("config.toml"), &context(root));
+    assert!(parse(&source).unwrap().jira.bot_table.is_none());
+    let configured = format!(
+        "{source}
+[jira.bot_table]
+site='https://example.atlassian.net'
+project='OPS'
+bot='customfield_10101'
+pull_request='customfield_10102'
+progress='customfield_10103'
+reported_at='customfield_10104'"
+    );
+    let fields = parse(&configured).unwrap().jira.bot_table.unwrap();
+    assert_eq!(fields.reported_at, "customfield_10104");
+    for (old, invalid) in [
+        ("customfield_10104", "customfield_10101"),
+        ("customfield_10103", "assignee"),
+        ("example.atlassian.net", "example.atlassian.net/other"),
+    ] {
+        assert!(parse(&configured.replace(old, invalid)).is_err());
+    }
+}
 #[test]
 fn v6_attention_defaults_and_legacy_overrides_do_not_mutate_configuration() {
     let dir = tempfile::Builder::new()
