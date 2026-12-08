@@ -12,7 +12,7 @@ pub fn build(
     request: &ParentRequest,
 ) -> Result<(String, serde_json::Value, String)> {
     let rules = contract::load(config.owner.contract.as_deref())?;
-    let (mut instructions, schema, model) = match request.call.as_str() {
+    let (mut instructions, mut schema, model) = match request.call.as_str() {
         "triage" => (
             format!("{}\n{TRIAGE}", rules.participation),
             super::schema::triage(),
@@ -32,6 +32,9 @@ pub fn build(
         ),
         _ => bail!("unsupported parent call"),
     };
+    if matches!(request.call.as_str(), "decide" | "repair") {
+        crate::workers::deliverables::parent_schema(&mut schema);
+    }
     if config.jira.enabled && matches!(request.call.as_str(), "decide" | "repair") {
         instructions.push('\n');
         instructions.push_str(fridica_agent::jira::INSTRUCTIONS);
@@ -46,6 +49,7 @@ pub fn build(
         history.drain(..history.len() - 15);
     }
     let mut session = request.session.clone();
+    crate::workers::deliverables::limit_prompt(&mut session);
     // Retained in persisted snapshots for compatibility, not an active parent input.
     if let Some(session) = session.as_object_mut() {
         session.remove("debriefed_turn");

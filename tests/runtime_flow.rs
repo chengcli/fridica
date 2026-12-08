@@ -1511,6 +1511,62 @@ async fn a_fork_worker_delegation_forks_the_source_session_into_a_new_worker() {
 }
 
 #[tokio::test]
+async fn fresh_worker_inherits_only_its_deliverables_after_restart() {
+    let cpu = json!({"id":"cpu-check","acceptance":"Pass the CPU restart comparison at rev A"});
+    let gpu = json!({"id":"gpu-time","acceptance":"Measure the GPU time at rev A"});
+    let mut first = delegate();
+    first["delegations"][0]["items"] =
+        json!([cpu,gpu,{"id":"interface","acceptance":"Find the interface owner"}]);
+    let mut next = delegate();
+    next["delegations"][0]["context"] = json!("fresh");
+    next["delegations"][0]["items"] = json!([cpu, gpu]);
+    let h = Harness::new(vec![first, next], false).await;
+    h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({"status":"done","summary":"Two measurements attempted","annotations":{"deliverables":[
+            {"id":"cpu-check","status":"done","detail":"restart.log: identical"},
+            {"id":"gpu-time","status":"blocked","detail":"GPU occupied"}
+        ]}})).unwrap(),
+        backend_session_id:"first-run".into(),
+    }));
+    h.intake(false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.close().await.unwrap();
+    let runtime = Runtime::start(
+        h.store.clone(),
+        h.config.clone(),
+        Adapters {
+            parent: h.parent.clone(),
+            delivery: h.sink.clone(),
+            workers: Arc::new(Fakes(h.worker.clone())),
+            job_io: Arc::new(NoJobIo),
+            machine_load: None,
+        },
+        h.clock.clone(),
+        h.ids.clone(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 2).await;
+    let calls = h.worker.calls.lock().unwrap().clone();
+    let brief = &calls[1].brief;
+    assert!(
+        brief.contains("restart.log: identical") && brief.contains("GPU occupied"),
+        "{brief}"
+    );
+    assert!(
+        !brief.contains("interface") && calls[1].resume.is_empty(),
+        "{brief}"
+    );
+    let latest = h.parent.calls.lock().unwrap().last().unwrap().session["deliverables"].clone();
+    assert_eq!(latest["cpu-check"]["reported_by"], calls[0].job_id);
+    assert_eq!(latest["gpu-time"]["status"], "blocked");
+    runtime.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_fresh_delegation_gets_only_the_brief() {
     let mut fresh = delegate();
     fresh["delegations"][0]["context"] = json!("fresh");

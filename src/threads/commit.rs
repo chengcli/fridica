@@ -443,6 +443,7 @@ pub(super) async fn commit(
                 id,
                 now,
                 hold_clears(request, decision),
+                &request.session[crate::workers::deliverables::KEY],
             )?;
             queue_handoffs(u, id, &session, request, decision, now)?;
             let changes = decision

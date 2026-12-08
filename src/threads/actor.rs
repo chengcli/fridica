@@ -2,6 +2,7 @@
 //! Parent I/O never holds a database transaction. Version checks fence owner
 //! controls arriving during a call; all resulting state effects commit together.
 use super::commit::{commit, event_id, Outcome, Rules};
+use crate::workers::deliverables::{self, Assignment, Items};
 use crate::{
     attention::{self, Capacity},
     config::{Attention, Config},
@@ -18,6 +19,8 @@ use fridica_core::store::{
 };
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::Arc, time::Duration};
+
+type AssignedDecision = (Decision, Vec<Vec<Assignment>>);
 
 #[derive(Debug, PartialEq)]
 pub enum Step {
@@ -428,8 +431,8 @@ impl<P: Parent> Actor<P> {
                 result = super::results::recover_local(&self.store, scope, &mut request).await?;
             }
         }
-        let decision = match result {
-            Some(decision) => decision,
+        let (decision, assignments) = match result {
+            Some(decision) => (decision, vec![]),
             None => {
                 self.attach_load(&mut request).await?;
                 match self.decide(&mut request, &mut calls).await? {
@@ -442,12 +445,17 @@ impl<P: Parent> Actor<P> {
                 }
             }
         };
-        let work = super::delegation::prepare(
+        let mut work = super::delegation::prepare(
             &decision,
             &request,
             delegation_scope(self.config.as_deref(), &request),
             Some(self.ids.as_ref()),
         )?;
+        let mut items = Items::load(&request.session[deliverables::KEY])?;
+        for (job, assigned) in work.jobs.iter_mut().zip(&assignments) {
+            items.assign(job, assigned);
+        }
+        items.store(&mut request.session)?;
         commit(
             &self.store,
             id,
@@ -657,7 +665,7 @@ impl<P: Parent> Actor<P> {
         &self,
         request: &mut ParentRequest,
         calls: &mut Vec<Call>,
-    ) -> Result<std::result::Result<Decision, (&'static str, f64)>> {
+    ) -> Result<std::result::Result<AssignedDecision, (&'static str, f64)>> {
         for round in 0..2 {
             request.call = if round == 0 { "decide" } else { "repair" }.into();
             let (raw, mut call) = self.call(request).await?;
@@ -669,11 +677,14 @@ impl<P: Parent> Actor<P> {
             let Some(raw) = raw else {
                 call.settlement_error = Some("parent_unavailable");
                 calls.push(call);
-                return Ok(Ok(super::failure::blocked(false)));
+                return Ok(Ok((super::failure::blocked(false), vec![])));
             };
-            match validate(&raw, request, now).and_then(|mut d| {
+            let parsed: Result<AssignedDecision> = (|| {
+                let mut data = raw.clone();
+                let assignments = deliverables::take_assignments(&mut data, &request.session)?;
+                let mut d = validate(&data, request, now)?;
                 if let Err(question) = super::overleaf::check(&mut d, request) {
-                    return Ok(super::overleaf::clarify(question));
+                    return Ok((super::overleaf::clarify(question), vec![]));
                 }
                 super::delegation::prepare(
                     &d,
@@ -681,8 +692,9 @@ impl<P: Parent> Actor<P> {
                     delegation_scope(self.config.as_deref(), request),
                     None,
                 )?;
-                Ok(d)
-            }) {
+                Ok((d, assignments))
+            })();
+            match parsed {
                 Ok(decision) => {
                     calls.push(call);
                     return Ok(Ok(decision));
@@ -700,7 +712,7 @@ impl<P: Parent> Actor<P> {
                 }
             }
         }
-        Ok(Ok(super::failure::blocked(true)))
+        Ok(Ok((super::failure::blocked(true), vec![])))
     }
     /// The parent hit its backend's usage limit (#107). That is temporary:
     /// the item stays pending and is retried after `failure::RATE_LIMIT_RETRY`, the
@@ -877,7 +889,8 @@ async fn load(
             let recent:Vec<Value>=recent.iter().rev().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?;
             session_data["channel_context"]=json!(crate::parent::context::bounded(&recent,4000));
         }
-        let (revision, notes)=super::effects::notes(u,&session)?;
+        let (revision, mut notes)=deliverables::read_notes(u,&session)?;
+        if let Some(items)=notes.as_object_mut().and_then(|m|m.remove(deliverables::KEY)) {session_data[deliverables::KEY]=items;}
         session_data["notes"]=json!({"revision":revision,"data":notes});
         let (decisions,debriefed)=u.turn_decisions(&session)?;
         session_data["decisions"]=serde_json::from_str(&decisions)?;

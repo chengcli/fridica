@@ -24,6 +24,9 @@ pub(super) fn load(u: &mut dyn Unit, session: &str, reference: &str) -> Result<V
     let mut rows: Vec<_> = rows.into_iter().filter(|r| r["reported"] == 0).collect();
     for row in &mut rows {
         let job = u.job_record(row["id"].as_str().unwrap_or(""))?;
+        if crate::workers::deliverables::tracked(&job) {
+            row["tracked_deliverables"] = json!(true);
+        }
         if matches!(job.deliverable.as_str(), "markdown" | "figures_pdf")
             || row["result"]["artifacts"]
                 .as_array()
@@ -79,7 +82,10 @@ pub(super) fn direct(
     let r = &request.trigger["results"][0];
     // A text report that also lists files needs a parent decision: forwarding
     // its prose verbatim can say "attached" for files that cannot be sent.
-    if r["deliverable"] == "report" || r["job_status"] != "done" || r["result"]["status"] != "done"
+    if r["tracked_deliverables"] == true
+        || r["deliverable"] == "report"
+        || r["job_status"] != "done"
+        || r["result"]["status"] != "done"
     {
         return Ok(None);
     }
