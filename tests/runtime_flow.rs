@@ -6459,6 +6459,103 @@ async fn jira_campaign_binds_the_sprint_and_routes_evidence_after_restart() {
     .await;
 }
 
+/// A sync request reports a running job's newest note: the store query picks
+/// the highest sequence of the current attempt, not an older or stale note.
+#[tokio::test]
+async fn jira_sync_reports_the_newest_note_of_the_current_attempt() {
+    let file = Arc::new(ProgressFile::default());
+    let h = Harness::with_machines(
+        vec![delegate(), json!({"reply":{"text":"Synced.","status":"complete"}})],
+        false,
+        file.clone(),
+        "[limits]\nprogress_interval=0.02\nprogress_chars=200\n[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']",
+        None,
+    )
+    .await;
+    h.intake_from("UOWNER", false).await;
+    h.runtime.pass().await.unwrap();
+    h.runtime
+        .instruct(
+            SESSION.into(),
+            "Run the checks".into(),
+            "jira-run-checks".into(),
+            Authority::Owner,
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    let job = h.scalar("SELECT id FROM jobs").await;
+    let name = format!("progress-{job}-1.md");
+    let harness = &h;
+    let notes = |n: usize| async move {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while harness
+                .scalar("SELECT CAST(count(*) AS TEXT) FROM job_progress")
+                .await
+                != n.to_string()
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+    };
+    // Wait until the poller has read the empty file, then append two notes.
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    h.clock.set(500.);
+    let mut contents = b"Built the target.\n".to_vec();
+    file.0
+        .lock()
+        .unwrap()
+        .insert(name.clone(), contents.clone());
+    notes(1).await;
+    h.clock.set(600.);
+    contents.extend(b"CPU check passed; CUDA check running.\n");
+    file.0.lock().unwrap().insert(name, contents);
+    notes(2).await;
+    // A later note of an earlier attempt is not current progress.
+    h.store
+        .call(move |c| {
+            c.execute("INSERT INTO job_progress(job_id,attempt,seq,text,created) VALUES(?,0,9,'Stale attempt',700)", [&job])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.store
+        .call(|c| {
+            c.execute("UPDATE threads SET context_json=json_set(COALESCE(context_json,'{}'),'$.jira_issue','https://example.atlassian.net/browse/OPS-42')", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.runtime.pass().await.unwrap();
+    h.runtime
+        .instruct(
+            SESSION.into(),
+            "Sync bot work to Jira".into(),
+            "jira-sync-bots".into(),
+            Authority::Owner,
+        )
+        .await
+        .unwrap();
+    h.runtime.pass().await.unwrap();
+    {
+        let calls = h.parent.calls.lock().unwrap();
+        let sync = calls.last().unwrap();
+        assert_eq!(sync.trigger["kind"], "owner_instruction");
+        let reports = sync.session["jira_worker_reports"].as_array().unwrap();
+        assert_eq!(reports.len(), 1, "{reports:?}");
+        assert_eq!(reports[0]["status"], "running");
+        assert_eq!(
+            reports[0]["progress"],
+            "CPU check passed; CUDA check running."
+        );
+        assert_eq!(reports[0]["reported_at"], "1970-01-01T00:10:00.000Z");
+    }
+    h.finish(1, 1).await;
+    h.runtime.close().await.unwrap();
+}
+
 async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
