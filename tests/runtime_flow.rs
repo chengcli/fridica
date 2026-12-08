@@ -1522,9 +1522,13 @@ async fn fresh_worker_inherits_only_its_deliverables_after_restart() {
     next["delegations"][0]["items"] = json!([cpu, gpu]);
     let h = Harness::new(vec![first, next], false).await;
     h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        // A malformed entry and a completion without provenance stay open;
+        // their valid siblings are kept.
         result: serde_json::from_value(json!({"status":"done","summary":"Two measurements attempted","annotations":{"deliverables":[
-            {"id":"cpu-check","status":"done","detail":"restart.log: identical"},
-            {"id":"gpu-time","status":"blocked","detail":"GPU occupied"}
+            {"id":"cpu-check","status":"done","detail":"restart.log: identical","target":"owner/project","head":"ab".repeat(20)},
+            {"id":"gpu-time","status":"blocked","detail":"GPU occupied"},
+            {"id":"interface","status":"done","detail":"Alice owns it"},
+            {"id":"gpu-time","detail":"no status"}
         ]}})).unwrap(),
         backend_session_id:"first-run".into(),
     }));
@@ -1562,7 +1566,17 @@ async fn fresh_worker_inherits_only_its_deliverables_after_restart() {
     );
     let latest = h.parent.calls.lock().unwrap().last().unwrap().session["deliverables"].clone();
     assert_eq!(latest["cpu-check"]["reported_by"], calls[0].job_id);
+    assert_eq!(latest["cpu-check"]["head"], "ab".repeat(20));
+    assert_eq!(
+        (
+            &latest["cpu-check"]["machine"],
+            &latest["cpu-check"]["workspace"]
+        ),
+        (&json!("local"), &json!("project"))
+    );
     assert_eq!(latest["gpu-time"]["status"], "blocked");
+    assert_eq!(latest["interface"]["status"], "pending");
+    assert!(latest["interface"].get("detail").is_none());
     runtime.close().await.unwrap();
 }
 

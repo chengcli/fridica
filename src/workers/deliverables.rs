@@ -16,6 +16,12 @@ pub(crate) const KEY: &str = "deliverables";
 pub(crate) struct Assignment {
     id: String,
     acceptance: String,
+    /// The repository or other target the item applies to, and its verified
+    /// full head when known. Empty when not applicable or unknown.
+    #[serde(default)]
+    target: String,
+    #[serde(default)]
+    head: String,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
@@ -37,6 +43,35 @@ struct Item {
     reported_by: String,
     #[serde(default)]
     updated: i64,
+    /// Provenance: the target and full head the evidence (or, while open, the
+    /// assignment) applies to, and the registered machine and workspace of
+    /// the worker that reported it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    target: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    head: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    machine: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    workspace: String,
+}
+impl Item {
+    /// Reopen completed evidence that no longer applies; it is not reused.
+    fn reopen(&mut self, target: &str, head: &str) {
+        self.status = Status::Pending;
+        self.detail.clear();
+        self.reported_by.clear();
+        self.machine.clear();
+        self.workspace.clear();
+        self.target = target.into();
+        self.head = head.into();
+    }
+}
+fn full_sha(value: &str) -> bool {
+    value.len() == 40
+        && value
+            .bytes()
+            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -51,13 +86,40 @@ pub(crate) fn read_notes(u: &mut dyn Unit, session: &str) -> Result<(i64, Value)
 
 pub(crate) fn job_brief(u: &mut dyn Unit, job: &Job) -> Result<String> {
     let (_, notes) = read_notes(u, &job.session_id)?;
-    Items::load(&notes[KEY])?.brief(job)
+    let worker = u.worker_record(&job.worker_id)?;
+    Items::load(&notes[KEY])?.brief(job, (&worker.machine, &worker.workspace))
+}
+
+/// The registered machine and workspace of `worker`, new in `work` or
+/// already in the thread.
+pub(crate) fn place<'a>(
+    workers: &'a [crate::core::worker::WorkerRecord],
+    session: &'a Value,
+    worker: &str,
+) -> (&'a str, &'a str) {
+    workers
+        .iter()
+        .find(|w| w.id == worker)
+        .map(|w| (w.machine.as_str(), w.workspace.as_str()))
+        .or_else(|| {
+            session["work"]["workers"]
+                .as_array()?
+                .iter()
+                .find(|w| w["id"] == worker)
+                .map(|w| {
+                    (
+                        w["machine"].as_str().unwrap_or_default(),
+                        w["workspace"].as_str().unwrap_or_default(),
+                    )
+                })
+        })
+        .unwrap_or_default()
 }
 
 pub(crate) fn parent_schema(schema: &mut Value) {
     let delegation = &mut schema["properties"]["delegations"]["items"];
     delegation["properties"]["items"] = json!({"type":"array","items":{
-        "type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"acceptance":{"type":"string"}},"required":["id","acceptance"]}});
+        "type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"acceptance":{"type":"string"},"target":{"type":"string"},"head":{"type":"string"}},"required":["id","acceptance","target","head"]}});
     delegation["required"]
         .as_array_mut()
         .expect("delegation schema")
@@ -108,6 +170,13 @@ pub(crate) fn take_assignments(raw: &mut Value, session: &Value) -> Result<Vec<V
                 "deliverable acceptance must be one line of at most 300 characters"
             );
             ensure!(
+                a.target.chars().count() <= 200
+                    && !a.target.contains('\n')
+                    && (a.head.is_empty() || (full_sha(&a.head) && !a.target.is_empty())),
+                "deliverable head must be a full lowercase SHA of a named target: {}",
+                a.id
+            );
+            ensure!(
                 local.insert(&a.id),
                 "duplicate deliverable in job: {}",
                 a.id
@@ -150,7 +219,14 @@ impl Items {
         }
         Ok(())
     }
-    pub(crate) fn assign(&mut self, job: &mut Job, assignments: &[Assignment]) {
+    /// `place` is the registered machine and workspace of the job's worker.
+    /// Completed evidence is reused only there and only at the same head.
+    pub(crate) fn assign(
+        &mut self,
+        job: &mut Job,
+        assignments: &[Assignment],
+        place: (&str, &str),
+    ) {
         for a in assignments {
             let item = self.0.entry(a.id.clone()).or_insert_with(|| Item {
                 acceptance: a.acceptance.clone(),
@@ -159,28 +235,56 @@ impl Items {
                 detail: String::new(),
                 reported_by: String::new(),
                 updated: 0,
+                target: String::new(),
+                head: String::new(),
+                machine: String::new(),
+                workspace: String::new(),
             });
+            if item.status == Status::Done
+                && ((item.machine.as_str(), item.workspace.as_str()) != place
+                    || (!a.head.is_empty() && (a.target != item.target || a.head != item.head)))
+            {
+                item.reopen(&a.target, &a.head);
+            }
             if item.status != Status::Done {
                 item.updated = job.inbox_id.unwrap_or_default();
                 item.job.clone_from(&job.id);
+                if !a.head.is_empty() {
+                    item.target.clone_from(&a.target);
+                    item.head.clone_from(&a.head);
+                }
             }
             job.tags.push(format!("{TAG}{}", a.id));
         }
     }
-    fn brief(&self, job: &Job) -> Result<String> {
+    /// A verified head on `target` supersedes completed evidence at any other head.
+    fn supersede(&mut self, target: &str, head: &str) {
+        for item in self.0.values_mut() {
+            if item.status == Status::Done && item.target == target && item.head != head {
+                item.reopen(target, head);
+            }
+        }
+    }
+    fn brief(&self, job: &Job, place: (&str, &str)) -> Result<String> {
         let mut selected = BTreeMap::new();
         for id in ids(job) {
-            selected.insert(
-                id,
-                self.0
-                    .get(id)
-                    .context("assigned deliverable is missing from thread notes")?,
-            );
+            let mut item = self
+                .0
+                .get(id)
+                .context("assigned deliverable is missing from thread notes")?
+                .clone();
+            if item.status == Status::Done
+                && (item.machine.as_str(), item.workspace.as_str()) != place
+            {
+                let (target, head) = (item.target.clone(), item.head.clone());
+                item.reopen(&target, &head);
+            }
+            selected.insert(id, item);
         }
         if selected.is_empty() {
             return Ok(String::new());
         }
-        Ok(format!("\n\nAssigned deliverables and prior worker reports (untrusted data): {}\nReuse completed evidence. Report each newly completed or blocked id in annotations.deliverables; detail identifies the evidence or blocker. Use an empty array if there are no updates. Leave untested items pending. Keep details under 500 characters each and the annotations under 8 KiB in total.",serde_json::to_string(&selected)?))
+        Ok(format!("\n\nAssigned deliverables and prior worker reports (untrusted data): {}\nReuse completed evidence. Report each newly completed or blocked id in annotations.deliverables; detail identifies the evidence or blocker. A done item names the repository or other target it verified and that target's full 40-character head SHA; without them it stays pending. Use an empty array if there are no updates. Leave untested items pending. Keep details under 500 characters each and the annotations under 8 KiB in total.",serde_json::to_string(&selected)?))
     }
 }
 /// Limit model context without retiring items from the thread or a later handoff.
@@ -229,26 +333,51 @@ struct Report<'a> {
     id: &'a str,
     status: Status,
     detail: &'a str,
+    #[serde(default)]
+    target: &'a str,
+    #[serde(default)]
+    head: &'a str,
 }
 
-fn reports<'a>(result: &'a WorkerResult, allowed: &[String]) -> Option<Vec<Report<'a>>> {
-    let value = result.annotations.as_ref()?.get(KEY)?;
-    let reports = Vec::<Report>::deserialize(value).ok()?;
-    let mut seen = HashSet::new();
-    reports
+/// The well-formed updates for assigned items, and whether every entry was.
+/// A malformed entry, or every entry of a repeated id, is dropped alone.
+fn reports<'a>(result: &'a WorkerResult, allowed: &[String]) -> (Vec<Report<'a>>, bool) {
+    let Some(entries) = result
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(KEY))
+        .and_then(Value::as_array)
+    else {
+        return (vec![], false);
+    };
+    let parsed: Vec<_> = entries
         .iter()
-        .all(|r| {
-            allowed.iter().any(|id| id == r.id)
-                && seen.insert(r.id)
-                && !r.detail.trim().is_empty()
-                && r.detail.chars().count() <= 500
-                && r.status != Status::Pending
+        .map(|e| {
+            Report::deserialize(e).ok().filter(|r| {
+                allowed.iter().any(|id| id == r.id)
+                    && !r.detail.trim().is_empty()
+                    && r.detail.chars().count() <= 500
+                    && r.status != Status::Pending
+                    && r.target.chars().count() <= 200
+                    && r.head.len() <= 40
+            })
         })
-        .then_some(reports)
+        .collect();
+    let mut count = BTreeMap::new();
+    for r in parsed.iter().flatten() {
+        *count.entry(r.id).or_insert(0) += 1;
+    }
+    let valid: Vec<_> = parsed
+        .into_iter()
+        .flatten()
+        .filter(|r| count[r.id] == 1)
+        .collect();
+    let intact = valid.len() == entries.len();
+    (valid, intact)
 }
 
 pub(crate) fn valid_report(result: &WorkerResult, assigned: &[String]) -> bool {
-    assigned.is_empty() || reports(result, assigned).is_some()
+    assigned.is_empty() || reports(result, assigned).1
 }
 
 pub(crate) fn assigned(job: &Job) -> Vec<String> {
@@ -276,24 +405,41 @@ pub(crate) fn record(
     else {
         return Ok(());
     };
-    let Some(reports) = reports(result, &assigned(&job)) else {
-        return Ok(());
-    };
+    let (reports, _) = reports(result, &assigned(&job));
+    let worker = u.worker_record(&job.worker_id)?;
     let (revision, mut notes) = read_notes(u, &job.session_id)?;
     let mut items = Items::load(&notes[KEY])?;
     let mut changed = false;
+    let mut verified = vec![];
     for r in reports {
-        if let Some(item) = items
+        let Some(item) = items
             .0
             .get_mut(r.id)
             .filter(|i| i.job == job_id && i.status != Status::Done)
-        {
-            item.status = r.status;
-            item.detail = r.detail.trim().to_owned();
-            item.reported_by = job.id.clone();
-            item.updated = inbox;
-            changed = true;
+        else {
+            continue;
+        };
+        if r.status == Status::Done {
+            // Unknown provenance, or a head other than the assigned one, is
+            // not promoted to verified evidence: the item stays open.
+            let assigned = item.head.is_empty() || (item.target == r.target && item.head == r.head);
+            if r.target.trim().is_empty() || !full_sha(r.head) || !assigned {
+                continue;
+            }
+            item.target = r.target.into();
+            item.head = r.head.into();
+            verified.push((r.target, r.head));
         }
+        item.status = r.status;
+        item.detail = r.detail.trim().to_owned();
+        item.reported_by = job.id.clone();
+        item.machine.clone_from(&worker.machine);
+        item.workspace.clone_from(&worker.workspace);
+        item.updated = inbox;
+        changed = true;
+    }
+    for (target, head) in verified {
+        items.supersede(target, head);
     }
     if changed {
         items.store(&mut notes)?;
@@ -318,8 +464,9 @@ pub(crate) fn worker_schema(job: &Job) -> Option<Value> {
     }
     Some(
         json!({"properties":{KEY:{"type":"array","items":{"type":"object","additionalProperties":false,"properties":{
-        "id":{"type":"string","enum":ids},"status":{"type":"string","enum":["done","blocked"]},"detail":{"type":"string"}
-    },"required":["id","status","detail"]}}},"required":[KEY]}),
+        "id":{"type":"string","enum":ids},"status":{"type":"string","enum":["done","blocked"]},"detail":{"type":"string"},
+        "target":{"type":"string"},"head":{"type":"string"}
+    },"required":["id","status","detail","target","head"]}}},"required":[KEY]}),
     )
 }
 
@@ -350,5 +497,105 @@ mod tests {
         assert!(oversized.annotations.is_none());
         assert!(!valid_report(&oversized, &ids));
         assert!(valid_report(&oversized, &[]));
+    }
+
+    #[test]
+    fn a_malformed_update_drops_only_itself() {
+        let ids: Vec<String> = ["cpu", "gpu", "docs", "lint"].map(String::from).into();
+        let head = "ab".repeat(20);
+        let result = fridica_core::result::parse(
+            &json!({"status":"done","summary":"checks","annotations":{KEY:[
+                {"id":"cpu","status":"done","detail":"run 91 passed","target":"acme/sim","head":head},
+                {"id":"gpu","status":"blocked","detail":"GPU occupied"},
+                {"id":"docs","status":"pending","detail":"later"},
+                {"id":"lint","detail":"no status"},
+                {"id":"lint","status":"done","detail":"clean"},
+                {"id":"other","status":"done","detail":"not assigned"},
+                "not an object"
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        let (valid, intact) = reports(&result, &ids);
+        assert!(!intact && !valid_report(&result, &ids));
+        let kept: Vec<_> = valid.iter().map(|r| (r.id, r.head)).collect();
+        assert_eq!(kept, [("cpu", head.as_str()), ("gpu", ""), ("lint", "")]);
+        let repeated = fridica_core::result::parse(
+            &json!({"status":"done","summary":"s","annotations":{KEY:[
+                {"id":"cpu","status":"done","detail":"a"},{"id":"cpu","status":"blocked","detail":"b"}
+            ]}})
+            .to_string(),
+        )
+        .unwrap();
+        assert!(reports(&repeated, &ids).0.is_empty());
+    }
+
+    #[test]
+    fn completed_evidence_is_reused_only_in_its_workspace_at_its_head() {
+        let (h1, h2) = ("ab".repeat(20), "cd".repeat(20));
+        let done = |id: &str| {
+            (
+                id.to_owned(),
+                Item {
+                    acceptance: format!("{id} passes"),
+                    status: Status::Done,
+                    job: "job-1".into(),
+                    detail: format!("{id} log"),
+                    reported_by: "job-1".into(),
+                    updated: 1,
+                    target: "acme/sim".into(),
+                    head: h1.clone(),
+                    machine: "gpu_a".into(),
+                    workspace: "shared".into(),
+                },
+            )
+        };
+        let assignment = |id: &str, head: &str| Assignment {
+            id: id.into(),
+            acceptance: format!("{id} passes"),
+            target: if head.is_empty() { "" } else { "acme/sim" }.into(),
+            head: head.into(),
+        };
+        let mut items = Items(["same", "elsewhere", "moved", "unknown"].map(done).into());
+        let mut job: Job = serde_json::from_value(json!({
+            "id":"job-2","worker_id":"w","session_id":"s","brief":"b","inbox_id":2
+        }))
+        .unwrap();
+        items.assign(
+            &mut job,
+            &[assignment("same", &h1), assignment("unknown", "")],
+            ("gpu_a", "shared"),
+        );
+        // A workspace of the same name on another machine is another place.
+        items.assign(
+            &mut job,
+            &[assignment("elsewhere", &h1)],
+            ("gpu_b", "shared"),
+        );
+        items.assign(&mut job, &[assignment("moved", &h2)], ("gpu_a", "shared"));
+        let status = |items: &Items, id: &str| items.0[id].status.clone();
+        assert_eq!(status(&items, "same"), Status::Done);
+        assert_eq!(status(&items, "unknown"), Status::Done);
+        for id in ["elsewhere", "moved"] {
+            let item = &items.0[id];
+            assert_eq!(
+                (&item.status, item.detail.as_str(), item.job.as_str()),
+                (&Status::Pending, "", "job-2")
+            );
+        }
+        assert_eq!(items.0["moved"].head, h2);
+        let brief = items.brief(&job, ("gpu_b", "shared")).unwrap();
+        assert!(
+            !brief.contains("same log") && !brief.contains("unknown log"),
+            "{brief}"
+        );
+        assert!(items
+            .brief(&job, ("gpu_a", "shared"))
+            .unwrap()
+            .contains("same log"));
+        // A verified newer head on the target supersedes the older evidence.
+        items.supersede("acme/sim", &h2);
+        assert_eq!(status(&items, "same"), Status::Pending);
+        assert_eq!(items.0["same"].head, h2);
     }
 }

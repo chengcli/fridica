@@ -402,9 +402,9 @@ impl Worker for JsonlWorker {
                 .map_err(worker_failure)?;
             let mut result =
                 result::parse(&reply.text).unwrap_or_else(|| result::fallback(&reply.text));
+            // Well-formed item updates survive; record() drops only the bad entries.
             if tracked && !reply.accepted {
                 result.status = "partial".into();
-                result.annotations = None;
                 result
                     .unresolved
                     .push("Missing or invalid deliverable updates".into());

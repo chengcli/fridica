@@ -453,7 +453,8 @@ impl<P: Parent> Actor<P> {
         )?;
         let mut items = Items::load(&request.session[deliverables::KEY])?;
         for (job, assigned) in work.jobs.iter_mut().zip(&assignments) {
-            items.assign(job, assigned);
+            let place = deliverables::place(&work.workers, &request.session, &job.worker_id);
+            items.assign(job, assigned, place);
         }
         items.store(&mut request.session)?;
         commit(
