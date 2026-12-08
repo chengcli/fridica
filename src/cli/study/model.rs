@@ -6,8 +6,10 @@ use crate::{
 };
 use std::io::Write;
 
+/// `outcome` is `answer`, or `blocked` with a `reason` and no text to send.
 pub(super) struct Answer {
     pub(super) outcome: &'static str,
+    pub(super) reason: Option<&'static str>,
     pub(super) text: String,
     pub(super) session: Option<String>,
     pub(super) models: Vec<String>,
@@ -51,12 +53,23 @@ pub(super) async fn answer(config: &Config, question: &str) -> Result<Answer> {
     if output.returncode != 0 {
         return Err(Temporary(60, false)).context("study model call failed");
     }
+    let deny = config
+        .egress
+        .deny_list
+        .as_ref()
+        .map(|p| crate::config::egress::deny_list(p))
+        .transpose()?
+        .unwrap_or_else(DenyList::default);
+    Ok(interpret(backend, &output.stdout, &deny))
+}
+/// A skip, an invalid or incomplete response, and an answer the egress scan
+/// refuses are all blocked: nothing is sent for them.
+pub(super) fn interpret(backend: &str, stdout: &[u8], deny: &DenyList) -> Answer {
     let mut models = Vec::new();
     let session = if backend == "codex" {
         let mut session = None;
         let mut completed = false;
-        for e in output
-            .stdout
+        for e in stdout
             .split(|&b| b == b'\n')
             .filter_map(|s| serde_json::from_slice::<Value>(s).ok())
         {
@@ -68,11 +81,14 @@ pub(super) async fn answer(config: &Config, question: &str) -> Result<Answer> {
             }
             completed |= e["type"] == "turn.completed";
         }
-        ensure!(completed, "study turn did not complete");
+        if !completed {
+            return blocked("invalid", session, models);
+        }
         session
     } else {
-        let envelope: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| anyhow!("invalid study model response"))?;
+        let Ok(envelope) = serde_json::from_slice::<Value>(stdout) else {
+            return blocked("invalid", None, models);
+        };
         if let Some(usage) = envelope["modelUsage"].as_object() {
             models = usage.keys().filter(|s| label(s)).take(8).cloned().collect();
         }
@@ -81,35 +97,34 @@ pub(super) async fn answer(config: &Config, question: &str) -> Result<Answer> {
             .filter(|s| label(s))
             .map(str::to_owned)
     };
-    let value =
-        cli::parse(backend, &output.stdout).map_err(|_| anyhow!("invalid study model response"))?;
-    let (outcome, text) = match value["outcome"].as_str() {
-        Some("skip") => ("skip", "I’m skipping this question.".to_owned()),
-        Some("answer") => {
-            let text = value["text"].as_str().unwrap_or("").trim();
-            ensure!(
-                !text.is_empty() && text.chars().count() <= 2000,
-                "invalid study answer"
-            );
-            ("answer", text.to_owned())
-        }
-        _ => bail!("invalid study outcome"),
+    let Ok(value) = cli::parse(backend, stdout) else {
+        return blocked("invalid", session, models);
     };
-    let deny = config
-        .egress
-        .deny_list
-        .as_ref()
-        .map(|p| crate::config::egress::deny_list(p))
-        .transpose()?
-        .unwrap_or_else(DenyList::default);
-    ensure!(
-        scan(&text, &deny).is_empty(),
-        "outbound study answer refused"
-    );
-    Ok(Answer {
-        outcome,
-        text,
+    let text = match value["outcome"].as_str() {
+        Some("skip") => return blocked("skip", session, models),
+        Some("answer") => value["text"].as_str().unwrap_or("").trim(),
+        _ => "",
+    };
+    if text.is_empty() || text.chars().count() > 2000 {
+        return blocked("invalid", session, models);
+    }
+    if !scan(text, deny).is_empty() {
+        return blocked("refused", session, models);
+    }
+    Answer {
+        outcome: "answer",
+        reason: None,
+        text: text.to_owned(),
         session,
         models,
-    })
+    }
+}
+fn blocked(reason: &'static str, session: Option<String>, models: Vec<String>) -> Answer {
+    Answer {
+        outcome: "blocked",
+        reason: Some(reason),
+        text: String::new(),
+        session,
+        models,
+    }
 }

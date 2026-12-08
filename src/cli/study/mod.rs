@@ -180,6 +180,13 @@ async fn handle<F: std::future::Future<Output = Result<model::Answer>>>(
         "configured_model":parent.model, "backend_session":answer.session, "provider_models":answer.models,
     });
     g.current(grant_path)?;
+    // A skip, refusal or invalid answer sends nothing. Its final receipt is
+    // claimed once, so later polls neither ask the model again nor post.
+    if answer.outcome == "blocked" {
+        record["status"] = json!("blocked");
+        record["reason"] = json!(answer.reason);
+        return Ok(claim(&path, &record)?.then_some(record));
+    }
     if !claim(&path, &record)? {
         return Ok(None);
     }
@@ -207,11 +214,12 @@ async fn handle<F: std::future::Future<Output = Result<model::Answer>>>(
     Ok(Some(record))
 }
 async fn poll(
-    config: &Config,
+    parent: &fridica_core::config::Parent,
     g: &Grant,
     grant_path: &Path,
     dir: &Path,
-    api: &slack::Slack,
+    api: &slack::Slack<impl slack::Transport>,
+    answer: impl AsyncFn(&str) -> Result<model::Answer>,
 ) -> Result<()> {
     // Serialize concurrent invocations, including their model calls.
     let lock = OpenOptions::new()
@@ -242,8 +250,8 @@ async fn poll(
                 grant_path,
                 dir,
                 ts,
-                &config.parent,
-                || model::answer(config, question),
+                parent,
+                || answer(question),
                 async |text| api.post(g, text).await,
             )
             .await?
@@ -278,10 +286,11 @@ pub async fn run(args: Args) -> Result<()> {
     let grant = Grant::read(&args.grant)?;
     grant.validate(&config.slack.workspace, &config.owner.slack_user)?;
     let dir = receipts(&config)?;
-    let api = slack::Slack::new(&config)?;
+    let api = slack::Slack(slack::Http::new(&config)?);
     api.identity(&grant).await?;
+    let answer = async |question: &str| model::answer(&config, question).await;
     loop {
-        let wait = match poll(&config, &grant, &args.grant, &dir, &api).await {
+        let wait = match poll(&config.parent, &grant, &args.grant, &dir, &api, &answer).await {
             Ok(()) if !args.watch => break,
             Ok(()) => 60,
             Err(err) if args.watch && err.downcast_ref::<Temporary>().is_some() => {

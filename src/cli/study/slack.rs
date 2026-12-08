@@ -1,10 +1,21 @@
 use super::*;
-use reqwest::{Client, RequestBuilder};
-pub(super) struct Slack {
+use reqwest::Client;
+
+/// The visible first line of every posted reply. The reply is sent with the
+/// receiver's own user token, so it must not read as typed by that person.
+pub(super) const ATTRIBUTION: &str = "Written by my Fridica (AI assistant), not by me:";
+
+/// One Slack Web API call. `get` sends `params` as the query string; otherwise
+/// they are the JSON body (none when null).
+pub(super) trait Transport {
+    async fn call(&self, method: &str, get: bool, params: Value) -> Result<Value>;
+}
+
+pub(super) struct Http {
     client: Client,
     token: String,
 }
-impl Slack {
+impl Http {
     pub(super) fn new(config: &Config) -> Result<Self> {
         let name = &config.slack.user_token_env;
         let token = crate::secrets::resolve(
@@ -21,7 +32,21 @@ impl Slack {
             .build()?;
         Ok(Self { client, token })
     }
-    async fn json(&self, request: RequestBuilder) -> Result<Value> {
+}
+impl Transport for Http {
+    async fn call(&self, method: &str, get: bool, params: Value) -> Result<Value> {
+        let url = format!("https://slack.com/api/{method}");
+        let request = match (get, &params) {
+            (true, Value::Object(query)) => self.client.get(url).query(
+                &query
+                    .iter()
+                    .map(|(k, v)| (k.as_str(), v.as_str().unwrap_or_default()))
+                    .collect::<Vec<_>>(),
+            ),
+            (true, _) => self.client.get(url),
+            (false, Value::Null) => self.client.post(url),
+            (false, body) => self.client.post(url).json(body),
+        };
         let mut response = request
             .bearer_auth(&self.token)
             .send()
@@ -71,31 +96,31 @@ impl Slack {
         }
         Ok(value)
     }
+}
+
+pub(super) struct Slack<T>(pub(super) T);
+impl<T: Transport> Slack<T> {
     pub(super) async fn identity(&self, g: &Grant) -> Result<()> {
-        let r = self
-            .json(self.client.post("https://slack.com/api/auth.test"))
-            .await?;
+        let r = self.0.call("auth.test", false, Value::Null).await?;
         ensure!(
             r["team_id"] == g.team && r["user_id"] == g.owner,
             "Slack identity does not match study receiver"
         );
         Ok(())
     }
+    /// Read only the granted thread; `im:history` itself covers every DM.
     pub(super) async fn page(&self, g: &Grant, cursor: &str) -> Result<Value> {
-        self.json(
-            self.client
-                .get("https://slack.com/api/conversations.replies")
-                .query(&[
-                    ("channel", g.channel.as_str()),
-                    ("ts", g.root_ts.as_str()),
-                    ("limit", "100"),
-                    ("cursor", cursor),
-                ]),
-        )
-        .await
+        self.0
+            .call(
+                "conversations.replies",
+                true,
+                json!({"channel":g.channel,"ts":g.root_ts,"limit":"100","cursor":cursor}),
+            )
+            .await
     }
     pub(super) async fn post(&self, g: &Grant, text: &str) -> Result<String> {
-        let r=self.json(self.client.post("https://slack.com/api/chat.postMessage").json(&json!({"channel":g.channel,"thread_ts":g.root_ts,"text":text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"),"metadata":{"event_type":"fridica_study_reply","event_payload":{"version":1}},"parse":"none","mrkdwn":false,"link_names":false,"unfurl_links":false,"unfurl_media":false,"reply_broadcast":false}))).await?;
+        let text = format!("{ATTRIBUTION}\n{text}");
+        let r = self.0.call("chat.postMessage", false, json!({"channel":g.channel,"thread_ts":g.root_ts,"text":text.replace('&',"&amp;").replace('<',"&lt;").replace('>',"&gt;"),"metadata":{"event_type":"fridica_study_reply","event_payload":{"version":1}},"parse":"none","mrkdwn":false,"link_names":false,"unfurl_links":false,"unfurl_media":false,"reply_broadcast":false})).await?;
         let ts = r["ts"]
             .as_str()
             .filter(|s| valid_ts(s))
