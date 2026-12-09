@@ -460,11 +460,7 @@ pub(crate) fn parse_result(text: &str) -> Option<WorkerResult> {
             .to_owned()
     };
     let mut candidates = vec![strip(text)];
-    let fences: Vec<_> = text.match_indices("```").map(|(i, _)| i).collect();
-    for [open, close] in fences.as_chunks::<2>().0.iter().rev() {
-        let body = &text[open + 3..*close];
-        candidates.push(strip(body.split_once('\n').map_or(body, |(_, rest)| rest)));
-    }
+    candidates.extend(fenced(text).into_iter().rev().map(strip));
     if let Some(start) = text.rfind("\n{") {
         candidates.push(strip(&text[start..]));
     }
@@ -478,13 +474,53 @@ pub(crate) fn parse_result(text: &str) -> Option<WorkerResult> {
         else {
             continue;
         };
-        let Some(entries) = value["annotations"][KEY].as_array_mut() else {
+        // Core drops a non-object annotation; it has no entries to keep.
+        let Some(entries) = value
+            .get_mut("annotations")
+            .and_then(|a| a.get_mut(KEY))
+            .and_then(Value::as_array_mut)
+        else {
             return Some(same);
         };
         entries.retain(in_bounds);
         return crate::core::result::coerce(&value);
     }
     Some(parsed)
+}
+
+/// The bodies of fenced blocks, chosen line by line as `result::parse` does:
+/// an opening line of three backticks and an optional label, then a later line
+/// of only three backticks. Backticks inside a line delimit nothing.
+fn fenced(text: &str) -> Vec<&str> {
+    let lines: Vec<_> = text
+        .split_inclusive('\n')
+        .scan(0, |at, line| {
+            let start = *at;
+            *at += line.len();
+            Some((start, line))
+        })
+        .collect();
+    let content = |line: &str| line.strip_suffix('\n').unwrap_or(line).to_owned();
+    let mut bodies = vec![];
+    let mut i = 0;
+    while i < lines.len() {
+        let (start, line) = lines[i];
+        let opener = content(line).strip_prefix("```").is_some_and(|info| {
+            info.trim_end_matches([' ', '\t'])
+                .chars()
+                .all(|c| c.is_alphanumeric() || ['_', '+', '-'].contains(&c))
+        });
+        let close = (i + 1..lines.len())
+            .find(|j| content(lines[*j].1).trim_end_matches([' ', '\t']) == "```")
+            .filter(|j| opener && line.ends_with('\n') && *j > i + 1);
+        if let Some(j) = close {
+            bodies.push(&text[start + line.len()..lines[j].0 - 1]);
+            i = j + 1;
+        } else {
+            i += 1;
+        }
+    }
+    bodies
 }
 
 pub(crate) fn valid_report(result: &WorkerResult, assigned: &[String]) -> bool {
@@ -843,5 +879,36 @@ mod tests {
         let done = [report("cpu", Status::Done, "cpu passed", &new)];
         assert!(items.apply("job-2", 2, ("gpu_a", "shared"), &done));
         assert_eq!(items.0["cpu"].head, new);
+    }
+
+    #[test]
+    fn a_non_object_annotation_does_not_panic_the_parser() {
+        for annotations in [json!("x"), json!([1]), json!(7)] {
+            let result =
+                json!({"status":"done","summary":"s","report":"r","annotations":annotations})
+                    .to_string();
+            for text in [result.clone(), format!("Done.\n```json\n{result}\n```")] {
+                let parsed = parse_result(&text).unwrap();
+                assert_eq!((parsed.summary.as_str(), parsed.annotations), ("s", None));
+            }
+        }
+    }
+
+    #[test]
+    fn literal_backticks_in_a_fenced_result_do_not_lose_the_valid_sibling() {
+        let head = "ab".repeat(20);
+        let ok = json!({"id":"i0","status":"done","detail":"ok","target":"acme/sim","head":head});
+        let wide =
+            json!({"id":"i1","status":"done","detail":"d","target":"t".repeat(9000),"head":head});
+        let result = json!({"status":"done","summary":"s","report":"Run ``` then ``` again.",
+            "annotations":{KEY:[ok, wide]}});
+        let text = format!("Checked.\n```json\n{result}\n```\nDone.");
+        assert!(crate::core::result::parse(&text)
+            .unwrap()
+            .annotations
+            .is_none());
+        let kept = parse_result(&text).unwrap();
+        let (valid, _) = reports(&kept, &["i0".to_owned(), "i1".to_owned()]);
+        assert_eq!(valid.iter().map(|r| r.id).collect::<Vec<_>>(), ["i0"]);
     }
 }
