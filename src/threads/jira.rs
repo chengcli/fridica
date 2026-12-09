@@ -55,13 +55,6 @@ pub(super) fn target_from_result(config: &Config, trigger: &Value) -> Option<Tar
     issues.all(|url| url == primary).then_some(primary)
 }
 
-fn full_sha(value: &str) -> bool {
-    value.len() == 40
-        && value
-            .bytes()
-            .all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// A report describes one observation of the source job. The time belongs to
 /// that event, even when Jira tracking or a retry happens hours later.
 fn worker_report(job: &JobView, result: &Value, notes: &[Value]) -> Option<Value> {
@@ -105,16 +98,6 @@ fn worker_report(job: &JobView, result: &Value, notes: &[Value]) -> Option<Value
             .into_iter()
             .map(|link| link.url())
             .collect();
-    // The worker's clean checkout names the head its report concerns. With
-    // several PRs the checkout cannot be attributed to one of them.
-    let head = &result["machine_state"];
-    if let (1, Some(sha), false) = (
-        pull_requests.len(),
-        head["commit"].as_str().filter(|s| full_sha(s)),
-        head["dirty"].as_bool().unwrap_or(true),
-    ) {
-        row["head"] = json!(sha);
-    }
     if !pull_requests.is_empty() {
         row["pull_requests"] = pull_requests.into();
     }
@@ -245,32 +228,31 @@ mod tests {
         assert!(worker_report(&job, &Value::Null, &notes).is_none());
     }
 
+    /// A worker's checkout can be main, a merge commit or another ref, so its
+    /// commit is never reported as the PR head.
     #[test]
-    fn a_clean_full_head_accompanies_a_single_pull_request() {
-        let sha = "0123456789abcdef0123456789abcdef01234567";
+    fn a_clean_checkout_of_another_ref_is_not_reported_as_the_pr_head() {
         let job = JobView {
             id: "job-3".into(),
             status: "done".into(),
             finished_at: 30.,
-            brief: "Fix https://github.com/acme/science/pull/34".into(),
+            brief: "Review https://github.com/acme/science/pull/34 against main".into(),
             ..Default::default()
         };
-        let result = |commit: &str, dirty: bool, report: &str| {
-            json!({"summary":"Pushed","report":report,
-                "machine_state":{"branch":"fix","commit":commit,"dirty":dirty,"notes":""}})
-        };
-        let row = worker_report(&job, &result(sha, false, ""), &[]).unwrap();
-        assert_eq!(row["head"], sha);
-        for unattributable in [
-            result(sha, true, ""),
-            result(&sha[..12], false, ""),
-            result(&sha.to_uppercase(), false, ""),
-            result(sha, false, "Also https://github.com/acme/science/pull/35"),
-        ] {
-            let row = worker_report(&job, &unattributable, &[]).unwrap();
-            assert!(row.get("head").is_none(), "{row}");
-        }
+        let main = "decd232b79229c84da0f13fc5921fe170fbc481d";
+        let result = json!({"summary":"Reviewed","report":"",
+            "machine_state":{"branch":"main","commit":main,"dirty":false,"notes":""}});
+        let row = worker_report(&job, &result, &[]).unwrap();
+        assert_eq!(
+            row["pull_requests"],
+            json!(["https://github.com/acme/science/pull/34"])
+        );
+        assert!(
+            row.get("head").is_none() && !row.to_string().contains(main),
+            "{row}"
+        );
         let prompt = include_str!("../../assets/prompts/jira-bot-table.md");
         assert!(prompt.contains("neutral label “Fridica”") && !prompt.contains("Slack owner ID"));
+        assert!(prompt.contains("live head") && !prompt.contains("report row's head"));
     }
 }

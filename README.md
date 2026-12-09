@@ -260,7 +260,7 @@ In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira
 
 Fridica fills missing Jira Start dates using the PR opening date for a PR Epic and the first recorded report or request for a finding, fix, or ruling. It uses the owner’s timezone and verifies the saved date.
 
-**Show bot work on a Jira dashboard.** Add four editable fields to the project's task layout: **Executing bot** (short text), **Pull request** (URL or short text), **Latest progress** (short text) and **Last reported** (time stamp/date-time picker). Map their actual site-specific IDs in the thread starter's config. Example:
+**Show bot work on a Jira dashboard.** Add four editable fields to the project's task layout: **Executing bot** (short text), **Pull request** (short text), **Latest progress** (short text) and **Last reported** (time stamp/date-time picker). Map their actual site-specific IDs in the thread starter's config. Example:
 
 ```toml
 [jira.bot_table]
@@ -274,7 +274,7 @@ reported_at = "customfield_10104"
 
 In Jira, save a filter such as `project = OPS AND statusCategory != Done AND cf[10101] IS NOT EMPTY ORDER BY cf[10101] ASC, cf[10104] DESC`, substituting your project and field IDs. Add a **Filter Results** gadget to the PI dashboard and select **Executing bot**, **Summary**, **Pull request**, **Latest progress** and **Last reported**, in that order. Give dashboard viewers access to the filter and project.
 
-Each row represents one independently tracked assignment. The bot column contains the originating Fridica instance and executing worker ID; an instance without a verified name appears as “Fridica”. The pull request column holds the PR URL with its full head SHA when one is available. In a tracked Slack thread, ask Fridica to sync current bot work to Jira. This captures queued jobs, started jobs and their latest progress notes. Subsequent work results go through the same reporting path automatically. Interim Slack notes alone do not trigger Jira writes. The timestamp is the source event time. Older tasks acquire values on their next attributable report. A task shared by multiple workers needs separately tracked assignments to display a row for each.
+Each row represents one independently tracked assignment. The bot column contains the originating Fridica instance and executing worker ID; an instance without a verified name appears as “Fridica”. The pull request column holds the PR URL followed by its full live head SHA, such as `https://github.com/acme/science/pull/34 @ <40-character SHA>`. This value contains spaces, so use a short-text field, not a URL field. Without a verified live head, the column holds the URL alone. In a tracked Slack thread, ask Fridica to sync current bot work to Jira. This captures queued jobs, started jobs and their latest progress notes. Subsequent work results go through the same reporting path automatically. Interim Slack notes alone do not trigger Jira writes. The timestamp is the source event time. Older tasks acquire values on their next attributable report. A task shared by multiple workers needs separately tracked assignments to display a row for each.
 
 **Upgrading from the local tracker.** Regenerate service units that pass `--with-roles` and remove `state.project_review_interval_seconds` from your config. Open local assignments are not imported into Jira.
 
