@@ -312,7 +312,7 @@ fn worker_result(job: &Job) -> OutputFormat {
         note: result::format_note(annotations.as_ref()),
         repair: result::SUMMARIZE_PROMPT.into(),
         accept: Arc::new(move |text| {
-            result::parse(text)
+            crate::workers::deliverables::parse_result(text)
                 .is_some_and(|r| crate::workers::deliverables::valid_report(&r, &assigned))
         }),
     }
@@ -400,8 +400,8 @@ impl Worker for JsonlWorker {
                 })
                 .await
                 .map_err(worker_failure)?;
-            let mut result =
-                result::parse(&reply.text).unwrap_or_else(|| result::fallback(&reply.text));
+            let mut result = crate::workers::deliverables::parse_result(&reply.text)
+                .unwrap_or_else(|| result::fallback(&reply.text));
             // Well-formed item updates survive; record() drops only the bad entries.
             if tracked && !reply.accepted {
                 result.status = "partial".into();

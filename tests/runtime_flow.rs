@@ -1519,7 +1519,11 @@ async fn fresh_worker_inherits_only_its_deliverables_after_restart() {
         json!([cpu,gpu,{"id":"interface","acceptance":"Find the interface owner"}]);
     let mut next = delegate();
     next["delegations"][0]["context"] = json!("fresh");
-    next["delegations"][0]["items"] = json!([cpu, gpu]);
+    // Completed evidence is reused only at a verified matching head.
+    let mut cpu_at_head = cpu.clone();
+    cpu_at_head["target"] = json!("owner/project");
+    cpu_at_head["head"] = json!("ab".repeat(20));
+    next["delegations"][0]["items"] = json!([cpu_at_head, gpu]);
     let h = Harness::new(vec![first, next], false).await;
     h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
         // A malformed entry and a completion without provenance stay open;

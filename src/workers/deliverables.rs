@@ -240,9 +240,12 @@ impl Items {
                 machine: String::new(),
                 workspace: String::new(),
             });
+            // Reuse needs the same place and an assigned head that matches.
             if item.status == Status::Done
                 && ((item.machine.as_str(), item.workspace.as_str()) != place
-                    || (!a.head.is_empty() && (a.target != item.target || a.head != item.head)))
+                    || a.head.is_empty()
+                    || a.target != item.target
+                    || a.head != item.head)
             {
                 item.reopen(&a.target, &a.head);
             }
@@ -257,10 +260,59 @@ impl Items {
             job.tags.push(format!("{TAG}{}", a.id));
         }
     }
-    /// A verified head on `target` supersedes completed evidence at any other head.
-    fn supersede(&mut self, target: &str, head: &str) {
+    /// Apply one job's well-formed updates; `inbox` orders its assignment.
+    /// Returns whether anything changed.
+    fn apply(&mut self, job: &str, inbox: i64, place: (&str, &str), reports: &[Report]) -> bool {
+        let mut changed = false;
+        for r in reports {
+            let newer = self.newer(r.target, r.head, inbox);
+            let Some(item) = self
+                .0
+                .get_mut(r.id)
+                .filter(|i| i.job == job && i.status != Status::Done)
+            else {
+                continue;
+            };
+            if r.status == Status::Done {
+                // Unknown provenance, a head other than the assigned one, or
+                // one already superseded by later work is not promoted to
+                // verified evidence: the item stays open.
+                let assigned =
+                    item.head.is_empty() || (item.target == r.target && item.head == r.head);
+                if r.target.trim().is_empty() || !full_sha(r.head) || !assigned || newer {
+                    continue;
+                }
+                item.target = r.target.into();
+                item.head = r.head.into();
+            }
+            item.status = r.status.clone();
+            item.detail = r.detail.trim().to_owned();
+            item.reported_by = job.into();
+            (item.machine, item.workspace) = (place.0.into(), place.1.into());
+            item.updated = inbox;
+            changed = true;
+            if r.status == Status::Done {
+                self.supersede(r.target, r.head, inbox);
+            }
+        }
+        changed
+    }
+    /// Whether `target` has completed evidence at another head from work
+    /// assigned after `inbox`.
+    fn newer(&self, target: &str, head: &str, inbox: i64) -> bool {
+        self.0.values().any(|i| {
+            i.status == Status::Done && i.target == target && i.head != head && i.updated > inbox
+        })
+    }
+    /// A verified head on `target` supersedes completed evidence at another
+    /// head from work assigned before `inbox`; later work is never rolled back.
+    fn supersede(&mut self, target: &str, head: &str, inbox: i64) {
         for item in self.0.values_mut() {
-            if item.status == Status::Done && item.target == target && item.head != head {
+            if item.status == Status::Done
+                && item.target == target
+                && item.head != head
+                && item.updated < inbox
+            {
                 item.reopen(target, head);
             }
         }
@@ -273,7 +325,9 @@ impl Items {
                 .get(id)
                 .context("assigned deliverable is missing from thread notes")?
                 .clone();
-            if item.status == Status::Done
+            // Completed evidence and blocker details stay in the workspace
+            // that reported them; the parent restates a blocker that applies.
+            if item.status != Status::Pending
                 && (item.machine.as_str(), item.workspace.as_str()) != place
             {
                 let (target, head) = (item.target.clone(), item.head.clone());
@@ -376,6 +430,50 @@ fn reports<'a>(result: &'a WorkerResult, allowed: &[String]) -> (Vec<Report<'a>>
     (valid, intact)
 }
 
+/// `result::parse`, except that an annotation over its overall size budget
+/// first loses the item updates whose detail is over the per-item limit.
+/// In-bounds siblings survive; the overall budget is still enforced.
+pub(crate) fn parse_result(text: &str) -> Option<WorkerResult> {
+    let parsed = crate::core::result::parse(text)?;
+    if parsed.annotations.is_some() {
+        return Some(parsed);
+    }
+    let strip = |s: &str| {
+        s.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+            .to_owned()
+    };
+    let mut candidates = vec![strip(text)];
+    let fences: Vec<_> = text.match_indices("```").map(|(i, _)| i).collect();
+    for [open, close] in fences.as_chunks::<2>().0.iter().rev() {
+        let body = &text[open + 3..*close];
+        candidates.push(strip(body.split_once('\n').map_or(body, |(_, rest)| rest)));
+    }
+    if let Some(start) = text.rfind("\n{") {
+        candidates.push(strip(&text[start..]));
+    }
+    for candidate in candidates {
+        let Ok(mut value) = serde_json::from_str::<Value>(&candidate) else {
+            continue;
+        };
+        // Only the candidate `result::parse` chose: the same summary and report.
+        let Some(same) = crate::core::result::coerce(&value)
+            .filter(|r| (&r.summary, &r.report) == (&parsed.summary, &parsed.report))
+        else {
+            continue;
+        };
+        let Some(entries) = value["annotations"][KEY].as_array_mut() else {
+            return Some(same);
+        };
+        entries.retain(|e| {
+            e["detail"]
+                .as_str()
+                .is_none_or(|d| d.chars().count() <= 500)
+        });
+        return crate::core::result::coerce(&value);
+    }
+    Some(parsed)
+}
+
 pub(crate) fn valid_report(result: &WorkerResult, assigned: &[String]) -> bool {
     assigned.is_empty() || reports(result, assigned).1
 }
@@ -409,38 +507,12 @@ pub(crate) fn record(
     let worker = u.worker_record(&job.worker_id)?;
     let (revision, mut notes) = read_notes(u, &job.session_id)?;
     let mut items = Items::load(&notes[KEY])?;
-    let mut changed = false;
-    let mut verified = vec![];
-    for r in reports {
-        let Some(item) = items
-            .0
-            .get_mut(r.id)
-            .filter(|i| i.job == job_id && i.status != Status::Done)
-        else {
-            continue;
-        };
-        if r.status == Status::Done {
-            // Unknown provenance, or a head other than the assigned one, is
-            // not promoted to verified evidence: the item stays open.
-            let assigned = item.head.is_empty() || (item.target == r.target && item.head == r.head);
-            if r.target.trim().is_empty() || !full_sha(r.head) || !assigned {
-                continue;
-            }
-            item.target = r.target.into();
-            item.head = r.head.into();
-            verified.push((r.target, r.head));
-        }
-        item.status = r.status;
-        item.detail = r.detail.trim().to_owned();
-        item.reported_by = job.id.clone();
-        item.machine.clone_from(&worker.machine);
-        item.workspace.clone_from(&worker.workspace);
-        item.updated = inbox;
-        changed = true;
-    }
-    for (target, head) in verified {
-        items.supersede(target, head);
-    }
+    let changed = items.apply(
+        job_id,
+        inbox,
+        (&worker.machine, &worker.workspace),
+        &reports,
+    );
     if changed {
         items.store(&mut notes)?;
         u.write_parent_notes(
@@ -561,6 +633,7 @@ mod tests {
             "id":"job-2","worker_id":"w","session_id":"s","brief":"b","inbox_id":2
         }))
         .unwrap();
+        // A blank head is no verified match, so that evidence is not reused.
         items.assign(
             &mut job,
             &[assignment("same", &h1), assignment("unknown", "")],
@@ -575,8 +648,7 @@ mod tests {
         items.assign(&mut job, &[assignment("moved", &h2)], ("gpu_a", "shared"));
         let status = |items: &Items, id: &str| items.0[id].status.clone();
         assert_eq!(status(&items, "same"), Status::Done);
-        assert_eq!(status(&items, "unknown"), Status::Done);
-        for id in ["elsewhere", "moved"] {
+        for id in ["elsewhere", "moved", "unknown"] {
             let item = &items.0[id];
             assert_eq!(
                 (&item.status, item.detail.as_str(), item.job.as_str()),
@@ -585,17 +657,136 @@ mod tests {
         }
         assert_eq!(items.0["moved"].head, h2);
         let brief = items.brief(&job, ("gpu_b", "shared")).unwrap();
-        assert!(
-            !brief.contains("same log") && !brief.contains("unknown log"),
-            "{brief}"
-        );
+        assert!(!brief.contains("same log"), "{brief}");
         assert!(items
             .brief(&job, ("gpu_a", "shared"))
             .unwrap()
             .contains("same log"));
-        // A verified newer head on the target supersedes the older evidence.
-        items.supersede("acme/sim", &h2);
+        // A verified head from later work supersedes the older evidence.
+        items.supersede("acme/sim", &h2, 2);
         assert_eq!(status(&items, "same"), Status::Pending);
         assert_eq!(items.0["same"].head, h2);
+    }
+
+    fn report<'a>(id: &'a str, status: Status, detail: &'a str, head: &'a str) -> Report<'a> {
+        Report {
+            id,
+            status,
+            detail,
+            target: if head.is_empty() { "" } else { "acme/sim" },
+            head,
+        }
+    }
+    fn open(id: &str, job: &str, head: &str, updated: i64) -> (String, Item) {
+        let item = Item {
+            acceptance: format!("{id} passes"),
+            status: Status::Pending,
+            job: job.into(),
+            detail: String::new(),
+            reported_by: String::new(),
+            updated,
+            target: if head.is_empty() { "" } else { "acme/sim" }.into(),
+            head: head.into(),
+            machine: String::new(),
+            workspace: String::new(),
+        };
+        (id.into(), item)
+    }
+
+    #[test]
+    fn a_blocker_reported_elsewhere_does_not_carry_its_details() {
+        let mut items = Items([open("gpu", "job-1", "", 1)].into());
+        let place = ("gpu_a", "shared");
+        let blocked = [report("gpu", Status::Blocked, "see /scratch/gpu-a.log", "")];
+        assert!(items.apply("job-1", 1, place, &blocked));
+        let mut job: Job = serde_json::from_value(json!({
+            "id":"job-2","worker_id":"w","session_id":"s","brief":"b","inbox_id":2
+        }))
+        .unwrap();
+        let gpu = Assignment {
+            id: "gpu".into(),
+            acceptance: "gpu passes".into(),
+            target: String::new(),
+            head: String::new(),
+        };
+        items.assign(&mut job, &[gpu], ("gpu_b", "shared"));
+        let elsewhere = items.brief(&job, ("gpu_b", "shared")).unwrap();
+        assert!(
+            !elsewhere.contains("gpu-a.log") && !elsewhere.contains("gpu_a"),
+            "{elsewhere}"
+        );
+        assert!(items.brief(&job, place).unwrap().contains("gpu-a.log"));
+        // The thread notes keep the blocker for the parent.
+        assert_eq!(items.0["gpu"].detail, "see /scratch/gpu-a.log");
+    }
+
+    #[test]
+    fn an_oversized_update_does_not_take_its_valid_sibling() {
+        let head = "ab".repeat(20);
+        let text = |details: &[String]| {
+            let entries: Vec<_> = details
+                .iter()
+                .enumerate()
+                .map(|(i, d)| json!({"id":format!("i{i}"),"status":"done","detail":d,"target":"acme/sim","head":head}))
+                .collect();
+            json!({"status":"done","summary":"s","report":"r","annotations":{KEY:entries}})
+                .to_string()
+        };
+        let ids: Vec<String> = (0..20).map(|i| format!("i{i}")).collect();
+        let mixed = format!(
+            "Done.\n```json\n{}\n```",
+            text(&["ok".into(), "z".repeat(9000)])
+        );
+        assert!(crate::core::result::parse(&mixed)
+            .unwrap()
+            .annotations
+            .is_none());
+        let kept = parse_result(&mixed).unwrap();
+        let (valid, intact) = reports(&kept, &ids);
+        assert_eq!((valid.len(), valid[0].id, intact), (1, "i0", true));
+        // In-bounds entries over the overall budget are still dropped whole.
+        let crowded = text(&vec!["y".repeat(480); 20]);
+        assert!(parse_result(&crowded).unwrap().annotations.is_none());
+    }
+
+    #[test]
+    fn a_late_completion_at_an_older_head_cannot_roll_back_newer_evidence() {
+        let (old, new) = ("ab".repeat(20), "cd".repeat(20));
+        let place = ("gpu_a", "shared");
+        let mut items = Items([open("a", "job-1", &old, 1), open("b", "job-2", &new, 2)].into());
+        assert!(items.apply(
+            "job-2",
+            2,
+            place,
+            &[report("b", Status::Done, "b at new", &new)]
+        ));
+        // job-1 was assigned before job-2 and finishes later at the older head.
+        items.apply(
+            "job-1",
+            1,
+            place,
+            &[report("a", Status::Done, "a at old", &old)],
+        );
+        assert_eq!(items.0["b"].status, Status::Done);
+        assert_eq!(items.0["a"].status, Status::Pending);
+        // Work assigned later at a newer head supersedes earlier evidence.
+        let mut items = Items([open("a", "job-1", &old, 1), open("b", "job-2", &new, 2)].into());
+        items.apply(
+            "job-1",
+            1,
+            place,
+            &[report("a", Status::Done, "a at old", &old)],
+        );
+        items.apply(
+            "job-2",
+            2,
+            place,
+            &[report("b", Status::Done, "b at new", &new)],
+        );
+        assert_eq!(
+            (items.0["a"].status.clone(), items.0["a"].head.as_str()),
+            (Status::Pending, new.as_str())
+        );
+        assert_eq!(items.0["b"].status, Status::Done);
     }
 }
