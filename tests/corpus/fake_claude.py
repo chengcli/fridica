@@ -11,6 +11,23 @@ session = arguments[arguments.index("--resume") + 1] if "--resume" in arguments 
 if "--resume" in arguments and session == os.environ.get("LOST_SESSION"):
     print(f"No conversation found with session ID: {session}", file=sys.stderr)
     sys.exit(1)
+# FAKE_MEMORY: keep each session's prompts, persisted by session ID as a real
+# backend does, and report the MARK- tokens the conversation has seen.
+memory = pathlib.Path(os.environ["FAKE_MEMORY"]) if os.environ.get("FAKE_MEMORY") else None
+history = []
+if memory and "--resume" in arguments and (memory / session).exists():
+    history = (memory / session).read_text().split("\n")
+def remember(text):
+    history.append(text.replace("\n", " "))
+    with (memory / session).open("a") as stream:
+        stream.write(text.replace("\n", " ") + "\n")
+def context():
+    import re
+    seen = []
+    for mark in re.findall(r"MARK-[A-Z]+", " ".join(history)):
+        if mark not in seen:
+            seen.append(mark)
+    return ",".join(seen)
 def emit(message):
     sys.stdout.write(json.dumps(message) + "\n"); sys.stdout.flush()
 def record(kind, data):
@@ -53,6 +70,9 @@ for line in lines:
         emit({"type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "result": "You've hit your session limit", "session_id": session})
     elif "FAIL" in text:
         emit({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "PRIVATE FAILURE", "session_id": session})
+    elif memory:
+        remember(text)
+        final(f"session={session} pid={os.getpid()} context={context()}")
     else:
         emit({"type": "assistant", "message": {"content": [{"type": "text", "text": "working"}]}})
         final(f"cwd={os.getcwd()} session={session}")

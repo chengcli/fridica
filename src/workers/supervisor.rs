@@ -301,7 +301,10 @@ impl Supervisor {
                 let expired = w.updated != 0.
                     && now - w.updated > config.limits.session_timeout
                     && j.retry_of.is_empty();
-                let changed = expired || spec.as_ref().map_or(true, |spec| spec != &s.live[i].spec);
+                // A Jira tracking job never runs in a warm conversation (#4).
+                let clean = withholds_heads(&j, config.jira.bot_table.is_some());
+                let changed =
+                    expired || clean || spec.as_ref().map_or(true, |spec| spec != &s.live[i].spec);
                 if (changed || s.live[i].retiring || !s.live[i].worker.alive())
                     && !self.close_live(&mut s, i).await?
                 {
@@ -929,7 +932,12 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         }
         t.factory.prepare(t.spec.clone()).await;
         let prepared = t.io.prepare(t.spec.clone(), t.job.clone()).await?;
-        let resume = fresh_unless_same_instructions(&t, resume).await?;
+        // A clean job leaves the worker's own session and fingerprint intact.
+        let resume = if clean {
+            resume
+        } else {
+            fresh_unless_same_instructions(&t, resume).await?
+        };
         // A worker that already has its own session (a retry) resumes it; only
         // a new session is forked from the source worker's.
         let (fork_from, fork_fallback) = if clean && !t.job.fork_from_worker.is_empty() {
@@ -1050,7 +1058,20 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         result=&mut operation=>(result,Signal::Run),
     };
     drop(operation);
-    let retire = t.record.ephemeral || result.is_err() || signal != Signal::Run;
+    // The clean job's process is retired, and its session is not stored on the
+    // worker, so the next job resumes the worker's own conversation.
+    let result = match result {
+        Ok((mut o, a)) if clean => {
+            o.backend_session_id.clear();
+            Ok((o, a))
+        }
+        Err(mut e) if clean => {
+            e.backend_session_id.clear();
+            Err(e)
+        }
+        other => other,
+    };
+    let retire = clean || t.record.ephemeral || result.is_err() || signal != Signal::Run;
     // Wake adapter-owned approval waiters on timeout/failure as well as controls.
     if retire && signal == Signal::Run {
         let _ = tokio::time::timeout(t.grace, t.approvals.cancel(t.record.id.clone())).await;
