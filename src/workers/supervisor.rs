@@ -753,6 +753,8 @@ async fn forked_context(t: &Task, resume: &str) -> Result<String, WorkerFailure>
     let Some(current) = t.job.snapshot.as_ref() else {
         return Ok(String::new());
     };
+    let table = t.config.jira.bot_table.is_some();
+    let current = &job_bundle(&t.job, current, table);
     let previous = if resume.is_empty() {
         None
     } else {
@@ -764,9 +766,30 @@ async fn forked_context(t: &Task, resume: &str) -> Result<String, WorkerFailure>
         Some(PreviousSnapshot {
             job,
             bundle: earlier,
-        }) => fork::render_delta(&job, &fork::delta(&earlier, current), &earlier.at.watermark),
+        }) => {
+            let earlier = job_bundle(&t.job, &earlier, table);
+            fork::render_delta(&job, &fork::delta(&earlier, current), &earlier.at.watermark)
+        }
         None => fork::render(current),
     })
+}
+/// The fork snapshot as `job` may see it. A Jira tracking job that fills the
+/// bot table's PR field gets no snapshot heads: they come from a cached read,
+/// possibly aged in the queue, so its worker must read the PR fresh.
+fn job_bundle(
+    job: &Job,
+    bundle: &crate::core::fork::ContextBundle,
+    jira_table: bool,
+) -> crate::core::fork::ContextBundle {
+    let mut bundle = bundle.clone();
+    if jira_table && job.brief.trim_start().starts_with("Jira tracking:") {
+        for entry in &mut bundle.github {
+            if let Some(entry) = entry.as_object_mut() {
+                entry.remove("head");
+            }
+        }
+    }
+    bundle
 }
 /// For a `fork_worker` job starting a new session: the source worker's backend
 /// session to fork, or the reason the job falls back to the thread snapshot
@@ -1163,5 +1186,38 @@ mod jira_access_tests {
         assert!(!owns_slack_root("T:C:1.0", "T", "UPEER", &thread));
         assert!(!owns_slack_root("T:C:1.0", "T", "UPEER", &[reply]));
         assert!(!owns_slack_root("T:C:1.0", "OTHER", "UOWNER", &thread));
+    }
+}
+
+#[cfg(test)]
+mod jira_head_tests {
+    use super::*;
+    use crate::core::fork::{render, ContextBundle};
+
+    /// The PR moved from A to B after the parent's (cached) read. A Jira
+    /// tracking worker started later must not see A as a head to copy.
+    #[test]
+    fn a_jira_tracking_worker_gets_no_snapshot_head_after_the_pr_moves() {
+        let (cached, _moved) = ("a".repeat(40), "b".repeat(40));
+        let bundle = ContextBundle {
+            github: vec![json!({"repo":"acme/science","number":34,"state":"open","head":cached})],
+            ..Default::default()
+        };
+        let job = |brief: &str| -> Job {
+            serde_json::from_value(json!({"id":"j","worker_id":"w","session_id":"s","brief":brief}))
+                .unwrap()
+        };
+        let tracking =
+            job("Jira tracking: update OPS-42 for https://github.com/acme/science/pull/34");
+        let seen = render(&job_bundle(&tracking, &bundle, true));
+        assert!(!seen.contains(&cached), "{seen}");
+        assert!(
+            seen.contains("acme/science") && seen.contains("34"),
+            "{seen}"
+        );
+        // Other jobs, and threads without the bot table, keep the snapshot.
+        let other = job("Run the checks for https://github.com/acme/science/pull/34");
+        assert!(render(&job_bundle(&other, &bundle, true)).contains(&cached));
+        assert!(render(&job_bundle(&tracking, &bundle, false)).contains(&cached));
     }
 }

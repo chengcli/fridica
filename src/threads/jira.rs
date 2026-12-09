@@ -253,6 +253,12 @@ mod tests {
         );
         let prompt = include_str!("../../assets/prompts/jira-bot-table.md");
         assert!(prompt.contains("neutral label “Fridica”") && !prompt.contains("Slack owner ID"));
-        assert!(prompt.contains("live head") && !prompt.contains("report row's head"));
+        assert!(!prompt.contains("report row's head"));
+        // Only a fresh read immediately before the write, with a full SHA, qualifies.
+        assert!(prompt.contains("uncached read of that exact PR immediately before the Jira write"));
+        assert!(prompt.contains("full 40-character lowercase hexadecimal SHA"));
+        assert!(prompt.contains(
+            "github_state, the forked context, the brief and worker checkouts do not qualify"
+        ));
     }
 }
