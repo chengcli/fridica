@@ -6614,6 +6614,81 @@ async fn jira_tracking_jobs_start_a_clean_session_instead_of_inheriting_one() {
     h.runtime.close().await.unwrap();
 }
 
+/// An ordinary follow-up resumes the ordinary session, so its thread context
+/// must start from what that session saw, not from an isolated Jira tracking
+/// job's snapshot (happysky19/fridica#4).
+#[tokio::test]
+async fn an_ordinary_followup_after_a_jira_job_still_sees_every_reply() {
+    let h = Harness::with_machines(vec![delegate()], false, Arc::new(NoJobIo),
+        "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+    h.intake_from("UOWNER", false).await;
+    h.runtime.pass().await.unwrap();
+    h.runtime
+        .instruct(
+            SESSION.into(),
+            "Run the checks".into(),
+            "baseline-ordinary".into(),
+            Authority::Owner,
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.pass().await.unwrap();
+    let worker = h.scalar("SELECT id FROM workers").await;
+    let reply = |event: &str, ts: &str, text: &str| Message {
+        files: vec![],
+        event_id: event.into(),
+        workspace: "TTEAM".into(),
+        channel: "CROOM".into(),
+        ts: ts.into(),
+        thread_ts: Some("100.1".into()),
+        sender: "UALICE".into(),
+        text: text.into(),
+        source: "socket".into(),
+        meta: None,
+        attachments: vec![],
+    };
+    h.parent.responses.lock().unwrap().extend([
+        json!({"delegations":[{"worker_id":worker,"brief":"Jira tracking: MARK-JIRA update OPS-42"}]}),
+        json!({"delegations":[{"worker_id":worker,"brief":"Continue the checks"}]}),
+    ]);
+    // R1 arrives after the ordinary job and is in the Jira job's snapshot only.
+    h.runtime
+        .intake(reply(
+            "e-r1",
+            "201.1",
+            "<@UOWNER> MARK-RONE also track OPS-42",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 2).await;
+    h.runtime.pass().await.unwrap();
+    // R2 arrives after the Jira job and asks for the ordinary follow-up.
+    h.runtime
+        .intake(reply("e-r2", "202.1", "<@UOWNER> MARK-RTWO continue"))
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 3).await;
+    let calls = h.worker.calls.lock().unwrap().clone();
+    let followup = &calls[2];
+    // The follow-up resumes the ordinary session ...
+    assert_eq!(followup.resume, "backend-1");
+    // ... and receives every reply that session has not seen.
+    for mark in ["MARK-RONE", "MARK-RTWO"] {
+        assert!(
+            followup.brief.contains(mark),
+            "{mark} missing:\n{}",
+            followup.brief
+        );
+    }
+    // The Jira job's own brief never reaches the ordinary session.
+    assert!(!followup.brief.contains("MARK-JIRA"), "{}", followup.brief);
+    h.runtime.close().await.unwrap();
+}
+
 async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
