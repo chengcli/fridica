@@ -500,19 +500,27 @@ fn fenced(text: &str) -> Vec<&str> {
             Some((start, line))
         })
         .collect();
-    let content = |line: &str| line.strip_suffix('\n').unwrap_or(line).to_owned();
+    fn content(line: &str) -> &str {
+        line.strip_suffix('\n').unwrap_or(line)
+    }
     let mut bodies = vec![];
     let mut i = 0;
     while i < lines.len() {
         let (start, line) = lines[i];
-        let opener = content(line).strip_prefix("```").is_some_and(|info| {
-            info.trim_end_matches([' ', '\t'])
-                .chars()
-                .all(|c| c.is_alphanumeric() || ['_', '+', '-'].contains(&c))
-        });
-        let close = (i + 1..lines.len())
-            .find(|j| content(lines[*j].1).trim_end_matches([' ', '\t']) == "```")
-            .filter(|j| opener && line.ends_with('\n') && *j > i + 1);
+        let opener = line.ends_with('\n')
+            && content(line).strip_prefix("```").is_some_and(|info| {
+                info.trim_end_matches([' ', '\t'])
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || ['_', '+', '-'].contains(&c))
+            });
+        // Only an opener looks for its closer, as in core: other lines cost O(1).
+        let close = opener
+            .then(|| {
+                (i + 1..lines.len())
+                    .find(|j| content(lines[*j].1).trim_end_matches([' ', '\t']) == "```")
+            })
+            .flatten()
+            .filter(|j| *j > i + 1);
         if let Some(j) = close {
             bodies.push(&text[start + line.len()..lines[j].0 - 1]);
             i = j + 1;
@@ -910,5 +918,24 @@ mod tests {
         let kept = parse_result(&text).unwrap();
         let (valid, _) = reports(&kept, &["i0".to_owned(), "i1".to_owned()]);
         assert_eq!(valid.iter().map(|r| r.id).collect::<Vec<_>>(), ["i0"]);
+    }
+
+    /// A long reply without a fence must not cost a closer search per line.
+    /// 100,000 lines is a chosen test size, not an enforced limit; the only
+    /// hard bound is the agent's 4 MiB protocol line. The budget is far above
+    /// the linear cost and far below the quadratic one.
+    #[test]
+    fn a_long_unfenced_reply_is_scanned_in_linear_time() {
+        let text = format!(
+            "{}{}",
+            "progress line\n".repeat(100_000),
+            json!({"status":"done","summary":"s","report":"r"})
+        );
+        let (send, done) = std::sync::mpsc::channel();
+        std::thread::spawn(move || send.send(parse_result(&text).map(|r| r.summary)));
+        let summary = done
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("fence scan did not finish within 20 s");
+        assert_eq!(summary.as_deref(), Some("s"));
     }
 }
