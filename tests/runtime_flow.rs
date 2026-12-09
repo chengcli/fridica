@@ -1584,6 +1584,67 @@ async fn fresh_worker_inherits_only_its_deliverables_after_restart() {
     runtime.close().await.unwrap();
 }
 
+/// One turn must not give a completed item to two jobs: reopening it for the
+/// first and handing it to the second would drop the first job's valid
+/// completion (happysky19/fridica#7).
+#[tokio::test]
+async fn one_turn_cannot_give_a_reopened_item_to_two_jobs() {
+    let (a, b, c) = ("aa".repeat(20), "bb".repeat(20), "cc".repeat(20));
+    let item = |head: &str| json!({"id":"cpu-check","acceptance":"Pass the CPU check","target":"owner/project","head":head});
+    let job = |brief: &str, head: &str| json!({"brief":brief,"machine":"local","workspace":"project","items":[item(head)]});
+    let mut first = delegate();
+    first["delegations"] = json!([job("Check at A", &a)]);
+    let both = json!({"reply":{"text":"Checking both heads.","status":"complete"},
+        "delegations":[job("Check at B", &b), job("Check at C", &c)]});
+    let one = json!({"reply":{"text":"Checking B.","status":"complete"},
+        "delegations":[job("Check at B", &b)]});
+    let h = Harness::new(vec![first, both, one], false).await;
+    let done = |head: &str, detail: &str| {
+        Ok(Outcome {
+            result: serde_json::from_value(json!({"status":"done","summary":"Checked","annotations":{"deliverables":[
+                {"id":"cpu-check","status":"done","detail":detail,"target":"owner/project","head":head}
+            ]}}))
+            .unwrap(),
+            backend_session_id: "backend-1".into(),
+        })
+    };
+    h.worker.outcomes.lock().unwrap().extend([
+        done(&a, "A passed"),
+        done(&b, "B passed"),
+        done(&b, "B passed"),
+    ]);
+    h.intake(false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    // The first result's turn delegates the completed item again.
+    let started = h.runtime.pass().await.unwrap().started;
+    // Each started job reports a completion at B; only the job assigned B owns it.
+    h.finish(started, 1 + started).await;
+    h.runtime.pass().await.unwrap();
+    let calls = h.parent.calls.lock().unwrap().clone();
+    let latest = &calls.last().unwrap().session["deliverables"]["cpu-check"];
+    assert_eq!(
+        (
+            latest["status"].as_str(),
+            latest["head"].as_str(),
+            latest["detail"].as_str()
+        ),
+        (Some("done"), Some(b.as_str()), Some("B passed")),
+        "{latest}"
+    );
+    let repaired = calls.iter().any(|c| {
+        c.call == "repair"
+            && c.errors
+                .iter()
+                .any(|e| e.contains("duplicate deliverable assignment: cpu-check"))
+    });
+    assert!(
+        repaired,
+        "the two-job decision was not sent back for repair"
+    );
+    h.runtime.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_fresh_delegation_gets_only_the_brief() {
     let mut fresh = delegate();

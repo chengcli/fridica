@@ -193,8 +193,10 @@ pub(crate) fn take_assignments(raw: &mut Value, session: &Value) -> Result<Vec<V
                 "changed acceptance needs a new deliverable id: {}",
                 a.id
             );
+            // One job per item per turn, completed items included: assigning
+            // can reopen an item, and a second job would take it over (#7).
             ensure!(
-                old["status"] == "done" || seen.insert(a.id.clone()),
+                seen.insert(a.id.clone()),
                 "duplicate deliverable assignment: {}",
                 a.id
             );
