@@ -6556,6 +6556,64 @@ async fn jira_sync_reports_the_newest_note_of_the_current_attempt() {
     h.runtime.close().await.unwrap();
 }
 
+/// A Jira tracking job for the bot table must not inherit an earlier
+/// session: a reused or natively forked session keeps earlier briefs and
+/// reads, which can quote a cached PR head (happysky19/fridica#4).
+#[tokio::test]
+async fn jira_tracking_jobs_start_a_clean_session_instead_of_inheriting_one() {
+    let stale = "a".repeat(40);
+    let mut ordinary = delegate();
+    ordinary["delegations"][0]["brief"] = json!(format!(
+        "Check https://github.com/acme/science/pull/34 at head {stale}"
+    ));
+    let h = Harness::with_machines(vec![ordinary], false, Arc::new(NoJobIo),
+        "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+    h.intake_from("UOWNER", false).await;
+    h.runtime.pass().await.unwrap();
+    let instruct = |text: &'static str, id: &'static str| {
+        h.runtime
+            .instruct(SESSION.into(), text.into(), id.into(), Authority::Owner)
+    };
+    instruct("Run the checks", "jira-clean-ordinary")
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.pass().await.unwrap();
+    let source = h.scalar("SELECT id FROM workers").await;
+    let tracking = "Jira tracking: update OPS-42 for https://github.com/acme/science/pull/34";
+    // The same worker, reused, and a new worker forked from its session.
+    h.parent.responses.lock().unwrap().extend([
+        json!({"delegations":[{"worker_id":source,"brief":tracking}]}),
+        json!({"delegations":[{"brief":tracking,"machine":"local","workspace":"project",
+            "context":"fork_worker","fork_worker_id":source}]}),
+    ]);
+    instruct("Sync OPS", "jira-clean-reused").await.unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 2).await;
+    h.runtime.pass().await.unwrap();
+    instruct("Sync OPS again", "jira-clean-forked")
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 3).await;
+    let calls = h.worker.calls.lock().unwrap().clone();
+    assert_eq!(calls[0].resume, "");
+    for call in &calls[1..] {
+        assert_eq!((call.resume.as_str(), call.fork_from.as_str()), ("", ""));
+        assert!(!call.brief.contains(&stale), "{}", call.brief);
+        assert!(
+            !call.brief.contains("You are a fork of worker"),
+            "{}",
+            call.brief
+        );
+        assert!(call
+            .brief
+            .contains("--- Thread context, forked when this job was delegated"));
+    }
+    h.runtime.close().await.unwrap();
+}
+
 async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");

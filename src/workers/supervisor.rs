@@ -773,6 +773,11 @@ async fn forked_context(t: &Task, resume: &str) -> Result<String, WorkerFailure>
         None => fork::render(current),
     })
 }
+/// Whether `job` fills the Jira bot table's PR field, so it must see no
+/// cached PR head and read the PR fresh.
+fn withholds_heads(job: &Job, jira_table: bool) -> bool {
+    jira_table && job.brief.trim_start().starts_with("Jira tracking:")
+}
 /// The fork snapshot as `job` may see it. A Jira tracking job that fills the
 /// bot table's PR field gets no snapshot heads: they come from a cached read,
 /// possibly aged in the queue, so its worker must read the PR fresh.
@@ -782,7 +787,7 @@ fn job_bundle(
     jira_table: bool,
 ) -> crate::core::fork::ContextBundle {
     let mut bundle = bundle.clone();
-    if jira_table && job.brief.trim_start().starts_with("Jira tracking:") {
+    if withholds_heads(job, jira_table) {
         for entry in &mut bundle.github {
             if let Some(entry) = entry.as_object_mut() {
                 entry.remove("head");
@@ -889,7 +894,11 @@ fn interrupted(signal: Signal) -> WorkerFailure {
 async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskEnd> {
     let stale = t.record.updated != 0.
         && t.clock.now() - t.record.updated > t.config.limits.session_timeout;
-    let resume = if stale && t.job.retry_of.is_empty() {
+    // A Jira tracking job for the bot table starts a clean session: a resumed
+    // or natively forked one keeps earlier briefs and reads, which can quote a
+    // cached PR head. It gets the filtered thread snapshot instead.
+    let clean = withholds_heads(&t.job, t.config.jira.bot_table.is_some());
+    let resume = if clean || (stale && t.job.retry_of.is_empty()) {
         String::new()
     } else {
         t.record.backend_session_id.clone()
@@ -923,7 +932,9 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         let resume = fresh_unless_same_instructions(&t, resume).await?;
         // A worker that already has its own session (a retry) resumes it; only
         // a new session is forked from the source worker's.
-        let (fork_from, fork_fallback) = if resume.is_empty() {
+        let (fork_from, fork_fallback) = if clean && !t.job.fork_from_worker.is_empty() {
+            (String::new(), "jira_tracking_clean_session".into())
+        } else if resume.is_empty() {
             fork_source(&t).await
         } else {
             (String::new(), String::new())
