@@ -42,10 +42,11 @@ pub(super) fn validate(decision: &mut Decision) -> Result<()> {
 }
 
 pub(super) fn notes(u: &mut dyn Unit, session: &str) -> Result<(i64, Value)> {
-    match u.latest_notes(session)? {
-        Some((revision, raw)) => Ok((revision, serde_json::from_str(&raw)?)),
-        None => Ok((0, json!({}))),
+    let (revision, mut data) = crate::workers::deliverables::read_notes(u, session)?;
+    if let Some(object) = data.as_object_mut() {
+        object.remove(crate::workers::deliverables::KEY);
     }
+    Ok((revision, data))
 }
 
 pub(super) fn commit(
@@ -55,6 +56,7 @@ pub(super) fn commit(
     inbox: i64,
     now: f64,
     hold_cleared: bool,
+    items: &Value,
 ) -> Result<()> {
     let raw = u.thread_decisions(session)?;
     let mut decisions: Vec<String> = serde_json::from_str(&raw)?;
@@ -64,8 +66,11 @@ pub(super) fn commit(
     }
     u.keep_decisions(session, &serde_json::to_string(&decisions)?)?;
 
-    let (revision, mut data) = notes(u, session)?;
+    let (revision, mut data) = crate::workers::deliverables::read_notes(u, session)?;
     let original = data.clone();
+    if !items.is_null() {
+        data[crate::workers::deliverables::KEY] = items.clone();
+    }
     let fields = data
         .as_object_mut()
         .context("stored task note must be an object")?;

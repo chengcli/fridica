@@ -906,6 +906,15 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
             (String::new(), String::new())
         };
         let mut brief = frame(&t.job, &t.record);
+        if crate::workers::deliverables::tracked(&t.job) {
+            let job = t.job.clone();
+            let items = t
+                .store
+                .transact(move |u| crate::workers::deliverables::job_brief(u, &job))
+                .await
+                .map_err(|_| failure(Failure::Execution, "worker_intent_storage_failed"))?;
+            brief.push_str(&items);
+        }
         if fork_from.is_empty() {
             brief.push_str(&forked_context(&t, &resume).await?);
         } else {
@@ -1096,7 +1105,13 @@ async fn complete(
     now: f64,
 ) -> Result<Completed> {
     store
-        .transact(move |u| u.complete_job(&id, attempt, &completion, now))
+        .transact(move |u| {
+            let state = u.complete_job(&id, attempt, &completion, now)?;
+            if let (Completed::Finished, Ok(outcome)) = (&state, &completion.outcome) {
+                crate::workers::deliverables::record(u, &id, &outcome.result, now)?;
+            }
+            Ok(state)
+        })
         .await
 }
 /// The snapshot `worker`'s previous job (other than `job`) ran with.

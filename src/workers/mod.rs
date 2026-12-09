@@ -2,6 +2,7 @@ pub mod artifacts;
 pub mod backend;
 pub mod claude;
 pub mod codex;
+pub(crate) mod deliverables;
 pub mod fetch;
 pub mod inputs;
 pub mod instructions;

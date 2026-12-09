@@ -304,12 +304,17 @@ impl fridica_agent::Approver for JobApprover {
         })
     }
 }
-fn worker_result() -> OutputFormat {
+fn worker_result(job: &Job) -> OutputFormat {
+    let annotations = crate::workers::deliverables::worker_schema(job);
+    let assigned = crate::workers::deliverables::assigned(job);
     OutputFormat {
-        schema: result::schema(),
-        note: result::FORMAT_NOTE.into(),
+        schema: result::schema_with(annotations.as_ref()),
+        note: result::format_note(annotations.as_ref()),
         repair: result::SUMMARIZE_PROMPT.into(),
-        accept: Arc::new(|text| result::parse(text).is_some()),
+        accept: Arc::new(move |text| {
+            crate::workers::deliverables::parse_result(text)
+                .is_some_and(|r| crate::workers::deliverables::valid_report(&r, &assigned))
+        }),
     }
 }
 pub struct JsonlWorker {
@@ -377,6 +382,8 @@ impl Worker for JsonlWorker {
     ) -> AdapterFuture<'_, Result<Outcome, WorkerFailure>> {
         Box::pin(async move {
             let context = json!({"worker_id":worker.id,"job_id":job.id,"attempt":request.attempt,"backend":self.backend});
+            let tracked = crate::workers::deliverables::tracked(&job);
+            let output = worker_result(&job);
             let reply = self
                 .agent
                 .run(Turn {
@@ -389,12 +396,21 @@ impl Worker for JsonlWorker {
                         worker,
                         job,
                     }),
-                    output: Some(worker_result()),
+                    output: Some(output),
                 })
                 .await
                 .map_err(worker_failure)?;
+            let mut result = crate::workers::deliverables::parse_result(&reply.text)
+                .unwrap_or_else(|| result::fallback(&reply.text));
+            // Well-formed item updates survive; record() drops only the bad entries.
+            if tracked && !reply.accepted {
+                result.status = "partial".into();
+                result
+                    .unresolved
+                    .push("Missing or invalid deliverable updates".into());
+            }
             Ok(Outcome {
-                result: result::parse(&reply.text).unwrap_or_else(|| result::fallback(&reply.text)),
+                result,
                 backend_session_id: reply.backend_session_id,
             })
         })

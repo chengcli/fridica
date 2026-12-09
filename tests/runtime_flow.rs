@@ -1511,6 +1511,192 @@ async fn a_fork_worker_delegation_forks_the_source_session_into_a_new_worker() {
 }
 
 #[tokio::test]
+async fn fresh_worker_inherits_only_its_deliverables_after_restart() {
+    let cpu = json!({"id":"cpu-check","acceptance":"Pass the CPU restart comparison at rev A"});
+    let gpu = json!({"id":"gpu-time","acceptance":"Measure the GPU time at rev A"});
+    let mut first = delegate();
+    first["delegations"][0]["items"] =
+        json!([cpu,gpu,{"id":"interface","acceptance":"Find the interface owner"}]);
+    let mut next = delegate();
+    next["delegations"][0]["context"] = json!("fresh");
+    // Completed evidence is reused only at a verified matching head.
+    let mut cpu_at_head = cpu.clone();
+    cpu_at_head["target"] = json!("owner/project");
+    cpu_at_head["head"] = json!("ab".repeat(20));
+    next["delegations"][0]["items"] = json!([cpu_at_head, gpu]);
+    let h = Harness::new(vec![first, next], false).await;
+    h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        // A malformed entry and a completion without provenance stay open;
+        // their valid siblings are kept.
+        result: serde_json::from_value(json!({"status":"done","summary":"Two measurements attempted","annotations":{"deliverables":[
+            {"id":"cpu-check","status":"done","detail":"restart.log: identical","target":"owner/project","head":"ab".repeat(20)},
+            {"id":"gpu-time","status":"blocked","detail":"GPU occupied"},
+            {"id":"interface","status":"done","detail":"Alice owns it"},
+            {"id":"gpu-time","detail":"no status"}
+        ]}})).unwrap(),
+        backend_session_id:"first-run".into(),
+    }));
+    h.intake(false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.close().await.unwrap();
+    let runtime = Runtime::start(
+        h.store.clone(),
+        h.config.clone(),
+        Adapters {
+            parent: h.parent.clone(),
+            delivery: h.sink.clone(),
+            workers: Arc::new(Fakes(h.worker.clone())),
+            job_io: Arc::new(NoJobIo),
+            machine_load: None,
+        },
+        h.clock.clone(),
+        h.ids.clone(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 2).await;
+    let calls = h.worker.calls.lock().unwrap().clone();
+    let brief = &calls[1].brief;
+    assert!(
+        brief.contains("restart.log: identical") && brief.contains("GPU occupied"),
+        "{brief}"
+    );
+    assert!(
+        !brief.contains("interface") && calls[1].resume.is_empty(),
+        "{brief}"
+    );
+    let latest = h.parent.calls.lock().unwrap().last().unwrap().session["deliverables"].clone();
+    assert_eq!(latest["cpu-check"]["reported_by"], calls[0].job_id);
+    assert_eq!(latest["cpu-check"]["head"], "ab".repeat(20));
+    assert_eq!(
+        (
+            &latest["cpu-check"]["machine"],
+            &latest["cpu-check"]["workspace"]
+        ),
+        (&json!("local"), &json!("project"))
+    );
+    assert_eq!(latest["gpu-time"]["status"], "blocked");
+    assert_eq!(latest["interface"]["status"], "pending");
+    assert!(latest["interface"].get("detail").is_none());
+    runtime.close().await.unwrap();
+}
+
+/// One turn must not give a completed item to two jobs: reopening it for the
+/// first and handing it to the second would drop the first job's valid
+/// completion (happysky19/fridica#7).
+#[tokio::test]
+async fn one_turn_cannot_give_a_reopened_item_to_two_jobs() {
+    let (a, b, c) = ("aa".repeat(20), "bb".repeat(20), "cc".repeat(20));
+    let item = |head: &str| json!({"id":"cpu-check","acceptance":"Pass the CPU check","target":"owner/project","head":head});
+    let job = |brief: &str, head: &str| json!({"brief":brief,"machine":"local","workspace":"project","items":[item(head)]});
+    let mut first = delegate();
+    first["delegations"] = json!([job("Check at A", &a)]);
+    let both = json!({"reply":{"text":"Checking both heads.","status":"complete"},
+        "delegations":[job("Check at B", &b), job("Check at C", &c)]});
+    let one = json!({"reply":{"text":"Checking B.","status":"complete"},
+        "delegations":[job("Check at B", &b)]});
+    let h = Harness::new(vec![first, both, one], false).await;
+    let done = |head: &str, detail: &str| {
+        Ok(Outcome {
+            result: serde_json::from_value(json!({"status":"done","summary":"Checked","annotations":{"deliverables":[
+                {"id":"cpu-check","status":"done","detail":detail,"target":"owner/project","head":head}
+            ]}}))
+            .unwrap(),
+            backend_session_id: "backend-1".into(),
+        })
+    };
+    h.worker.outcomes.lock().unwrap().extend([
+        done(&a, "A passed"),
+        done(&b, "B passed"),
+        done(&b, "B passed"),
+    ]);
+    h.intake(false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    // The first result's turn delegates the completed item again.
+    let started = h.runtime.pass().await.unwrap().started;
+    // Each started job reports a completion at B; only the job assigned B owns it.
+    h.finish(started, 1 + started).await;
+    h.runtime.pass().await.unwrap();
+    let calls = h.parent.calls.lock().unwrap().clone();
+    let latest = &calls.last().unwrap().session["deliverables"]["cpu-check"];
+    assert_eq!(
+        (
+            latest["status"].as_str(),
+            latest["head"].as_str(),
+            latest["detail"].as_str()
+        ),
+        (Some("done"), Some(b.as_str()), Some("B passed")),
+        "{latest}"
+    );
+    let repaired = calls.iter().any(|c| {
+        c.call == "repair"
+            && c.errors
+                .iter()
+                .any(|e| e.contains("duplicate deliverable assignment: cpu-check"))
+    });
+    assert!(
+        repaired,
+        "the two-job decision was not sent back for repair"
+    );
+    h.runtime.close().await.unwrap();
+}
+
+/// An item assigned for one repository with its head unknown can only be
+/// completed for that repository; a report for another one is not promoted
+/// and does not replace the stored target (happysky19/fridica#8).
+#[tokio::test]
+async fn a_completion_for_another_repository_does_not_complete_the_item() {
+    let head = "ab".repeat(20);
+    let item = |id: &str| json!({"id":id,"acceptance":"Pass the check","target":"owner/project","head":""});
+    let mut first = delegate();
+    first["delegations"][0]["items"] = json!([item("wrong-repo"), item("right-repo")]);
+    let h = Harness::new(vec![first], false).await;
+    h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({"status":"done","summary":"Checked","annotations":{"deliverables":[
+            {"id":"wrong-repo","status":"done","detail":"other passed","target":"other/repo","head":head},
+            {"id":"right-repo","status":"done","detail":"project passed","target":"owner/project","head":head}
+        ]}}))
+        .unwrap(),
+        backend_session_id: "backend-1".into(),
+    }));
+    h.intake(false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.pass().await.unwrap();
+    let calls = h.parent.calls.lock().unwrap().clone();
+    let items = &calls.last().unwrap().session["deliverables"];
+    let state = |id: &str| {
+        let i = &items[id];
+        (
+            i["status"].as_str(),
+            i["target"].as_str(),
+            i["head"].as_str(),
+            i["detail"].as_str(),
+        )
+    };
+    assert_eq!(
+        state("wrong-repo"),
+        (Some("pending"), Some("owner/project"), None, None),
+        "{items}"
+    );
+    assert_eq!(
+        state("right-repo"),
+        (
+            Some("done"),
+            Some("owner/project"),
+            Some(head.as_str()),
+            Some("project passed")
+        ),
+        "{items}"
+    );
+    h.runtime.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn a_fresh_delegation_gets_only_the_brief() {
     let mut fresh = delegate();
     fresh["delegations"][0]["context"] = json!("fresh");
