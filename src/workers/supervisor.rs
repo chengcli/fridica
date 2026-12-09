@@ -777,7 +777,10 @@ async fn forked_context(t: &Task, resume: &str) -> Result<String, WorkerFailure>
 /// Whether `job` fills the Jira bot table's PR field, so it must see no
 /// cached PR head and read the PR fresh.
 fn withholds_heads(job: &Job, jira_table: bool) -> bool {
-    jira_table && job.brief.trim_start().starts_with("Jira tracking:")
+    jira_table && is_tracking(job)
+}
+fn is_tracking(job: &Job) -> bool {
+    job.brief.trim_start().starts_with("Jira tracking:")
 }
 /// The fork snapshot as `job` may see it. A Jira tracking job that fills the
 /// bot table's PR field gets no snapshot heads: they come from a cached read,
@@ -1173,8 +1176,8 @@ async fn complete(
 enum Baseline {
     None,
     Delivered(Box<PreviousSnapshot>),
-    /// The latest snapshot went to an isolated Jira tracking job's separate
-    /// session, so what this session saw is unknown (#4).
+    /// The latest snapshot went to a Jira tracking job, which may have run in
+    /// its own isolated session, so what this session saw is unknown (#4).
     Withheld,
 }
 impl Baseline {
@@ -1199,13 +1202,14 @@ async fn baseline(t: &Task, worker: &str) -> Result<Baseline, WorkerFailure> {
         .transact(move |u| u.job_record(&id))
         .await
         .map_err(storage)?;
-    Ok(
-        if withholds_heads(&earlier, t.config.jira.bot_table.is_some()) {
-            Baseline::Withheld
-        } else {
-            Baseline::Delivered(Box::new(previous))
-        },
-    )
+    // Judge the earlier job by how it may have run, not by today's
+    // configuration: the bot table can be removed after it ran isolated.
+    // At worst an unneeded full snapshot is sent; no reply is dropped.
+    Ok(if is_tracking(&earlier) {
+        Baseline::Withheld
+    } else {
+        Baseline::Delivered(Box::new(previous))
+    })
 }
 /// The snapshot `worker`'s previous job (other than `job`) ran with.
 async fn previous_snapshot(

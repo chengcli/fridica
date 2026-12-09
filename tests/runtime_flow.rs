@@ -4402,6 +4402,13 @@ async fn replay_checkpoint(h: &Harness, tape: &ordered_replay::Tape, name: &str)
 }
 
 impl Harness {
+    /// Restart against the same store with `[jira.bot_table]` removed.
+    async fn restart_without_bot_table(mut self) -> Self {
+        let mut config = (*self.config).clone();
+        config.jira.bot_table = None;
+        self.config = Arc::new(config);
+        self.restart().await
+    }
     async fn restart(self) -> Self {
         self.runtime.close().await.unwrap();
         let Self {
@@ -6619,6 +6626,17 @@ async fn jira_tracking_jobs_start_a_clean_session_instead_of_inheriting_one() {
 /// job's snapshot (happysky19/fridica#4).
 #[tokio::test]
 async fn an_ordinary_followup_after_a_jira_job_still_sees_every_reply() {
+    check_ordinary_followup_after_a_jira_job(false).await;
+}
+
+/// The same, after a restart with the bot table removed: the historical Jira
+/// job still ran isolated, whatever today's configuration says.
+#[tokio::test]
+async fn an_ordinary_followup_sees_every_reply_after_the_bot_table_is_removed() {
+    check_ordinary_followup_after_a_jira_job(true).await;
+}
+
+async fn check_ordinary_followup_after_a_jira_job(restart: bool) {
     let h = Harness::with_machines(vec![delegate()], false, Arc::new(NoJobIo),
         "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
     h.intake_from("UOWNER", false).await;
@@ -6665,6 +6683,11 @@ async fn an_ordinary_followup_after_a_jira_job_still_sees_every_reply() {
     assert_eq!(h.runtime.pass().await.unwrap().started, 1);
     h.finish(1, 2).await;
     h.runtime.pass().await.unwrap();
+    let h = if restart {
+        h.restart_without_bot_table().await
+    } else {
+        h
+    };
     // R2 arrives after the Jira job and asks for the ordinary follow-up.
     h.runtime
         .intake(reply("e-r2", "202.1", "<@UOWNER> MARK-RTWO continue"))
@@ -6694,6 +6717,16 @@ async fn an_ordinary_followup_after_a_jira_job_still_sees_every_reply() {
 /// job's snapshot (happysky19/fridica#4).
 #[tokio::test]
 async fn a_native_fork_after_a_jira_job_still_sees_every_reply() {
+    check_native_fork_after_a_jira_job(false).await;
+}
+
+/// The same, after a restart with the bot table removed.
+#[tokio::test]
+async fn a_native_fork_sees_every_reply_after_the_bot_table_is_removed() {
+    check_native_fork_after_a_jira_job(true).await;
+}
+
+async fn check_native_fork_after_a_jira_job(restart: bool) {
     let h = Harness::with_machines(vec![delegate()], false, Arc::new(NoJobIo),
         "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
     h.intake_from("UOWNER", false).await;
@@ -6741,6 +6774,11 @@ async fn a_native_fork_after_a_jira_job_still_sees_every_reply() {
     assert_eq!(h.runtime.pass().await.unwrap().started, 1);
     h.finish(1, 2).await;
     h.runtime.pass().await.unwrap();
+    let h = if restart {
+        h.restart_without_bot_table().await
+    } else {
+        h
+    };
     // R2 asks for a new worker forked from the ordinary worker's session.
     h.runtime
         .intake(reply("e-r2", "202.1", "<@UOWNER> MARK-RTWO fork it"))
