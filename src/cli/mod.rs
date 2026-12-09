@@ -7,6 +7,7 @@ pub mod overleaf_auth;
 pub mod secret;
 pub mod setup;
 pub mod start;
+pub mod study;
 
 /// Preserve the public CLI's distinction between invalid input, an unavailable
 /// daemon (including an uncertain/lost reply), and an explicit API rejection.

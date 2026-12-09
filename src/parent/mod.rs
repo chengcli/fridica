@@ -91,6 +91,19 @@ pub(crate) async fn with_rate_limit_reset<F: std::future::Future>(
         .await
 }
 
+pub(crate) fn environment(
+    config: &Config,
+    inherited: BTreeMap<OsString, OsString>,
+) -> BTreeMap<OsString, OsString> {
+    let excluded = config.secret_env().map(str::to_owned);
+    let mut environment = process::scrubbed_environment(inherited, &excluded, &BTreeMap::new());
+    // The coordinator is never the worker recipient of a native session.
+    environment.remove(std::ffi::OsStr::new(crate::config::overleaf::NATIVE_ENV));
+    environment.remove(std::ffi::OsStr::new(fridica_agent::jira::TOKEN_ENV));
+    environment.remove(std::ffi::OsStr::new(fridica_agent::jira::READ_TOKEN_ENV));
+    environment
+}
+
 pub struct CliParent {
     config: Arc<Config>,
     store: Shared,
@@ -187,16 +200,7 @@ impl CliParent {
         )?;
         let timeout = Duration::try_from_secs_f64(self.config.parent.timeout)
             .map_err(|_| failure("parent_invalid_timeout"))?;
-        let excluded = self.config.secret_env().map(str::to_owned);
-        let mut environment = process::scrubbed_environment(
-            self.options.environment.clone(),
-            &excluded,
-            &BTreeMap::new(),
-        );
-        // The coordinator is never the worker recipient of a native session.
-        environment.remove(std::ffi::OsStr::new(crate::config::overleaf::NATIVE_ENV));
-        environment.remove(std::ffi::OsStr::new(fridica_agent::jira::TOKEN_ENV));
-        environment.remove(std::ffi::OsStr::new(fridica_agent::jira::READ_TOKEN_ENV));
+        let environment = environment(&self.config, self.options.environment.clone());
         let now = self.clock.now();
         let intent = json!({"backend":backend,"argv":argv,"prompt":prompt,"schema":schema,"model":model,"timeout":timeout.as_secs_f64()});
         let seq = self
