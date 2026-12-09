@@ -252,10 +252,9 @@ impl Items {
             if item.status != Status::Done {
                 item.updated = job.inbox_id.unwrap_or_default();
                 item.job.clone_from(&job.id);
-                if !a.head.is_empty() {
-                    item.target.clone_from(&a.target);
-                    item.head.clone_from(&a.head);
-                }
+                // The latest assignment states the head; a blank one is unknown.
+                item.target.clone_from(&a.target);
+                item.head.clone_from(&a.head);
             }
             job.tags.push(format!("{TAG}{}", a.id));
         }
@@ -393,6 +392,26 @@ struct Report<'a> {
     head: &'a str,
 }
 
+/// Whether an item update is an object of known fields within their size
+/// limits. An entry outside them is malformed and is dropped alone.
+fn in_bounds(entry: &Value) -> bool {
+    entry.as_object().is_some_and(|fields| {
+        fields.iter().all(|(key, value)| {
+            let Some(s) = value.as_str() else {
+                return false;
+            };
+            match key.as_str() {
+                "id" => s.len() <= 64,
+                "status" => s.len() <= 16,
+                "detail" => s.chars().count() <= 500,
+                "target" => s.chars().count() <= 200,
+                "head" => s.len() <= 40,
+                _ => false,
+            }
+        })
+    })
+}
+
 /// The well-formed updates for assigned items, and whether every entry was.
 /// A malformed entry, or every entry of a repeated id, is dropped alone.
 fn reports<'a>(result: &'a WorkerResult, allowed: &[String]) -> (Vec<Report<'a>>, bool) {
@@ -408,12 +427,10 @@ fn reports<'a>(result: &'a WorkerResult, allowed: &[String]) -> (Vec<Report<'a>>
         .iter()
         .map(|e| {
             Report::deserialize(e).ok().filter(|r| {
-                allowed.iter().any(|id| id == r.id)
+                in_bounds(e)
+                    && allowed.iter().any(|id| id == r.id)
                     && !r.detail.trim().is_empty()
-                    && r.detail.chars().count() <= 500
                     && r.status != Status::Pending
-                    && r.target.chars().count() <= 200
-                    && r.head.len() <= 40
             })
         })
         .collect();
@@ -431,7 +448,7 @@ fn reports<'a>(result: &'a WorkerResult, allowed: &[String]) -> (Vec<Report<'a>>
 }
 
 /// `result::parse`, except that an annotation over its overall size budget
-/// first loses the item updates whose detail is over the per-item limit.
+/// first loses the item updates outside their per-field limits.
 /// In-bounds siblings survive; the overall budget is still enforced.
 pub(crate) fn parse_result(text: &str) -> Option<WorkerResult> {
     let parsed = crate::core::result::parse(text)?;
@@ -464,11 +481,7 @@ pub(crate) fn parse_result(text: &str) -> Option<WorkerResult> {
         let Some(entries) = value["annotations"][KEY].as_array_mut() else {
             return Some(same);
         };
-        entries.retain(|e| {
-            e["detail"]
-                .as_str()
-                .is_none_or(|d| d.chars().count() <= 500)
-        });
+        entries.retain(in_bounds);
         return crate::core::result::coerce(&value);
     }
     Some(parsed)
@@ -788,5 +801,47 @@ mod tests {
             (Status::Pending, new.as_str())
         );
         assert_eq!(items.0["b"].status, Status::Done);
+    }
+
+    #[test]
+    fn an_update_oversized_in_any_field_does_not_take_its_valid_sibling() {
+        let head = "ab".repeat(20);
+        let ok = json!({"id":"i0","status":"done","detail":"ok","target":"acme/sim","head":head});
+        let wide =
+            json!({"id":"i1","status":"done","detail":"d","target":"t".repeat(9000),"head":head});
+        let text =
+            json!({"status":"done","summary":"s","report":"r","annotations":{KEY:[ok, wide]}})
+                .to_string();
+        let ids = vec!["i0".to_owned(), "i1".to_owned()];
+        let kept = parse_result(&text).unwrap();
+        let (valid, _) = reports(&kept, &ids);
+        assert_eq!(valid.iter().map(|r| r.id).collect::<Vec<_>>(), ["i0"]);
+    }
+
+    #[test]
+    fn a_blank_head_reassignment_clears_the_open_items_old_head() {
+        let old = "ab".repeat(20);
+        let mut items = Items([open("cpu", "job-1", &old, 1)].into());
+        let mut job: Job = serde_json::from_value(json!({
+            "id":"job-2","worker_id":"w","session_id":"s","brief":"b","inbox_id":2
+        }))
+        .unwrap();
+        let blank = Assignment {
+            id: "cpu".into(),
+            acceptance: "cpu passes".into(),
+            target: String::new(),
+            head: String::new(),
+        };
+        items.assign(&mut job, &[blank], ("gpu_a", "shared"));
+        let item = &items.0["cpu"];
+        assert_eq!(
+            (item.job.as_str(), item.target.as_str(), item.head.as_str()),
+            ("job-2", "", "")
+        );
+        // A completion at another verified head is no longer judged against the stale one.
+        let new = "cd".repeat(20);
+        let done = [report("cpu", Status::Done, "cpu passed", &new)];
+        assert!(items.apply("job-2", 2, ("gpu_a", "shared"), &done));
+        assert_eq!(items.0["cpu"].head, new);
     }
 }
