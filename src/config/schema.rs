@@ -150,8 +150,8 @@ pub struct Config {
     pub python_envs: std::collections::BTreeMap<String, String>,
     pub state: State,
     pub github: GitHub,
-    #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]
-    pub jira: super::research::Settings,
+    #[serde(default, skip_serializing_if = "super::jira::Settings::is_default")]
+    pub jira: super::jira::Settings,
     #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]
     pub alphaxiv: super::research::Settings,
     #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]

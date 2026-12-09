@@ -771,6 +771,174 @@ async fn durable_supervisor_runs_real_protocol_adapters_and_records_wire_events(
     }
 }
 
+/// Through the real supervisor, JsonlWorker and fridica-agent session, with
+/// the fake Claude backend remembering each session's prompts: a Jira
+/// tracking job on a warm worker must not run in that worker's conversation,
+/// and a later ordinary job must resume the original one (happysky19/fridica#4).
+#[tokio::test]
+async fn a_jira_tracking_job_never_runs_in_a_warm_worker_conversation() {
+    use fridica::{
+        approvals::Broker,
+        config::{loader, registry::Registry, LoadContext},
+        core::time::ReplayClock,
+        store::{work, Store},
+        workers::{
+            backend::{BackendFactory, StoreWireRecorder},
+            instructions::OwnerInstructions,
+            supervisor::{Options as SupervisorOptions, Supervisor},
+        },
+    };
+    let probe = Harness::new("claude", BTreeMap::new(), 30.);
+    let root = probe.directory.path();
+    let memory = root.join("memory");
+    std::fs::create_dir(&memory).unwrap();
+    let corpus: Value = serde_json::from_str(include_str!("corpus/placement.json")).unwrap();
+    let mut config = loader::parse(
+        corpus["source"].as_str().unwrap(),
+        &root.join("config.toml"),
+        &LoadContext {
+            home: root.into(),
+            runtime_dir: None,
+            uid: users::get_current_uid(),
+            protected: vec![],
+        },
+    )
+    .unwrap();
+    let mut machine = probe.spec.machine.clone();
+    machine.workspaces = vec![probe.spec.workspace.clone()];
+    config.machines = Registry {
+        machines: vec![machine],
+        default: "box".into(),
+    };
+    config.limits.job_timeout = 5.;
+    config.limits.session_timeout = 600.;
+    config.jira.bot_table = Some(
+        serde_json::from_value(
+            json!({"site":"https://example.atlassian.net","project":"OPS",
+            "bot":"customfield_10101","pull_request":"customfield_10102",
+            "progress":"customfield_10103","reported_at":"customfield_10104"}),
+        )
+        .unwrap(),
+    );
+    let store = Store::open(root.join("db")).await.unwrap();
+    store.call(|c|{c.execute("INSERT INTO threads(id,workspace,channel,root_ts,created,updated) VALUES('thread','T','C','1',1,1)",[])?;Ok(())}).await.unwrap();
+    let clock = Arc::new(ReplayClock::new(20.));
+    let factory = Arc::new(BackendFactory {
+        launcher: Arc::new(FakeLaunch {
+            home: root.into(),
+            root: root.into(),
+            env: BTreeMap::from([("FAKE_MEMORY".into(), memory.to_str().unwrap().into())]),
+        }),
+        instructions: Arc::new(OwnerInstructions),
+        ids: Arc::new(SequenceIds::default()),
+        options: Options::default(),
+        recorder: Arc::new(StoreWireRecorder {
+            store: Arc::new(store.clone()),
+            clock: clock.clone(),
+        }),
+    });
+    let config = Arc::new(config);
+    let approvals = Arc::new(Broker::new(
+        Arc::new(store.clone()),
+        config.clone(),
+        clock.clone(),
+        Arc::new(SequenceIds::default()),
+        None,
+    ));
+    let supervisor = Supervisor::new(
+        Arc::new(store.clone()),
+        config,
+        factory,
+        approvals,
+        Arc::new(NoJobIo),
+        clock.clone(),
+        SupervisorOptions::default(),
+    )
+    .unwrap();
+    work::add_worker(&store,serde_json::from_value(json!({"id":"w1","session_id":"thread","machine":"box","workspace":"work","backend":"claude"})).unwrap(),1.).await.unwrap();
+    // Each job runs to completion on the same worker; returns its summary.
+    let run = |id: &'static str, brief: &'static str| {
+        let (store, supervisor) = (store.clone(), &supervisor);
+        async move {
+            work::enqueue(
+                &store,
+                serde_json::from_value(
+                    json!({"id":id,"worker_id":"w1","session_id":"thread","brief":brief}),
+                )
+                .unwrap(),
+                20.,
+            )
+            .await
+            .unwrap();
+            assert_eq!(supervisor.schedule().await.unwrap(), vec![id]);
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while work::get_job(&store, id.into()).await.unwrap().status != "done" {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            supervisor.settle().await.unwrap();
+            store
+                .call(move |c| {
+                    Ok(c.query_row(
+                        "SELECT json_extract(result_json,'$.summary') FROM jobs WHERE id=?",
+                        [id],
+                        |r| r.get::<_, String>(0),
+                    )?)
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let field = |summary: &str, key: &str| {
+        summary
+            .split(' ')
+            .find_map(|p| p.strip_prefix(&format!("{key}=")))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let ordinary = run(
+        "j1",
+        "MARK-ORD Check https://github.com/acme/science/pull/34 at MARK-STALEHEAD",
+    )
+    .await;
+    assert_eq!(
+        field(&ordinary, "context"),
+        "MARK-ORD,MARK-STALEHEAD",
+        "{ordinary}"
+    );
+    let tracking = run(
+        "j2",
+        "Jira tracking: MARK-JIRA update OPS-42 for https://github.com/acme/science/pull/34",
+    )
+    .await;
+    // The tracking job sees none of the ordinary conversation.
+    assert_eq!(field(&tracking, "context"), "MARK-JIRA", "{tracking}");
+    assert_ne!(field(&tracking, "session"), field(&ordinary, "session"));
+    assert_ne!(field(&tracking, "pid"), field(&ordinary, "pid"));
+    assert_eq!(
+        work::get_worker(&store, "w1".into())
+            .await
+            .unwrap()
+            .backend_session_id,
+        field(&ordinary, "session")
+    );
+    // The ordinary follow-up resumes its own conversation, without the Jira job.
+    let followup = run("j3", "MARK-FOLLOW Continue the review").await;
+    assert_eq!(
+        field(&followup, "session"),
+        field(&ordinary, "session"),
+        "{followup}"
+    );
+    assert_eq!(
+        field(&followup, "context"),
+        "MARK-ORD,MARK-STALEHEAD,MARK-FOLLOW",
+        "{followup}"
+    );
+    supervisor.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn temporary_resume_errors_do_not_silently_start_a_new_session() {
     let h = Harness::new("codex", BTreeMap::new(), 30.);

@@ -39,6 +39,9 @@ pub fn build(
         instructions.push('\n');
         instructions.push_str(fridica_agent::jira::INSTRUCTIONS);
         instructions.push_str(include_str!("../../assets/prompts/jira.md"));
+        if config.jira.bot_table.is_some() {
+            instructions.push_str(include_str!("../../assets/prompts/jira-bot-table.md"));
+        }
     }
     let (mut history, trigger) = super::context::prepare(
         &request.history,
