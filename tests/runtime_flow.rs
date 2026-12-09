@@ -1645,6 +1645,57 @@ async fn one_turn_cannot_give_a_reopened_item_to_two_jobs() {
     h.runtime.close().await.unwrap();
 }
 
+/// An item assigned for one repository with its head unknown can only be
+/// completed for that repository; a report for another one is not promoted
+/// and does not replace the stored target (happysky19/fridica#8).
+#[tokio::test]
+async fn a_completion_for_another_repository_does_not_complete_the_item() {
+    let head = "ab".repeat(20);
+    let item = |id: &str| json!({"id":id,"acceptance":"Pass the check","target":"owner/project","head":""});
+    let mut first = delegate();
+    first["delegations"][0]["items"] = json!([item("wrong-repo"), item("right-repo")]);
+    let h = Harness::new(vec![first], false).await;
+    h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({"status":"done","summary":"Checked","annotations":{"deliverables":[
+            {"id":"wrong-repo","status":"done","detail":"other passed","target":"other/repo","head":head},
+            {"id":"right-repo","status":"done","detail":"project passed","target":"owner/project","head":head}
+        ]}}))
+        .unwrap(),
+        backend_session_id: "backend-1".into(),
+    }));
+    h.intake(false).await;
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.pass().await.unwrap();
+    let calls = h.parent.calls.lock().unwrap().clone();
+    let items = &calls.last().unwrap().session["deliverables"];
+    let state = |id: &str| {
+        let i = &items[id];
+        (
+            i["status"].as_str(),
+            i["target"].as_str(),
+            i["head"].as_str(),
+            i["detail"].as_str(),
+        )
+    };
+    assert_eq!(
+        state("wrong-repo"),
+        (Some("pending"), Some("owner/project"), None, None),
+        "{items}"
+    );
+    assert_eq!(
+        state("right-repo"),
+        (
+            Some("done"),
+            Some("owner/project"),
+            Some(head.as_str()),
+            Some("project passed")
+        ),
+        "{items}"
+    );
+    h.runtime.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_fresh_delegation_gets_only_the_brief() {
     let mut fresh = delegate();

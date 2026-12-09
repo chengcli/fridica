@@ -278,8 +278,9 @@ impl Items {
                 // Unknown provenance, a head other than the assigned one, or
                 // one already superseded by later work is not promoted to
                 // verified evidence: the item stays open.
-                let assigned =
-                    item.head.is_empty() || (item.target == r.target && item.head == r.head);
+                // An assigned target must match even when its head is unknown (#8).
+                let assigned = (item.target.is_empty() || item.target == r.target)
+                    && (item.head.is_empty() || item.head == r.head);
                 if r.target.trim().is_empty() || !full_sha(r.head) || !assigned || newer {
                     continue;
                 }
