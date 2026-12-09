@@ -6689,6 +6689,86 @@ async fn an_ordinary_followup_after_a_jira_job_still_sees_every_reply() {
     h.runtime.close().await.unwrap();
 }
 
+/// A native fork of an ordinary worker after an isolated Jira tracking job
+/// must also start from what the source session saw, not from the Jira
+/// job's snapshot (happysky19/fridica#4).
+#[tokio::test]
+async fn a_native_fork_after_a_jira_job_still_sees_every_reply() {
+    let h = Harness::with_machines(vec![delegate()], false, Arc::new(NoJobIo),
+        "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+    h.intake_from("UOWNER", false).await;
+    h.runtime.pass().await.unwrap();
+    h.runtime
+        .instruct(
+            SESSION.into(),
+            "Run the checks".into(),
+            "fork-baseline-ordinary".into(),
+            Authority::Owner,
+        )
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 1).await;
+    h.runtime.pass().await.unwrap();
+    let source = h.scalar("SELECT id FROM workers").await;
+    let reply = |event: &str, ts: &str, text: &str| Message {
+        files: vec![],
+        event_id: event.into(),
+        workspace: "TTEAM".into(),
+        channel: "CROOM".into(),
+        ts: ts.into(),
+        thread_ts: Some("100.1".into()),
+        sender: "UALICE".into(),
+        text: text.into(),
+        source: "socket".into(),
+        meta: None,
+        attachments: vec![],
+    };
+    h.parent.responses.lock().unwrap().extend([
+        json!({"delegations":[{"worker_id":source,"brief":"Jira tracking: MARK-JIRA update OPS-42"}]}),
+        json!({"delegations":[{"brief":"Try the alternative","machine":"local","workspace":"project",
+            "context":"fork_worker","fork_worker_id":source}]}),
+    ]);
+    // R1 arrives after the ordinary job and is in the Jira job's snapshot only.
+    h.runtime
+        .intake(reply(
+            "e-r1",
+            "201.1",
+            "<@UOWNER> MARK-RONE also track OPS-42",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 2).await;
+    h.runtime.pass().await.unwrap();
+    // R2 asks for a new worker forked from the ordinary worker's session.
+    h.runtime
+        .intake(reply("e-r2", "202.1", "<@UOWNER> MARK-RTWO fork it"))
+        .await
+        .unwrap();
+    assert_eq!(h.runtime.pass().await.unwrap().started, 1);
+    h.finish(1, 3).await;
+    let calls = h.worker.calls.lock().unwrap().clone();
+    let fork = &calls[2];
+    // The native fork path: the source's ordinary session, through fork_header.
+    assert_eq!(
+        (fork.fork_from.as_str(), fork.resume.as_str()),
+        ("backend-1", "")
+    );
+    assert!(
+        fork.brief
+            .contains(&format!("You are a fork of worker {source}'s session")),
+        "{}",
+        fork.brief
+    );
+    // It receives every reply the source session has not seen, but not the Jira brief.
+    for mark in ["MARK-RONE", "MARK-RTWO"] {
+        assert!(fork.brief.contains(mark), "{mark} missing:\n{}", fork.brief);
+    }
+    assert!(!fork.brief.contains("MARK-JIRA"), "{}", fork.brief);
+    h.runtime.close().await.unwrap();
+}
+
 async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
