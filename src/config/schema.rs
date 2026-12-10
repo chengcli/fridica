@@ -148,6 +148,9 @@ pub struct Config {
     /// Host-only runtime settings, keyed by machine; absent in legacy snapshots.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub python_envs: std::collections::BTreeMap<String, String>,
+    /// Ordered host-local login profiles, keyed by machine (#198).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub profiles: std::collections::BTreeMap<String, super::profiles::Profiles>,
     pub state: State,
     pub github: GitHub,
     #[serde(default, skip_serializing_if = "super::jira::Settings::is_default")]

@@ -109,7 +109,8 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     let egress = egress(root, base, context)?;
     let github = github(root)?;
     let state = state(root, base, context)?;
-    let (machines, python_envs) = machines(root, &policy, &parent.backend, base, context)?;
+    let (machines, python_envs, profiles) =
+        machines(root, &policy, &parent.backend, base, context)?;
     if parent.default_machine.is_empty() {
         parent.default_machine = machines.first().map(|m| m.name.clone()).unwrap_or_default();
     }
@@ -129,6 +130,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         policy,
         machines: registry,
         python_envs,
+        profiles,
         state,
         github,
         jira: decode(root.get("jira"))?,
@@ -397,17 +399,24 @@ fn state(root: &Table, base: &Path, context: &LoadContext) -> Result<State> {
         record,
     })
 }
-/// `[machines.*]`, in file order, and each machine's Python environment.
+type HostSettings = (
+    Vec<Machine>,
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, super::profiles::Profiles>,
+);
+/// `[machines.*]`, in file order, and each machine's Python environment and
+/// login profiles.
 fn machines(
     root: &Table,
     policy: &Policy,
     backend: &str,
     base: &Path,
     context: &LoadContext,
-) -> Result<(Vec<Machine>, std::collections::BTreeMap<String, String>)> {
+) -> Result<HostSettings> {
     let machine_table = table(root.get("machines"))?.context("machines must be a table")?;
     let mut machines = Vec::new();
     let mut python_envs = std::collections::BTreeMap::new();
+    let mut profiles = std::collections::BTreeMap::new();
     for (name, item) in machine_table.iter() {
         if let Some(env) = string(item.get("python_env"))? {
             if env.chars().any(char::is_control) {
@@ -416,9 +425,22 @@ fn machines(
             let env = remote_path(&env)?;
             python_envs.insert(name.to_owned(), env.to_string_lossy().into_owned());
         }
-        machines.push(machine(name, item, policy, backend, base, context)?);
+        let machine = machine(name, item, policy, backend, base, context)?;
+        let t = table(Some(item))?.context("machine must be a table")?;
+        let entries = match t.get("profiles") {
+            Some(Item::ArrayOfTables(list)) => Some(Value::Array(
+                list.iter().map(|t| table_value(t)).collect::<Result<_>>()?,
+            )),
+            Some(item) => Some(value(item)?),
+            None => None,
+        };
+        let switch_backend = field(t, "switch_backend", false)?;
+        if let Some(list) = super::profiles::parse(&machine, entries, switch_backend)? {
+            profiles.insert(name.to_owned(), list);
+        }
+        machines.push(machine);
     }
-    Ok((machines, python_envs))
+    Ok((machines, python_envs, profiles))
 }
 /// Settings of `[isolation]` that no longer exist get a message saying so.
 fn removed_isolation_settings(root: &Table) -> Result<()> {
@@ -466,6 +488,8 @@ fn machine(
             "description",
             "workspaces",
             "python_env",
+            "profiles",
+            "switch_backend",
         ],
         "machine",
     )?;

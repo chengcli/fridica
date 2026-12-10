@@ -1,6 +1,7 @@
-//! One cooldown per configured parent backend in the daemon's state directory.
-//! A stable sibling lock serializes changes across actors and daemons sharing
-//! a quota directory. No lock spans a parent call.
+//! One cooldown per configured parent backend in the daemon's state directory,
+//! and one per worker login profile's quota pool (#198). A stable sibling lock
+//! serializes changes across actors and daemons sharing a quota directory. No
+//! lock spans a parent call.
 use crate::config::Config;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -52,6 +53,32 @@ fn path(config: &Config) -> PathBuf {
     let mut name = config.state.path.as_os_str().to_owned();
     name.push(format!(".parent-{}.cooldown", config.parent.backend));
     PathBuf::from(name)
+}
+
+fn pool_path(config: &Config, pool: &str) -> PathBuf {
+    if let Some(dir) = &config.state.parent_quota_dir {
+        return dir.join(format!("worker-{pool}.cooldown"));
+    }
+    let mut name = config.state.path.as_os_str().to_owned();
+    name.push(format!(".worker-{pool}.cooldown"));
+    PathBuf::from(name)
+}
+
+/// A worker's usage limit without a reset time exhausts its pool this long.
+pub(crate) const WORKER_RATE_LIMIT_RETRY: f64 = super::failure::RATE_LIMIT_RETRY;
+
+/// Until when a worker profile's quota pool is exhausted, if it is now.
+pub(crate) fn pool_waiting(config: &Config, pool: &str, now: f64) -> Result<Option<f64>> {
+    Ok(read(&pool_path(config, pool))?.and_then(|s| s.wait_until(now)))
+}
+
+/// A usage limit exhausts the pool until `until`; never shortens a cooldown.
+pub(crate) fn exhaust_pool(config: &Config, pool: &str, until: f64) -> Result<()> {
+    Permit {
+        path: pool_path(config, pool),
+        probe: None,
+    }
+    .finish(Some(until), false)
 }
 
 impl State {

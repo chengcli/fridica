@@ -1636,3 +1636,212 @@ async fn native_account_capability_follows_admitted_worker_and_legacy_limits() {
         h.supervisor.close().await.unwrap();
     }
 }
+/// Ordered login profiles on one machine (#198): `a` and `b` are Claude
+/// logins, `x` a Codex one.
+fn with_profiles(dir: &std::path::Path, switch_backend: bool) -> impl FnOnce(&mut Config) {
+    let dir = dir.to_owned();
+    move |config: &mut Config| {
+        use fridica::config::profiles::{Profile, Profiles};
+        config.state.parent_quota_dir = Some(dir);
+        let profile = |name: &str, backend: &str| Profile {
+            name: name.into(),
+            backend: backend.into(),
+            home: Some(format!("/logins/{name}")),
+            pool: format!("cpu.{name}"),
+        };
+        config.profiles.insert(
+            "cpu".into(),
+            Profiles {
+                switch_backend,
+                list: vec![
+                    profile("a", "claude"),
+                    profile("b", "claude"),
+                    profile("x", "codex"),
+                ],
+            },
+        );
+    }
+}
+impl Harness {
+    async fn claude_worker(&self, id: &str) {
+        let w: WorkerRecord = serde_json::from_value(json!({"id":id,"session_id":SESSION,"machine":"cpu","workspace":"project","backend":"claude"})).unwrap();
+        work::add_worker(&self.store, w, 1.).await.unwrap();
+    }
+    async fn job(&self, worker: &str, id: &str) {
+        let j: Job = serde_json::from_value(
+            json!({"id":id,"worker_id":worker,"session_id":SESSION,"brief":"the task"}),
+        )
+        .unwrap();
+        work::enqueue(&self.store, j, 1.).await.unwrap();
+    }
+    fn limit(&self, worker: &str, retry_at: Option<u64>) {
+        self.factory
+            .script(worker)
+            .outcomes
+            .lock()
+            .unwrap()
+            .push_back(Err(WorkerFailure {
+                kind: Failure::RateLimited { retry_at },
+                code: "rate_limited".into(),
+                backend_session_id: format!(
+                    "session-{}",
+                    self.factory.created.lock().unwrap().len()
+                ),
+            }));
+    }
+    fn launched(&self) -> Vec<(String, String)> {
+        self.factory
+            .created
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let p = f.spec.profile.as_ref().unwrap();
+                (p.name.clone(), f.spec.backend.clone())
+            })
+            .collect()
+    }
+}
+#[tokio::test]
+async fn new_jobs_move_past_exhausted_logins_in_order_and_wait_across_a_restart() {
+    let quota = tempfile::tempdir().unwrap();
+    let h = Harness::with(Arc::new(NoJobIo), with_profiles(quota.path(), true)).await;
+    h.claude_worker("w").await;
+    // Claude A reports a limit with its reset time; the job is not rerun.
+    h.limit("w", Some(5000));
+    h.job("w", "j0").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["j0"]);
+    h.factory.latest("w").release.add_permits(1);
+    h.wait_status("j0", "failed").await;
+    // The next job runs once on Claude B, in a fresh session of that login.
+    h.limit("w", None);
+    h.job("w", "j1").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["j1"]);
+    let b = h.factory.latest("w");
+    assert_eq!(b.spec.backend, "claude");
+    b.release.add_permits(1);
+    h.wait_status("j1", "failed").await;
+    assert_eq!(b.calls.lock().unwrap()[0].resume, "");
+    // Both Claude logins exhausted and switching enabled: Codex, same grants.
+    h.factory
+        .script("w")
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_back(Err(WorkerFailure {
+            kind: Failure::RateLimited {
+                retry_at: Some(9000),
+            },
+            code: "rate_limited".into(),
+            backend_session_id: String::new(),
+        }));
+    h.job("w", "j2").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["j2"]);
+    let x = h.factory.latest("w");
+    assert_eq!(
+        (&x.spec.workspace, &x.spec.mcp_servers, &x.spec.excluded_env),
+        (&b.spec.workspace, &b.spec.mcp_servers, &b.spec.excluded_env)
+    );
+    x.release.add_permits(1);
+    h.wait_status("j2", "failed").await;
+    assert_eq!(
+        h.launched(),
+        [("a", "claude"), ("b", "claude"), ("x", "codex")]
+            .map(|(p, b)| (p.to_owned(), b.to_owned()))
+    );
+    for id in ["j0", "j1", "j2"] {
+        assert_eq!(work::get_job(&h.store, id.into()).await.unwrap().attempt, 1);
+    }
+    // Every route exhausted: the new job stays queued and says why, also
+    // after a daemon restart; nothing is launched for it.
+    h.job("w", "j3").await;
+    assert!(h.supervisor.schedule().await.unwrap().is_empty());
+    h.supervisor.close().await.unwrap();
+    let restarted = Supervisor::new(
+        Arc::new(h.store.clone()),
+        h.config.clone(),
+        h.factory.clone(),
+        h.gate.clone(),
+        Arc::new(NoJobIo),
+        h.clock.clone(),
+        Options {
+            stop_grace: Duration::from_millis(30),
+            observe_only: false,
+        },
+    )
+    .unwrap();
+    assert!(restarted.schedule().await.unwrap().is_empty());
+    assert_eq!(
+        work::get_job(&h.store, "j3".into()).await.unwrap().status,
+        "queued"
+    );
+    assert_eq!(h.factory.created.lock().unwrap().len(), 3);
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT)||' '||json_extract(details_json,'$.until') FROM health_events WHERE kind='worker_profiles_exhausted'").await,
+        "1 620.0"
+    );
+    // B had no reset time, so its default cooldown ends first.
+    h.clock.set(621.);
+    assert_eq!(restarted.schedule().await.unwrap(), vec!["j3"]);
+    assert_eq!(h.launched()[3], ("b".to_owned(), "claude".to_owned()));
+    restarted.close().await.unwrap();
+}
+#[tokio::test]
+async fn a_retry_keeps_its_login_and_backends_switch_only_when_enabled() {
+    let quota = tempfile::tempdir().unwrap();
+    let h = Harness::with(Arc::new(NoJobIo), with_profiles(quota.path(), false)).await;
+    h.claude_worker("r").await;
+    h.claude_worker("q").await;
+    // r's first attempt may have had side effects; its retry resumes on A.
+    h.factory
+        .script("r")
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_back(Err(WorkerFailure {
+            kind: Failure::Execution,
+            code: "backend_failure".into(),
+            backend_session_id: "r-session".into(),
+        }));
+    h.job("r", "r0").await;
+    // q exhausts A while r0's first attempt runs there too.
+    h.limit("q", Some(5000));
+    h.job("q", "q0").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["r0", "q0"]);
+    h.factory.latest("q").release.add_permits(1);
+    h.wait_status("q0", "failed").await;
+    h.factory.latest("r").release.add_permits(1);
+    h.wait_status("r0", "queued").await;
+    // The retry waits for A instead of replaying on B; a new job takes B.
+    h.limit("q", Some(6000));
+    h.job("q", "q1").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["q1"]);
+    assert_eq!(
+        work::get_job(&h.store, "r0".into()).await.unwrap().status,
+        "queued"
+    );
+    h.factory.latest("q").release.add_permits(1);
+    h.wait_status("q1", "failed").await;
+    // Both Claude logins exhausted, Codex not enabled for switching: wait.
+    h.job("q", "q2").await;
+    assert!(h.supervisor.schedule().await.unwrap().is_empty());
+    assert_eq!(
+        h.launched(),
+        [("a", "claude"), ("a", "claude"), ("b", "claude")]
+            .map(|(p, b)| (p.to_owned(), b.to_owned()))
+    );
+    // Once A resets, the retry resumes its own session there, exactly once more.
+    h.clock.set(5001.);
+    let started = h.supervisor.schedule().await.unwrap();
+    assert!(started.contains(&"r0".to_owned()));
+    let retry = h.factory.latest("r");
+    assert_eq!(retry.spec.profile.as_ref().unwrap().name, "a");
+    retry.release.add_permits(1);
+    h.wait_status("r0", "done").await;
+    assert_eq!(retry.calls.lock().unwrap()[0].resume, "r-session");
+    assert_eq!(
+        work::get_job(&h.store, "r0".into()).await.unwrap().attempt,
+        2
+    );
+    h.supervisor.close().await.unwrap();
+}

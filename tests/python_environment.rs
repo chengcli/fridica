@@ -203,3 +203,101 @@ async fn configured_environment_reaches_a_real_ssh_worker() {
     );
     assert_eq!(result.text(), "configured-python:ready\n");
 }
+
+/// Login profiles (#198) are host configuration: ordered, checked against the
+/// machine's backends, and passed only as the directory variable of the
+/// backend launched. Machines without profiles launch as before.
+#[test]
+fn login_profiles_are_host_configuration_and_reach_only_their_launch() {
+    use fridica::{
+        config::{loader, LoadContext},
+        workers::{
+            launcher::{Launcher, SystemLauncher},
+            protocol::WorkerSpec,
+        },
+    };
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir(dir.path().join("private")).unwrap();
+    let context = LoadContext {
+        home: dir.path().to_owned(),
+        runtime_dir: None,
+        uid: users::get_current_uid(),
+        protected: vec![],
+    };
+    let source = "[owner]\nslack_user='UOWNER'\n[slack]\nworkspace='TTEAM'\nchannels=['CROOM']\n[machines.local]\nbackends=['claude','codex']\n[machines.local.workspaces]\nproject='/tmp'\n[machines.remote]\nhost='remote'\nbackends=['claude','codex']\nPROFILES\n[machines.remote.policy]\ngpu_confine=false\n[machines.remote.workspaces]\nproject='/work'\n[state]\npath='private/db'\ncontrol_socket='private/control.sock'\n";
+    let parse = |profiles: &str| {
+        loader::parse(
+            &source.replace("PROFILES", profiles),
+            &dir.path().join("config.toml"),
+            &context,
+        )
+    };
+    let config = parse("switch_backend=true\nprofiles=[{name='a',backend='claude'},{name='b',backend='claude',home='/logins/b',pool='team'},{name='x',backend='codex',home='/logins/x'}]").unwrap();
+    let profiles = &config.profiles["remote"];
+    assert!(profiles.switch_backend && !config.profiles.contains_key("local"));
+    assert_eq!(
+        profiles
+            .list
+            .iter()
+            .map(|p| (p.name.as_str(), p.pool.as_str()))
+            .collect::<Vec<_>>(),
+        [("a", "remote.a"), ("b", "team"), ("x", "remote.x")]
+    );
+    for bad in [
+        "profiles=[{name='a',backend='gemini'}]",
+        "profiles=[{name='a',backend='claude',home='relative'}]",
+        "profiles=[{name='a',backend='claude'},{name='a',backend='claude'}]",
+        "profiles=[{name='a',backend='claude',token='x'}]",
+        "profiles=[]",
+        "switch_backend=true",
+    ] {
+        assert!(parse(bad).is_err(), "{bad}");
+    }
+    assert!(parse("").unwrap().profiles.is_empty());
+    let launcher = SystemLauncher::from_config(
+        &config,
+        dir.path().to_owned(),
+        Default::default(),
+        dir.path().to_owned(),
+    )
+    .unwrap();
+    let spec = |machine: &str, profile: &str| -> WorkerSpec {
+        let m = config.machines.get(machine).unwrap();
+        let profile = config.profiles["remote"]
+            .list
+            .iter()
+            .find(|p| p.name == profile)
+            .cloned();
+        serde_json::from_value(serde_json::json!({"worker_id":"w", "machine":m,
+            "workspace":m.workspaces[0], "backend":"claude", "instructions":"", "model":"",
+            "reasoning_effort":"", "job_timeout":30, "idle_timeout":30, "excluded_env":[],
+            "slot":0, "profile":profile}))
+        .unwrap()
+    };
+    let remote = |profile| {
+        launcher
+            .launch(&spec("remote", profile), vec!["claude".into()])
+            .unwrap()
+            .argv
+            .join(" ")
+    };
+    assert!(remote("b").contains("CLAUDE_CONFIG_DIR=/logins/b"));
+    assert!(!remote("a").contains("CLAUDE_CONFIG_DIR"));
+    let local = launcher
+        .launch(&spec("local", "b"), vec!["claude".into()])
+        .unwrap();
+    assert_eq!(
+        local.env.get(std::ffi::OsStr::new("CLAUDE_CONFIG_DIR")),
+        Some(&"/logins/b".into())
+    );
+    let mut confined = spec("local", "b");
+    confined.workspace.policy.gpu_confine = Some(true);
+    assert_eq!(
+        launcher
+            .launch(&confined, vec!["claude".into()])
+            .err()
+            .map(|e| e.code),
+        Some("worker_profile_unsupported".into())
+    );
+}
