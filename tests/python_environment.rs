@@ -225,14 +225,21 @@ fn login_profiles_are_host_configuration_and_reach_only_their_launch() {
         uid: users::get_current_uid(),
         protected: vec![],
     };
-    let source = "[owner]\nslack_user='UOWNER'\n[slack]\nworkspace='TTEAM'\nchannels=['CROOM']\n[machines.local]\nbackends=['claude','codex']\n[machines.local.workspaces]\nproject='/tmp'\n[machines.remote]\nhost='remote'\nbackends=['claude','codex']\nPROFILES\n[machines.remote.policy]\ngpu_confine=false\n[machines.remote.workspaces]\nproject='/work'\n[state]\npath='private/db'\ncontrol_socket='private/control.sock'\n";
-    let parse = |profiles: &str| {
+    let source = "[owner]\nslack_user='UOWNER'\n[slack]\nworkspace='TTEAM'\nchannels=['CROOM']\n[machines.local]\nbackends=['claude','codex']\n[machines.local.workspaces]\nproject=LOCAL\n[machines.remote]\nhost='remote'\nbackends=['claude','codex']\nPROFILES\n[machines.remote.policy]\ngpu_confine=false\n[machines.remote.workspaces]\nproject='/work'\nWORKSPACE\n[state]\npath='private/db'\ncontrol_socket='private/control.sock'\n";
+    // The local workspace must exist and must not contain the state path.
+    std::fs::create_dir(dir.path().join("work")).unwrap();
+    let local = serde_json::json!(dir.path().join("work")).to_string();
+    let parse_with = |profiles: &str, workspace: &str| {
         loader::parse(
-            &source.replace("PROFILES", profiles),
+            &source
+                .replace("LOCAL", &local)
+                .replace("PROFILES", profiles)
+                .replace("WORKSPACE", workspace),
             &dir.path().join("config.toml"),
             &context,
         )
     };
+    let parse = |profiles: &str| parse_with(profiles, "");
     let config = parse("switch_backend=true\nprofiles=[{name='a',backend='claude'},{name='b',backend='claude',home='/logins/b',pool='team'},{name='x',backend='codex',home='/logins/x'}]").unwrap();
     let profiles = &config.profiles["remote"];
     assert!(profiles.switch_backend && !config.profiles.contains_key("local"));
@@ -255,6 +262,20 @@ fn login_profiles_are_host_configuration_and_reach_only_their_launch() {
         assert!(parse(bad).is_err(), "{bad}");
     }
     assert!(parse("").unwrap().profiles.is_empty());
+    // Only a workspace's own setting lets its tasks move backend, and only
+    // where the machine allows it.
+    let one = "profiles=[{name='a',backend='claude'}]";
+    let task = "tasks={path='/tasks',switch_backend=true}";
+    assert!(profiles.switch_workspaces.is_empty());
+    assert_eq!(
+        parse_with(&format!("switch_backend=true\n{one}"), task)
+            .unwrap()
+            .profiles["remote"]
+            .switch_workspaces,
+        ["tasks"]
+    );
+    assert!(parse_with(one, task).is_err());
+    assert!(parse_with("", task).is_err());
     let launcher = SystemLauncher::from_config(
         &config,
         dir.path().to_owned(),

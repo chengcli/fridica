@@ -66,10 +66,11 @@ backends = ["claude", "codex"]
 #   { name = "a", backend = "claude" },                                  # the CLI's default login
 #   { name = "b", backend = "claude", home = "/home/me/.claude-b" },     # its CLAUDE_CONFIG_DIR (CODEX_HOME for codex)
 # ]
-# switch_backend = false          # true: a new job may also move to a profile of another listed backend
+# switch_backend = false          # true: tasks in a workspace that also sets switch_backend may move to another listed backend
 
 [machines.local.workspaces]
 project = "~/project"             # an existing directory; each job slot works in project/worker1, worker2, …
+# tasks = { path = "~/tasks", switch_backend = true }   # with profiles: its tasks may move backend when the machine allows it
 
 # [machines.snowy]
 # transport = "ssh"

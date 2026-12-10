@@ -497,6 +497,7 @@ impl Supervisor {
         profiles::choose(
             config,
             &w.machine,
+            &w.workspace,
             &w.backend,
             bound.as_ref(),
             !j.retry_of.is_empty(),
@@ -1163,8 +1164,8 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
             let until = retry_at
                 .map(|t| t as f64)
                 .filter(|t| *t > now)
-                .unwrap_or(now + crate::threads::quota::WORKER_RATE_LIMIT_RETRY);
-            if crate::threads::quota::exhaust_pool(&t.config, &profile.pool, until).is_err() {
+                .unwrap_or(now + crate::core::failure::RATE_LIMIT_RETRY);
+            if profiles::exhaust_pool(&t.config, &profile.pool, until).is_err() {
                 let details = json!({"pool":profile.pool,"until":until}).to_string();
                 t.store
                     .transact(move |u| u.note("worker_profile_cooldown_failed", &details, now))

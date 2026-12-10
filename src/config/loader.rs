@@ -435,7 +435,20 @@ fn machines(
             None => None,
         };
         let switch_backend = field(t, "switch_backend", false)?;
-        if let Some(list) = super::profiles::parse(&machine, entries, switch_backend)? {
+        let mut switch_workspaces = vec![];
+        for (workspace, item) in table(t.get("workspaces"))?
+            .into_iter()
+            .flat_map(|w| w.iter())
+        {
+            if let Some(w) = item.as_table_like() {
+                if field(w, "switch_backend", false)? {
+                    switch_workspaces.push(workspace.to_owned());
+                }
+            }
+        }
+        if let Some(list) =
+            super::profiles::parse(&machine, entries, switch_backend, switch_workspaces)?
+        {
             profiles.insert(name.to_owned(), list);
         }
         machines.push(machine);
@@ -548,7 +561,11 @@ fn machine(
             bail!("workspace names must be lowercase letters, digits, - or _");
         }
         let (path, mut grant, subfolders) = if let Some(w) = item.as_table_like() {
-            keys(w, &["path", "policy", "subfolders"], "workspace")?;
+            keys(
+                w,
+                &["path", "policy", "subfolders", "switch_backend"],
+                "workspace",
+            )?;
             (
                 string(w.get("path"))?.context("workspace needs a path")?,
                 policy.override_with(object(w.get("policy"))?)?,

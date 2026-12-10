@@ -1637,8 +1637,9 @@ async fn native_account_capability_follows_admitted_worker_and_legacy_limits() {
     }
 }
 /// Ordered login profiles on one machine (#198): `a` and `b` are Claude
-/// logins, `x` a Codex one.
-fn with_profiles(dir: &std::path::Path, switch_backend: bool) -> impl FnOnce(&mut Config) {
+/// logins, `x` a Codex one. The machine allows backend switching; only a task
+/// in a workspace that opts in (`switch_task`) may use it.
+fn with_profiles(dir: &std::path::Path, switch_task: bool) -> impl FnOnce(&mut Config) {
     let dir = dir.to_owned();
     move |config: &mut Config| {
         use fridica::config::profiles::{Profile, Profiles};
@@ -1652,7 +1653,12 @@ fn with_profiles(dir: &std::path::Path, switch_backend: bool) -> impl FnOnce(&mu
         config.profiles.insert(
             "cpu".into(),
             Profiles {
-                switch_backend,
+                switch_backend: true,
+                switch_workspaces: if switch_task {
+                    vec!["project".into()]
+                } else {
+                    vec![]
+                },
                 list: vec![
                     profile("a", "claude"),
                     profile("b", "claude"),
@@ -1787,7 +1793,7 @@ async fn new_jobs_move_past_exhausted_logins_in_order_and_wait_across_a_restart(
     restarted.close().await.unwrap();
 }
 #[tokio::test]
-async fn a_retry_keeps_its_login_and_backends_switch_only_when_enabled() {
+async fn a_retry_keeps_its_login_and_only_an_opted_in_task_switches_backend() {
     let quota = tempfile::tempdir().unwrap();
     let h = Harness::with(Arc::new(NoJobIo), with_profiles(quota.path(), false)).await;
     h.claude_worker("r").await;
@@ -1822,7 +1828,8 @@ async fn a_retry_keeps_its_login_and_backends_switch_only_when_enabled() {
     );
     h.factory.latest("q").release.add_permits(1);
     h.wait_status("q1", "failed").await;
-    // Both Claude logins exhausted, Codex not enabled for switching: wait.
+    // Both Claude logins exhausted; the machine allows switching but this
+    // task's workspace does not opt in: wait rather than move to Codex.
     h.job("q", "q2").await;
     assert!(h.supervisor.schedule().await.unwrap().is_empty());
     assert_eq!(

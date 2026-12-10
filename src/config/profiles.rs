@@ -9,9 +9,13 @@ use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Profiles {
-    /// A new job may move to a profile of another backend the machine lists.
+    /// The machine lets a task move to a profile of another backend it lists.
     #[serde(default)]
     pub switch_backend: bool,
+    /// The workspaces whose tasks may move backend; the machine's
+    /// `switch_backend` alone allows none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub switch_workspaces: Vec<String>,
     pub list: Vec<Profile>,
 }
 
@@ -55,18 +59,23 @@ struct Entry {
     pool: Option<String>,
 }
 
-/// `profiles` and `switch_backend` of `[machines.NAME]`.
+/// `profiles` and `switch_backend` of `[machines.NAME]`, and the workspaces
+/// that set `switch_backend` for their tasks.
 pub fn parse(
     machine: &Machine,
     entries: Option<serde_json::Value>,
     switch_backend: bool,
+    switch_workspaces: Vec<String>,
 ) -> Result<Option<Profiles>> {
     let Some(entries) = entries else {
-        if switch_backend {
+        if switch_backend || !switch_workspaces.is_empty() {
             bail!("switch_backend needs profiles");
         }
         return Ok(None);
     };
+    if !switch_backend && !switch_workspaces.is_empty() {
+        bail!("workspace switch_backend needs the machine's switch_backend");
+    }
     let entries: Vec<Entry> = serde_json::from_value(entries)
         .context("profiles must list {name, backend, home, pool}")?;
     if entries.is_empty() {
@@ -106,6 +115,7 @@ pub fn parse(
     }
     Ok(Some(Profiles {
         switch_backend,
+        switch_workspaces,
         list,
     }))
 }
