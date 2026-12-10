@@ -88,6 +88,7 @@ impl Launcher for SystemLauncher {
     fn validate_config(&self, config: &Config) -> anyhow::Result<()> {
         let current = crate::exec::isolation::Isolation::new(config, &[])?;
         if current != self.isolation
+            || config.credentials != self.native_config.credentials
             || config.overleaf != self.native_config.overleaf
             || config.slack.channels != self.native_config.slack.channels
             || config.slack.workspace != self.native_config.slack.workspace
@@ -225,6 +226,15 @@ impl Launcher for SystemLauncher {
             &spec.excluded_env,
             &BTreeMap::new(),
         );
+        if spec.machine.transport == "ssh" {
+            let host_only = &self.native_config.credentials.host_only_env;
+            for name in host_only {
+                environment.remove(std::ffi::OsStr::new(name));
+            }
+            for server in &mut spec.mcp_servers {
+                server.env_vars.retain(|name| !host_only.contains(name));
+            }
+        }
         crate::secrets::worker_tokens(
             &mut environment,
             &spec.mcp_servers,
