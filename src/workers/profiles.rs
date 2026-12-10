@@ -97,7 +97,10 @@ pub(crate) fn choose(
         && !pinned;
     let candidates: Vec<&Profile> = match bound {
         Some(bound) if pinned => vec![bound],
+        // A new job keeps the session's login only on its own backend; another
+        // backend is reached through the list and its opt-in alone.
         _ => bound
+            .filter(|b| b.backend == backend)
             .into_iter()
             .chain(
                 profiles
@@ -209,5 +212,37 @@ mod tests {
         };
         assert_eq!(choose("other", false), waits, "machine-wide alone");
         assert_eq!(choose("w", true), waits, "a started attempt never moves");
+    }
+
+    #[test]
+    fn a_worker_that_moved_backend_returns_unless_its_retry_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, x) = (profile("a", "claude"), profile("x", "codex"));
+        for switch_backend in [false, true] {
+            let config = config(dir.path(), switch_backend);
+            for workspace in ["w", "other"] {
+                assert_eq!(
+                    super::choose(
+                        &config,
+                        "m",
+                        workspace,
+                        "claude",
+                        Some(&x),
+                        false,
+                        false,
+                        10.
+                    )
+                    .unwrap(),
+                    Choice::Run(a.clone()),
+                    "switch_backend={switch_backend} workspace={workspace}"
+                );
+            }
+        }
+        // A same-session retry still keeps the login its session began on.
+        let config = config(dir.path(), false);
+        assert_eq!(
+            super::choose(&config, "m", "other", "claude", Some(&x), true, false, 10.).unwrap(),
+            Choice::Run(x)
+        );
     }
 }
