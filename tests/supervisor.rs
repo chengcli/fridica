@@ -1845,3 +1845,62 @@ async fn a_retry_keeps_its_login_and_backends_switch_only_when_enabled() {
     );
     h.supervisor.close().await.unwrap();
 }
+/// An operator wrapper that picks its own login (no `profiles`) keeps the
+/// ordinary limit handling (#198): the job fails with its reset time for the
+/// parent to wait on, Fridica records no exhaustion against any profile, and
+/// the next job runs unchanged on the same backend and session.
+#[tokio::test]
+async fn a_wrapper_managed_login_limit_keeps_ordinary_handling_without_switching() {
+    let quota = tempfile::tempdir().unwrap();
+    let dir = quota.path().to_owned();
+    let h = Harness::with(Arc::new(NoJobIo), move |c| {
+        c.state.parent_quota_dir = Some(dir)
+    })
+    .await;
+    assert!(h.config.profiles.is_empty());
+    h.claude_worker("w").await;
+    h.factory
+        .script("w")
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_back(Err(WorkerFailure {
+            kind: Failure::RateLimited {
+                retry_at: Some(5000),
+            },
+            code: "rate_limited".into(),
+            backend_session_id: "wrapper-session".into(),
+        }));
+    h.job("w", "j0").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["j0"]);
+    h.factory.latest("w").release.add_permits(1);
+    h.wait_status("j0", "failed").await;
+    assert_eq!(
+        h.scalar(
+            "SELECT error||' '||CAST(retry_at AS INTEGER)||' '||attempt FROM jobs WHERE id='j0'"
+        )
+        .await,
+        "rate_limited 5000 1"
+    );
+    assert_eq!(std::fs::read_dir(quota.path()).unwrap().count(), 0);
+    assert_eq!(
+        h.scalar(
+            "SELECT CAST(count(*) AS TEXT) FROM health_events WHERE kind LIKE 'worker_profile%'"
+        )
+        .await,
+        "0"
+    );
+    h.job("w", "j1").await;
+    assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["j1"]);
+    let next = h.factory.latest("w");
+    let first = h.factory.created.lock().unwrap()[0].clone();
+    assert_eq!(next.spec, first.spec);
+    assert_eq!(
+        (next.spec.backend.as_str(), &next.spec.profile),
+        ("claude", &None)
+    );
+    next.release.add_permits(1);
+    h.wait_status("j1", "done").await;
+    assert_eq!(next.calls.lock().unwrap()[0].resume, "wrapper-session");
+    h.supervisor.close().await.unwrap();
+}
