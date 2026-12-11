@@ -1,8 +1,12 @@
 //! One supervisor per daemon. Durable job permits are distinct from sticky
 //! placement and the live process pool. Closing processes retain their permits.
-use super::{progress::Tracker, protocol::*};
+use super::{
+    profiles::{self, Choice},
+    progress::Tracker,
+    protocol::*,
+};
 use crate::{
-    config::Config,
+    config::{profiles::Profile, Config},
     core::{time::Clock, worker::*},
     store::Shared,
 };
@@ -279,23 +283,50 @@ impl Supervisor {
             } else {
                 false
             };
-            let spec = make_spec(
-                &config,
-                &view,
-                &j.session_id,
-                crate::overleaf::worker::job_project(&j.brief),
-                jira_writer,
-            )
-            .and_then(|mut spec| {
-                spec.instructions = self.factory.instructions(&config, &view)?;
-                if spec.instructions.trim().is_empty() {
-                    bail!("worker instructions are empty");
+            let build = |profile: Option<&Profile>| {
+                let mut view = view.clone();
+                if let Some(p) = profile {
+                    view.backend = p.backend.clone();
                 }
-                if spec.mcp_servers.iter().any(|s| s.name == "jira") && !jira_writer {
-                    spec.instructions.push_str("\nJira is read-only for this thread. Return evidence and proposed updates to the thread starter.");
+                make_spec(
+                    &config,
+                    &view,
+                    &j.session_id,
+                    crate::overleaf::worker::job_project(&j.brief),
+                    jira_writer,
+                )
+                .and_then(|mut spec| {
+                    spec.instructions = self.factory.instructions(&config, &view)?;
+                    if spec.instructions.trim().is_empty() {
+                        bail!("worker instructions are empty");
+                    }
+                    if spec.mcp_servers.iter().any(|s| s.name == "jira") && !jira_writer {
+                        spec.instructions.push_str("\nJira is read-only for this thread. Return evidence and proposed updates to the thread starter.");
+                    }
+                    spec.profile = profile.cloned();
+                    Ok(spec)
+                })
+            };
+            let spec = match self.profile(&config, &j, w, &build, now).await? {
+                Choice::Unconfigured => build(None),
+                Choice::Run(p) => build(Some(&p)),
+                Choice::Unavailable => Err(anyhow::anyhow!("no usable login profile")),
+                Choice::Wait { until, pools } => {
+                    // Unclaimed, so still demonstrably unstarted: it waits.
+                    let details = json!({"job":j.id,"machine":m.name,"until":until,"pools":pools});
+                    self.store
+                        .transact(move |u| {
+                            u.note_unless_noted(
+                                "worker_profiles_exhausted",
+                                &details.to_string(),
+                                now,
+                                &["job", "until"],
+                            )
+                        })
+                        .await?;
+                    continue;
                 }
-                Ok(spec)
-            });
+            };
             // Retiring or changed-policy processes must be confirmed closed first.
             if let Some(i) = s.live.iter().position(|l| l.worker_id == w.id) {
                 let expired = w.updated != 0.
@@ -433,6 +464,46 @@ impl Supervisor {
             records.insert(record.id.clone(), record);
         }
         Ok(started)
+    }
+    /// The login profile queued job `j` runs on (#198).
+    async fn profile(
+        &self,
+        config: &Config,
+        j: &Job,
+        w: &WorkerRecord,
+        build: &impl Fn(Option<&Profile>) -> Result<WorkerSpec>,
+        now: f64,
+    ) -> Result<Choice> {
+        let Some(profiles) = config.profiles.get(&w.machine) else {
+            return Ok(Choice::Unconfigured);
+        };
+        // The login a resumable session began on is the one whose spec
+        // fingerprint the worker last recorded.
+        let bound = if w.backend_session_id.is_empty() {
+            None
+        } else {
+            let id = w.id.clone();
+            let stored = self
+                .store
+                .transact(move |u| u.instructions_fingerprint(&id))
+                .await?;
+            profiles
+                .list
+                .iter()
+                .find(|p| build(Some(p)).is_ok_and(|spec| Some(fingerprint(&spec)) == stored))
+                .cloned()
+        };
+        let confined = build(None).is_ok_and(|spec| spec.confined());
+        profiles::choose(
+            config,
+            &w.machine,
+            &w.workspace,
+            &w.backend,
+            bound.as_ref(),
+            !j.retry_of.is_empty(),
+            confined,
+            now,
+        )
     }
     pub async fn processes(&self) -> BTreeMap<String, String> {
         let state = self.state.lock().await;
@@ -684,6 +755,7 @@ fn make_spec(
         idle_timeout: config.limits.worker_idle,
         excluded_env: config.secret_env().into_iter().map(str::to_owned).collect(),
         slot: w.slot,
+        profile: None,
     };
     if !jira_writer {
         if let Some(jira) = spec.mcp_servers.iter_mut().find(|s| s.name == "jira") {
@@ -813,10 +885,13 @@ async fn fork_source(t: &Task) -> (String, String) {
     };
     let reason = if source.backend_session_id.is_empty() {
         "source_session_missing"
-    } else if source.backend != t.record.backend {
+    } else if source.backend != t.spec.backend {
         "source_backend_differs"
     } else if source.machine != t.record.machine {
         "source_machine_differs"
+    } else if t.spec.profile.is_some() {
+        // The source session may belong to another login's directory.
+        "worker_profile"
     } else {
         return (source.backend_session_id, String::new());
     };
@@ -850,22 +925,31 @@ async fn fork_header(t: &Task) -> Result<String, WorkerFailure> {
     }
     Ok(text)
 }
-async fn fresh_unless_same_instructions(t: &Task, resume: String) -> Result<String, WorkerFailure> {
+fn fingerprint(spec: &WorkerSpec) -> String {
     use sha2::{Digest, Sha256};
     let mut digest = Sha256::new();
-    digest.update(t.spec.instructions.as_bytes());
+    digest.update(spec.instructions.as_bytes());
     // Preserve the legacy fingerprint when MCP is disabled. Explicit server
     // changes invalidate resumed sessions, including after a daemon restart.
-    if !t.spec.mcp_servers.is_empty() {
+    if !spec.mcp_servers.is_empty() {
         digest.update(b"\0mcp_servers\0");
-        digest.update(serde_json::json!(t.spec.mcp_servers).to_string().as_bytes());
+        digest.update(serde_json::json!(spec.mcp_servers).to_string().as_bytes());
     }
-    if !t.spec.python_env.is_empty() {
+    if !spec.python_env.is_empty() {
         digest.update(b"\0python_env\0");
-        digest.update(t.spec.python_env.as_bytes());
+        digest.update(spec.python_env.as_bytes());
     }
-    let fingerprint = format!("{:x}", digest.finalize());
-    let legacy_without_tools = t.spec.mcp_servers.is_empty() && t.spec.python_env.is_empty();
+    // A session lives in its login's directory: another profile starts afresh.
+    if let Some(profile) = &spec.profile {
+        digest.update(b"\0profile\0");
+        digest.update(serde_json::json!(profile).to_string().as_bytes());
+    }
+    format!("{:x}", digest.finalize())
+}
+async fn fresh_unless_same_instructions(t: &Task, resume: String) -> Result<String, WorkerFailure> {
+    let fingerprint = fingerprint(&t.spec);
+    let legacy_without_tools =
+        t.spec.mcp_servers.is_empty() && t.spec.python_env.is_empty() && t.spec.profile.is_none();
     let worker = t.record.id.clone();
     t.store
         .transact(move |u| {
@@ -1074,6 +1158,21 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         }
         other => other,
     };
+    if let (Some(profile), Err(e)) = (&t.spec.profile, &result) {
+        if let Failure::RateLimited { retry_at } = e.kind {
+            let now = t.clock.now();
+            let until = retry_at
+                .map(|t| t as f64)
+                .filter(|t| *t > now)
+                .unwrap_or(now + crate::core::failure::RATE_LIMIT_RETRY);
+            if profiles::exhaust_pool(&t.config, &profile.pool, until).is_err() {
+                let details = json!({"pool":profile.pool,"until":until}).to_string();
+                t.store
+                    .transact(move |u| u.note("worker_profile_cooldown_failed", &details, now))
+                    .await?;
+            }
+        }
+    }
     let retire = clean || t.record.ephemeral || result.is_err() || signal != Signal::Run;
     // Wake adapter-owned approval waiters on timeout/failure as well as controls.
     if retire && signal == Signal::Run {

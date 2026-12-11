@@ -260,6 +260,16 @@ impl Launcher for SystemLauncher {
         if !native_available && !spec.excluded_env.iter().any(|n| n == NATIVE_ENV) {
             spec.excluded_env.push(NATIVE_ENV.into());
         }
+        // A profile names its login directory on the execution host (#198).
+        // Confinement checks only the default directories, so it refuses here.
+        let profile = spec
+            .profile
+            .as_ref()
+            .map(|p| p.environment())
+            .unwrap_or_default();
+        if spec.confined() && !profile.is_empty() {
+            return Err(failure(Failure::Refusal, "worker_profile_unsupported"));
+        }
         // This inner command guard also strips target-side ambient credentials after
         // Python activation. Confined/Codex-startup helpers use excluded_env instead.
         let guarded = |command: Vec<String>| {
@@ -305,7 +315,7 @@ impl Launcher for SystemLauncher {
                                 command,
                                 std::path::Path::new("/"),
                                 environment,
-                                &BTreeMap::new(),
+                                &profile,
                                 None,
                                 false,
                             )
@@ -315,7 +325,7 @@ impl Launcher for SystemLauncher {
                         guarded(command),
                         &spec.workspace.path,
                         environment,
-                        &BTreeMap::new(),
+                        &profile,
                         None,
                         spec.create_cwd(),
                     )
@@ -351,7 +361,7 @@ impl Launcher for SystemLauncher {
                                 command,
                                 "/",
                                 environment,
-                                &BTreeMap::new(),
+                                &profile,
                                 LaunchOptions::default(),
                             )
                         })
@@ -360,7 +370,7 @@ impl Launcher for SystemLauncher {
                         guarded(command),
                         &spec.workspace.path.to_string_lossy(),
                         environment,
-                        &BTreeMap::new(),
+                        &profile,
                         LaunchOptions {
                             create: spec.create_cwd(),
                             ..LaunchOptions::default()

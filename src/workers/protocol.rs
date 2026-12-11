@@ -28,6 +28,10 @@ pub struct WorkerSpec {
     pub idle_timeout: f64,
     pub excluded_env: Vec<String>,
     pub slot: usize,
+    /// The host-local login this launch uses (#198); none for unconfigured
+    /// machines, whose launches are unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<crate::config::profiles::Profile>,
 }
 impl WorkerSpec {
     pub fn create_cwd(&self) -> bool {

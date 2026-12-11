@@ -57,6 +57,7 @@ pub(crate) fn launch(
         idle_timeout: 30.,
         excluded_env: config.secret_env().iter().map(|s| s.to_string()).collect(),
         slot: 0,
+        profile: None,
     };
     let mut launch = launcher
         .launch(&spec, command)
