@@ -39,7 +39,7 @@ def receive():
 
 def send():
     names = json.loads(sys.argv[2])
-    payload = json.dumps({name: os.environ[name] for name in names}).encode()
+    payload = json.dumps({name: os.environ.pop(name) for name in names}).encode()
     if len(payload) > LIMIT:
         raise ValueError("credential frame too large")
     child = subprocess.Popen(sys.argv[3:], stdin=subprocess.PIPE)

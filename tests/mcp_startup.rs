@@ -245,9 +245,7 @@ async fn ssh_startup_scans_target_settings_and_disables_their_servers() {
     f.spec.machine.transport = "ssh".into();
     f.spec.machine.host = "owner@fixture".into();
     f.spec.workspace.path = "~/project/worker1".into();
-    f.env
-        .insert("DANGEROUS_ALIASES".into(), "[\"remote\"]".into());
-    let ssh=format!("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\ntest \"$1\" = owner@fixture || exit 255\nshift\nexport HOME={} FRIDICA_REMOTE_CAPABILITY=private OWNER_SECRET=private\nexec /bin/sh -c \"$1\"\n", shell::quote(remote.to_str().unwrap()));
+    let ssh=format!("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\ntest \"$1\" = owner@fixture || exit 255\nshift\nexport HOME={} FRIDICA_REMOTE_CAPABILITY=private OWNER_SECRET=private MODEL_AUTH=owner-model-auth DANGEROUS_ALIASES='[\"remote\"]'\nexec /bin/sh -c \"$1\"\n", shell::quote(remote.to_str().unwrap()));
     f.write("bin/ssh", &ssh);
     std::fs::set_permissions(
         f.root.join("bin/ssh"),

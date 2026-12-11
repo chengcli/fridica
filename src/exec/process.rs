@@ -82,11 +82,16 @@ impl Process {
         let Some(program) = launch.argv.first().filter(|s| !s.is_empty()) else {
             bail!("empty process command");
         };
+        let ssh = std::path::Path::new(program).ends_with("ssh");
         let mut command = Command::new(program);
         command
             .args(&launch.argv[1..])
             .env_clear()
-            .envs(&launch.env)
+            .envs(launch.env.iter().filter(|(k, _)| {
+                !ssh || k
+                    .to_str()
+                    .is_some_and(crate::config::schema::Credentials::is_ssh_connection_env)
+            }))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

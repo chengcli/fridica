@@ -308,7 +308,16 @@ Authenticate as the worker's execution user with `gh auth login --hostname githu
 
 Running `fridica doctor` checks each enabled research server on its eligible local and SSH workspaces. Its ADS check verifies authentication with a zero-result query. Its Overleaf check warns when a project ID is missing and verifies remote read access when one is supplied.
 
-**Worker credentials.** Local workers inherit a filtered daemon environment. SSH workers receive integration credentials over encrypted SSH stdin, including variables such as `GH_TOKEN`, `ALPHAXIV_TOKEN` and `AWS_SECRET_ACCESS_KEY`, plus explicitly named MCP credentials. Forwarded values take precedence over target-local values. Fridica filters configured daemon secrets and Slack credentials before launching agents. [Credential forwarding rules](src/exec/credentials.rs)
+**Worker credentials.** Sign in to Claude Code or Codex as your own OS user on each machine that runs it. An SSH worker uses that machine’s CLI credentials and billing settings. Fridica forwards variables requested by attached MCP tools. A forwarded value takes precedence over the target’s existing value. If a script used to pick up a key from the daemon just because its name ended in `_KEY` or `_TOKEN`, configure that service on the execution host. A custom SSH proxy that needs its own credentials should load its profile on the SSH client host.
+
+To keep an enabled tool’s key on each host, name the variable in your config:
+
+```toml
+[credentials]
+host_only_env = ["GH_TOKEN"]
+```
+
+With this setting, sign in to GitHub on each worker host with `gh auth login`. For an environment-only tool such as SciX, add `ADS_TOKEN` to the list and supply it in the target’s noninteractive tool environment. Only variable names belong in the shared config. Fridica does not enable paid API fallback when a CLI hits its quota.
 
 ## Dashboard and CLI
 

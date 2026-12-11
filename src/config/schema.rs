@@ -73,6 +73,53 @@ impl Default for GitHub {
         }
     }
 }
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Credentials {
+    pub host_only_env: Vec<String>,
+}
+
+impl Credentials {
+    fn is_empty(&self) -> bool {
+        self.host_only_env.is_empty()
+    }
+
+    pub(crate) fn is_ssh_connection_env(name: &str) -> bool {
+        const NAMES: &[&str] = &[
+            "HOME",
+            "PATH",
+            "USER",
+            "LOGNAME",
+            "SSH_AUTH_SOCK",
+            "SSH_AGENT_PID",
+            "SSH_ASKPASS",
+            "SSH_ASKPASS_REQUIRE",
+            "DISPLAY",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "KRB5CCNAME",
+            "TERM",
+            "TMPDIR",
+            "LANG",
+            "LANGUAGE",
+            "LC_ALL",
+            "LC_CTYPE",
+            "LC_MESSAGES",
+            "LC_COLLATE",
+            "LC_NUMERIC",
+            "LC_TIME",
+            "LC_MONETARY",
+            "LC_PAPER",
+            "LC_NAME",
+            "LC_ADDRESS",
+            "LC_TELEPHONE",
+            "LC_MEASUREMENT",
+            "LC_IDENTIFICATION",
+        ];
+        NAMES.contains(&name)
+    }
+}
+
 /// Checks on text before it is published.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -141,6 +188,8 @@ fn is_archive_default(days: &f64) -> bool {
 pub struct Config {
     pub owner: Owner,
     pub slack: Slack,
+    #[serde(default, skip_serializing_if = "Credentials::is_empty")]
+    pub credentials: Credentials,
     pub parent: Parent,
     pub limits: Limits,
     pub policy: Policy,
