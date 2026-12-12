@@ -61,7 +61,7 @@ impl Broker {
             .settle(
                 id,
                 ApprovalSettlement::Decide(decision),
-                config.owner.slack_user.clone(),
+                config.administrator().to_owned(),
             )
             .await?;
         self.changed.notify_waiters();
@@ -119,7 +119,7 @@ impl Broker {
             now,
             expires_at: now + policy.approval_timeout,
         };
-        let owner = config.owner.slack_user.clone();
+        let owner = config.administrator().to_owned();
         let started = self
             .store
             .transact(move |u| {

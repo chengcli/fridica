@@ -1,0 +1,40 @@
+# International Lark application bot. See docs/lark.md.
+# Use this instead of a [slack] configuration, with a separate state directory.
+[owner]
+profile = "An engineering assistant that runs tasks and reports verified results."
+# Optional specialist names; duties belong in owner.contract. Defaults remain
+# implementer/reviewer/tester. See docs/lark-teams.md for the 20-role template.
+# worker_roles = ["implementer", "reviewer", "tester", "researcher"]
+
+[lark]
+app_id = "cli_REPLACE_ME"
+bot_open_id = "ou_REPLACE_ME"
+# Human controller for !f instructions; omit to disable chat administration.
+# admin_open_id = "ou_HUMAN_ADMIN"
+# Enable after granting the expanded scopes listed in docs/lark.md.
+history_enabled = false
+general_messages = false
+# Reciprocal bot cooperation; enable include-bot scope first. Empty by default.
+# peers = [{ app_id = "cli_OTHER_APP", open_id = "ou_OTHER_BOT" }]
+chats = ["oc_REPLACE_ME"]
+# Any user in these chats can request work. Restrict the list to trusted chats.
+# delegate_chats = [] # Disable delegation; omit to allow all configured chats.
+app_secret = "keyring://lark/app-secret"
+# An exported value takes precedence over the keyring entry.
+app_secret_env = "LARK_APP_SECRET"
+
+[parent]
+backend = "codex"
+
+[machines.local]
+transport = "local"
+backends = ["codex"]
+
+[machines.local.workspaces]
+project = { path = "~/repos/my-project", subfolders = false }
+
+[github]
+enabled = false
+
+[state]
+path = "~/.local/state/fridica-lark/state.sqlite3"

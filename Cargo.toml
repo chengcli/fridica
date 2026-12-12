@@ -36,9 +36,11 @@ unicode-casefold = "0.2"
 users = "0.11"
 rustix = { version = "1", features = ["process", "fs", "system"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 futures-util = { version = "0.3", features = ["sink"] }
 regex = "1"
+prost = "0.14"
+tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
@@ -54,3 +56,6 @@ syn = { version = "2", features = ["full", "visit"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+[patch.crates-io]
+fridica-store-sqlite = { path = "vendor/fridica-store-sqlite" }

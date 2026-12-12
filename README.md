@@ -2,6 +2,17 @@
 
 Fridica answers Slack threads as you and delegates work to Claude Code or Codex on your machines. One daemon represents one Slack account. Its local parent agent decides when to reply and what to delegate. Each thread keeps its own conversation, decisions and workers, so a follow-up can continue a job on the same machine.
 
+## International Lark
+
+This source version also supports Lark application bots: receive messages and attachments over
+a persistent connection, delegate to Claude Code or Codex, and reply in the same
+Lark topic. Use a separate `[lark]` configuration; Slack remains supported.
+See [Lark setup and current limits](docs/lark.md) and the
+[configuration template](assets/lark-config.toml).
+For a coordinator with 19 specialist roles and separately configured team instances,
+see [Lark teams and Slack alignment](docs/lark-teams.md).
+For private AI member names shared by either platform, see [local vendor lists](docs/vendor-list.md).
+
 ## Set up tokens on macOS or Linux
 
 Install Fridica in a Python 3.11+ virtual environment with `python -m pip install fridica`. As the OS user who will run the daemon, store the Slack tokens and any worker tokens you already have. The same commands use **Keychain on macOS** and **Secret Service on Linux**. On Linux, run them in a user D-Bus session with an unlocked keyring. Each command prompts for the token with input hidden.

@@ -1,4 +1,5 @@
 //! Operator-approved questions in a single DM thread, independent of the daemon.
+mod lark;
 mod model;
 mod slack;
 #[cfg(test)]
@@ -62,6 +63,12 @@ fn id(s: &str, prefix: &str) -> bool {
         && s.bytes()
             .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
 }
+trait StudyApi {
+    async fn identity(&self, g: &Grant) -> Result<()>;
+    async fn page(&self, g: &Grant, cursor: &str) -> Result<Value>;
+    async fn post(&self, g: &Grant, text: &str) -> Result<String>;
+}
+
 impl Grant {
     fn read(path: &Path) -> Result<Self> {
         let file = OpenOptions::new()
@@ -83,15 +90,21 @@ impl Grant {
         serde_json::from_slice(&buf).map_err(|_| anyhow!("invalid study grant"))
     }
     fn validate(&self, team: &str, owner: &str) -> Result<()> {
-        ensure!(
-            self.team == team
-                && self.owner == owner
-                && id(team, "T")
+        let route = if team.starts_with("cli_") {
+            crate::lark::id(team, "cli_")
+                && crate::lark::id(owner, "ou_")
+                && crate::lark::id(&self.sender, "ou_")
+                && crate::lark::id(&self.channel, "oc_")
+                && crate::lark::id(&self.root_ts, "om_")
+        } else {
+            id(team, "T")
                 && id(owner, "UW")
                 && id(&self.sender, "UW")
-                && self.sender != owner
                 && id(&self.channel, "D")
-                && valid_ts(&self.root_ts),
+                && valid_ts(&self.root_ts)
+        };
+        ensure!(
+            self.team == team && self.owner == owner && self.sender != owner && route,
             "invalid study route or receiver"
         );
         ensure!(Utc::now() < self.expires_at, "study grant expired");
@@ -117,7 +130,11 @@ impl Grant {
             && m["metadata"]["event_type"] != "fridica_study_reply"
             && m["user"] == self.sender
             && m["edited"].is_null()
-            && valid_ts(ts)
+            && if self.team.starts_with("cli_") {
+                crate::lark::id(ts, "om_")
+            } else {
+                valid_ts(ts)
+            }
             && if ts == self.root_ts {
                 m["thread_ts"].is_null() || m["thread_ts"] == self.root_ts
             } else {
@@ -218,7 +235,7 @@ async fn poll(
     g: &Grant,
     grant_path: &Path,
     dir: &Path,
-    api: &slack::Slack<impl slack::Transport>,
+    api: &impl StudyApi,
     answer: impl AsyncFn(&str) -> Result<model::Answer>,
 ) -> Result<()> {
     // Serialize concurrent invocations, including their model calls.
@@ -284,16 +301,31 @@ pub async fn run(args: Args) -> Result<()> {
     let path = args.config.unwrap_or_else(|| context.default_config());
     let config = crate::config::load(&path, &context)?;
     let grant = Grant::read(&args.grant)?;
-    grant.validate(&config.slack.workspace, &config.owner.slack_user)?;
+    grant.validate(&config.slack.workspace, config.administrator())?;
     let dir = receipts(&config)?;
-    let api = slack::Slack(slack::Http::new(&config)?);
-    api.identity(&grant).await?;
+    if config.lark.is_some() {
+        let api = lark::Lark::new(&config)?;
+        run_api(&config, &grant, &args.grant, &dir, args.watch, &api).await
+    } else {
+        let api = slack::Slack(slack::Http::new(&config)?);
+        run_api(&config, &grant, &args.grant, &dir, args.watch, &api).await
+    }
+}
+async fn run_api(
+    config: &Config,
+    grant: &Grant,
+    grant_path: &Path,
+    dir: &Path,
+    watch: bool,
+    api: &impl StudyApi,
+) -> Result<()> {
+    api.identity(grant).await?;
     let answer = async |question: &str| model::answer(&config, question).await;
     loop {
-        let wait = match poll(&config.parent, &grant, &args.grant, &dir, &api, &answer).await {
-            Ok(()) if !args.watch => break,
+        let wait = match poll(&config.parent, &grant, grant_path, dir, api, &answer).await {
+            Ok(()) if !watch => break,
             Ok(()) => 60,
-            Err(err) if args.watch && err.downcast_ref::<Temporary>().is_some() => {
+            Err(err) if watch && err.downcast_ref::<Temporary>().is_some() => {
                 eprintln!("{err:#}");
                 err.downcast_ref::<Temporary>().unwrap().0
             }

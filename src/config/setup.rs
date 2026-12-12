@@ -156,6 +156,15 @@ pub struct Draft {
     fingerprint: String,
 }
 impl Draft {
+    pub fn lark(&self) -> Result<Option<super::lark::Settings>> {
+        if self.document.contains_key("lark") && self.document.contains_key("slack") {
+            bail!("configure either Slack or Lark");
+        }
+        self.document
+            .get("lark")
+            .map(|v| loader::decode(Some(v)))
+            .transpose()
+    }
     pub fn open(path: PathBuf) -> Result<Self> {
         let source = editor::read(&path)?;
         let document = source
@@ -199,6 +208,38 @@ impl Draft {
         Ok(variable.into())
     }
     pub fn apply(mut self, identity: Identity) -> Result<()> {
+        if let Some(mut settings) = self.lark()? {
+            if identity.owner.is_none()
+                && identity.workspace.is_none()
+                && identity.channels.is_empty()
+            {
+                bail!("nothing to change; pass --detect or IDs");
+            }
+            if let Some(owner) = &identity.owner {
+                settings.admin_open_id = Some(owner.clone());
+            }
+            if let Some(app) = &identity.workspace {
+                settings.app_id = app.clone();
+            }
+            if !identity.channels.is_empty() {
+                settings.chats = identity.channels.clone();
+            }
+            settings.validate()?;
+            if let Some(owner) = identity.owner {
+                self.set("lark", "admin_open_id", owner.into())?;
+            }
+            if let Some(app) = identity.workspace {
+                self.set("lark", "app_id", app.into())?;
+            }
+            if !identity.channels.is_empty() {
+                self.set(
+                    "lark",
+                    "chats",
+                    Value::Array(identity.channels.iter().map(String::as_str).collect()),
+                )?;
+            }
+            return editor::replace(&self.path, &self.fingerprint, &self.document.to_string());
+        }
         identity.validate()?;
         if let Some(owner) = identity.owner {
             self.set("owner", "slack_user", owner.into())?;

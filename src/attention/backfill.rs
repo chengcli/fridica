@@ -72,7 +72,7 @@ pub async fn run(
         }
         let result=json!({"applied":request.apply,"count":items.len(),"items":items,"answer_status":"unknown","due":if request.apply{Some(now+config.attention.mention_grace)}else{None}});
         if request.apply {
-            u.apply_backfill(&Backfill{obligations,time:now,actor:config.owner.slack_user.clone(),client_id:request.client_id.clone(),result:result.to_string()})?;
+            u.apply_backfill(&Backfill{obligations,time:now,actor:config.administrator().to_owned(),client_id:request.client_id.clone(),result:result.to_string()})?;
             u.record("obligations_backfill",now,&json!({"request":request,"identity":identity,"result":result}).to_string(),true)?;
         }
         Ok(result)

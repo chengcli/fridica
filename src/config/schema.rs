@@ -12,6 +12,16 @@ pub struct Owner {
     pub slack_user: String,
     pub profile: String,
     pub contract: Option<PathBuf>,
+    /// Optional specialist catalog; `general` is always supplied by the runtime.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker_roles: Option<Vec<String>>,
+}
+impl Owner {
+    pub fn worker_roles(&self) -> &[String] {
+        self.worker_roles
+            .as_deref()
+            .unwrap_or_else(|| super::roles::worker_roles())
+    }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -141,6 +151,8 @@ fn is_archive_default(days: &f64) -> bool {
 pub struct Config {
     pub owner: Owner,
     pub slack: Slack,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lark: Option<super::lark::Settings>,
     pub parent: Parent,
     pub limits: Limits,
     pub policy: Policy,
@@ -172,12 +184,27 @@ pub struct Config {
     pub fingerprint: String,
 }
 impl Config {
+    /// Human authority is separate from the identity used to address the bot.
+    pub fn administrator(&self) -> &str {
+        self.lark
+            .as_ref()
+            .and_then(|s| s.admin_open_id.as_deref())
+            .unwrap_or(&self.owner.slack_user)
+    }
     pub fn secret_env(&self) -> [&str; 2] {
+        if let Some(lark) = &self.lark {
+            return [&lark.app_secret_env, "LARK_APP_SECRET"];
+        }
         [&self.slack.app_token_env, &self.slack.user_token_env]
     }
     /// Return only the configured names here; adapters read the actual credentials
     /// just before startup, and must not serialize them into configuration/replay.
     pub fn validate_tokens(&self, env: impl Fn(&str) -> Option<String>) -> anyhow::Result<()> {
+        if let Some(lark) = &self.lark {
+            let secret = env(&lark.app_secret_env).unwrap_or_default();
+            super::lark::validate_secret(&secret)?;
+            return Ok(());
+        }
         if !env(&self.slack.app_token_env).is_some_and(|s| s.starts_with("xapp-")) {
             anyhow::bail!(
                 "{} must hold a Slack app-level token (xapp-...)",

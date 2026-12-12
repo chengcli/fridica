@@ -663,7 +663,7 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
                 None => return Response::error(400, "invalid_revision"),
             },
         };
-        let actor = self.runtime.config().owner.slack_user.clone();
+        let actor = self.runtime.config().administrator().to_owned();
         let now = self.runtime.now();
         let result = self
             .runtime

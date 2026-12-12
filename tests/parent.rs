@@ -478,6 +478,14 @@ fn owner_prompt_inputs_reload_and_schema_matches_the_implemented_actions() {
         roles,
         &json!(["", "general", "implementer", "reviewer", "tester"])
     );
+    config.owner.worker_roles = Some(vec!["researcher".into(), "acceptance".into()]);
+    let schema = parent::prompts::build(&config, &request("decide"))
+        .unwrap()
+        .1;
+    assert_eq!(
+        schema["properties"]["delegations"]["items"]["properties"]["role"]["enum"],
+        json!(["", "general", "researcher", "acceptance"])
+    );
     std::fs::write(&rules, "## Participation\nTriage B\n## Replies\nRule B").unwrap();
     assert!(parent::prompts::build(&config, &request("triage"))
         .unwrap()

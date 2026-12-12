@@ -90,7 +90,10 @@ pub(crate) fn intake_tx(
     }
     // Another account's command must not enter this parent's thread context,
     // even when the command mentions our owner or arrives through catch-up.
-    if msg.sender != owner && msg.instruction_body().is_some() {
+    if msg.sender != owner
+        && msg.instruction_body().is_some()
+        && !matches!(route, Intake::OwnerInstruction(_))
+    {
         return Ok(None);
     }
     msg.session_id()

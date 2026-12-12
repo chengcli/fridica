@@ -58,6 +58,15 @@ pub(super) async fn check(
             }
         }
     }
+    check_github(report, github, environment, timeout).await;
+}
+
+pub(super) async fn check_github(
+    report: &mut Report,
+    github: &GitHub,
+    environment: &BTreeMap<OsString, OsString>,
+    timeout: Duration,
+) {
     if !github.enabled {
         report.add(Status::Skip, "GitHub reader", "github.enabled is off");
         return;

@@ -432,20 +432,67 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
     }
     /// A socket adapter may acknowledge only after this durable intake returns.
     pub async fn intake(&self, message: Message) -> Result<Option<i64>> {
+        self.intake_message(message, None).await
+    }
+    /// Historical context uses the existing age/mention gate and durable dedup.
+    pub async fn intake_history(&self, message: Message, cutoff: f64) -> Result<Option<i64>> {
+        if !cutoff.is_finite() {
+            bail!("invalid history cutoff");
+        }
+        self.intake_message(message, Some(cutoff)).await
+    }
+    async fn intake_message(&self, message: Message, cutoff: Option<f64>) -> Result<Option<i64>> {
         if message.workspace != self.config().slack.workspace
             || !self.config().slack.channels.contains(&message.channel)
         {
             bail!("intake is outside configured Slack scope");
         }
-        attention::intake(
-            &self.store,
-            message,
-            self.config().owner.slack_user.clone(),
-            self.clock.now(),
-            self.config().attention.mention_grace,
-            self.ids.next("obligation"),
-        )
-        .await
+        let config = self.config();
+        if let Some(settings) = &config.lark {
+            if let Some(body) = crate::lark::ingress::instruction(settings, &message) {
+                if self.observe_only()
+                    || cutoff.is_some()
+                    || settings.admin_open_id.as_deref() != Some(&message.sender)
+                    || !(1..=4000).contains(&body.chars().count())
+                    || message.source != "lark"
+                {
+                    return Ok(None);
+                }
+                let route = attention::Intake::OwnerInstruction(body.to_owned());
+                let now = self.clock.now();
+                let obligation = self.ids.next("obligation");
+                return self
+                    .store
+                    .transact(move |u| {
+                        attention::intake_tx(
+                            u,
+                            message,
+                            &config.owner.slack_user,
+                            now,
+                            config.attention.mention_grace,
+                            &obligation,
+                            route,
+                        )
+                    })
+                    .await;
+            }
+        }
+        let now = self.clock.now();
+        let obligation = self.ids.next("obligation");
+        let route = cutoff.map_or(attention::Intake::Message, attention::Intake::Catchup);
+        self.store
+            .transact(move |u| {
+                attention::intake_tx(
+                    u,
+                    message,
+                    &config.owner.slack_user,
+                    now,
+                    config.attention.mention_grace,
+                    &obligation,
+                    route,
+                )
+            })
+            .await
     }
     pub async fn control(
         &self,

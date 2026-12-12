@@ -92,8 +92,13 @@ impl Report {
     /// The closing lines: counts, and what doctor does not check.
     pub fn summary(&self) -> String {
         let count = |status| self.checks.iter().filter(|c| c.status == status).count();
+        let platform = if self.checks.iter().any(|c| c.name == "Lark app credential") {
+            "Lark bot identity is verified on start; no model request was made."
+        } else {
+            "Slack owner identity and channel membership are verified on start; no model request was made."
+        };
         format!(
-            "Checks: {} passed, {} failed, {} warnings, {} skipped.\nSlack owner identity and channel membership are verified on start; no model request was made.",
+            "Checks: {} passed, {} failed, {} warnings, {} skipped.\n{platform}",
             count(Status::Pass),
             count(Status::Fail),
             count(Status::Warn),
@@ -227,20 +232,63 @@ pub async fn run_with(
         config::contract::load(config.owner.contract.as_deref()).is_ok(),
         "invalid or unreadable agent contract",
     );
-    super::credential_checks::check(
-        &mut report,
-        &config.slack,
-        &config.github,
-        &environment,
-        timeout,
-        live_slack,
-    )
-    .await;
-    let scopes = crate::store::diagnostics::slack_scopes(&config.state.path).await;
-    match scopes.as_deref() {
+    if let Some(lark) = &config.lark {
+        let result = crate::lark::secret(lark, |name| {
+            environment
+                .get(std::ffi::OsStr::new(name))
+                .and_then(|s| s.to_str())
+                .map(str::to_owned)
+        });
+        match result {
+            Ok(secret) => {
+                let result = if live_slack {
+                    match crate::lark::client::Client::new(lark.clone(), secret) {
+                        Ok(client) => {
+                            match tokio::time::timeout(timeout, client.validate()).await {
+                                Ok(result) => result,
+                                Err(_) => Err(anyhow::anyhow!("Lark validation timed out")),
+                            }
+                        }
+                        Err(error) => Err(error),
+                    }
+                } else {
+                    Ok(())
+                };
+                match result {
+                    Ok(()) => report.add(
+                        Status::Pass,
+                        "Lark app credential",
+                        if live_slack {
+                            "bot identity verified"
+                        } else {
+                            "credential available; identity checked on start"
+                        },
+                    ),
+                    Err(error) => {
+                        report.add(Status::Fail, "Lark app credential", error.to_string())
+                    }
+                }
+            }
+            Err(error) => report.add(Status::Fail, "Lark app credential", error.to_string()),
+        }
+        super::credential_checks::check_github(&mut report, &config.github, &environment, timeout)
+            .await;
+    } else {
+        super::credential_checks::check(
+            &mut report,
+            &config.slack,
+            &config.github,
+            &environment,
+            timeout,
+            live_slack,
+        )
+        .await;
+        let scopes = crate::store::diagnostics::slack_scopes(&config.state.path).await;
+        match scopes.as_deref() {
         None | Some("unknown") => report.add(Status::Skip,"Slack files:read","scope information is unavailable until recorded by a daemon start"),
         Some(scopes) if scopes.split(',').any(|s| s.trim()=="files:read") => report.add(Status::Pass,"Slack files:read","recorded at the last daemon start; not a live authorization check"),
         Some(_) => report.add(Status::Warn,"Slack files:read","not previously granted; add files:read and reinstall the Slack app for attachment text"),
+    }
     }
     // Under /tmp: a Unix socket path must stay short, and the per-user
     // temporary directory on macOS is already most of the limit.

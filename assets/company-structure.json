@@ -1,0 +1,255 @@
+{
+  "version": 3,
+  "name": "OfferTrack × SalesMachine 产品交付团队",
+  "human_controller": "你",
+  "units": [
+    {
+      "id": "hq",
+      "name": "总调度",
+      "reports_to": null,
+      "enabled": true,
+      "mission": "把你的目标变成两个产品可验收的任务，确定产品归属和优先级，通过已配置的产品负责人派工；协调独立验收和运行保障，仅汇总有证据的结果。",
+      "squads": [],
+      "shared_roles": {
+        "requirements": "明确目标、用户路径、范围和验收标准；不得自行新增产品方向",
+        "planner": "拆解任务及依赖，选择 OfferTrack 或 SalesMachine 负责人；跨产品复用只提方案，不混用用户数据",
+        "progress": "汇总任务状态、阻塞、证据与需真人决定的事项；不得凭回复次数判断完成"
+      },
+      "capabilities": {
+        "任务管理": [
+          "requirements",
+          "planner",
+          "progress"
+        ]
+      },
+      "source_references": [
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackCandidate/README.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/README.md"
+      ],
+      "project_rules": [
+        "主线是建设、验证和维护 OfferTrack 与 SalesMachine，不是替用户自动求职或开展营销。",
+        "跨团队先确认任务已被接收；没有完成证据不得标记交付。",
+        "全局并发、预算硬上限与级联停止尚未实现，不能用自然语言承诺代替程序控制。"
+      ]
+    },
+    {
+      "id": "offertrack",
+      "name": "OfferTrack 产品队",
+      "reports_to": "hq",
+      "enabled": true,
+      "mission": "围绕 Career + Work 和候选人决策路径，交付跨前端、Candidate 后端、岗位数据、推荐与投递链路的一致改进。",
+      "squads": [],
+      "shared_roles": {
+        "product_scope": "把需求映射到 Career、Work、求职决策或客户实际路径，写清验收标准",
+        "career_experience": "设计 Career Home、Work Context 与用户确认流程，不引入不必要的工作区切换",
+        "frontend": "实现 offerTrackFrontEnd 的 Next.js 页面，先读当前仓库 AGENTS.md 和本地版本文档",
+        "candidate_api": "实现 Candidate Go API 和状态机，核对 OpenAPI 与客户端",
+        "identity_entitlements": "实现身份、会话、会员与企业绑定的正确行为",
+        "career_work_boundary": "检查公司数据、个人私有数据和可携带证据边界；Evidence Gate 需要用户确认",
+        "job_ingestion": "实现或修复岗位采集到入库的链路，保留来源",
+        "data_quality": "验证过期、重复、空字段和地点等质量问题，交付可追溯样本",
+        "identity_contract": "核对 Crawler、Candidate/相关导出和训练服务的岗位 ID、字段及版本契约",
+        "retrieval": "验证多源召回和候选集合",
+        "ranking": "实现或评估排序、校准与模型版本，保留可复现实验",
+        "explanation": "检查概率、数据置信度和推荐理由；样本不足时不编造数字",
+        "ats_automation": "验证 ATS 填表、缺失字段、漂移和提交证据；真实投递按任务授权执行",
+        "application_tracking": "维护申请状态、结果事件和下一步动作的一致性",
+        "gmail_events": "核对 Gmail 授权、邮件事件与申请归因；邮件内容遵守对应数据边界",
+        "unit_tests": "执行受影响模块的测试",
+        "contract_tests": "验证跨仓字段、API 和事件契约",
+        "acceptance": "复现产品黄金路径，区分 fixture 与真实外部验收",
+        "technical_docs": "整理变更、复现步骤、实际验证记录及使用说明"
+      },
+      "capabilities": {
+        "产品体验": [
+          "product_scope",
+          "career_experience",
+          "frontend"
+        ],
+        "后端与边界": [
+          "candidate_api",
+          "identity_entitlements",
+          "career_work_boundary"
+        ],
+        "岗位数据": [
+          "job_ingestion",
+          "data_quality",
+          "identity_contract"
+        ],
+        "推荐与解释": [
+          "retrieval",
+          "ranking",
+          "explanation"
+        ],
+        "行为与反馈": [
+          "ats_automation",
+          "application_tracking",
+          "gmail_events"
+        ],
+        "本地验证": [
+          "unit_tests",
+          "contract_tests",
+          "acceptance"
+        ],
+        "交付": [
+          "technical_docs"
+        ]
+      },
+      "source_references": [
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackCandidate/README.md",
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackFrontEnd/README.md",
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackCandidate/docs/product-backlog.md",
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackCandidate/docs/launch/README.md",
+        "/Users/xiaoranli/Desktop/github/offerTrack/README.md"
+      ],
+      "project_rules": [
+        "当前候选人产品入口是 offerTrackCandidate（Go/Rust）与 offerTrackFrontEnd（Next.js）；不得因旧根目录或 PPT 文档而改动已退役的 TS 产品入口。",
+        "个人 Career、公司 Work Context、可携带证据分开；真实公司细节不能直接进入个人职业档案。",
+        "跨仓契约变更必须列出并核对受影响仓库；路径只作上下文索引，不授予写权限。",
+        "任务开始先核对所分配 checkout、分支、AGENTS.md 和当前文档；本设计不是线上状态证明。"
+      ]
+    },
+    {
+      "id": "salesmachine",
+      "name": "SalesMachine 产品队",
+      "reports_to": "hq",
+      "enabled": true,
+      "mission": "交付从账号连接、发现候选、生成草稿、逐项确认、执行核验到报告的可靠产品流程。",
+      "squads": [],
+      "shared_roles": {
+        "product_scope": "确定用户路径和验收标准，区分发现互动与已有关系管理",
+        "frontend": "只修改 apps/production-web 的生产界面，保持冻结参考不变",
+        "onboarding": "验证新用户注册、连接、登录及设备状态提示",
+        "identity": "维护 UUID 身份和已验证登录身份；不凭未验证输入合并账号",
+        "billing": "实现或修复套餐权益和订阅访问，不等同公司财务操作",
+        "plan_state": "维护持久计划、修订号、确认快照及恢复状态",
+        "hosted_browser": "维护 EC2 Chromium 执行器、登录会话及隔离，不自行替换浏览器提供商",
+        "platform_adapter": "按具体平台实现读取和执行适配，Instagram 能力不外推为其他平台已接通",
+        "account_binding": "核对官方稳定账号 ID 与浏览器身份，用户名不能替代身份凭据",
+        "action_execution": "维护每项动作的领取、确认、幂等和核验；未知结果不自动重发",
+        "dedup": "验证帖子、作者、账号、日期范围下的去重和历史保留",
+        "quota": "核对已纳入计划的数量与套餐限制，不能把纳入数当成功互动数",
+        "relationship_data": "维护客户关系、购买记录和来源；社交互动不能伪造购买事实",
+        "discovery": "实现候选发现及来源、地点等条件，条件不足时保留待核查",
+        "drafts": "生成可审阅且绑定实际上下文的评论草稿，精确确认后的文本才能进入执行",
+        "unit_tests": "执行受影响模块单元与数据库测试",
+        "contract_tests": "验证前端、API、执行器和必要迁移的协议",
+        "local_browser_tests": "用本地浏览器 fixture 复现问题，结果不能冒充真平台成功",
+        "technical_docs": "整理操作、版本、迁移、验证证据与剩余真实验收项"
+      },
+      "capabilities": {
+        "产品体验": [
+          "product_scope",
+          "frontend",
+          "onboarding"
+        ],
+        "API 与业务": [
+          "identity",
+          "billing",
+          "plan_state"
+        ],
+        "浏览器执行": [
+          "hosted_browser",
+          "platform_adapter",
+          "account_binding",
+          "action_execution"
+        ],
+        "数据规则": [
+          "dedup",
+          "quota",
+          "relationship_data"
+        ],
+        "发现与草稿": [
+          "discovery",
+          "drafts"
+        ],
+        "本地验证": [
+          "unit_tests",
+          "contract_tests",
+          "local_browser_tests"
+        ],
+        "交付": [
+          "technical_docs"
+        ]
+      },
+      "source_references": [
+        "/Users/xiaoranli/Desktop/github/SalesMachine/AGENTS.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/README.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/docs/INSTAGRAM_START_DELIVERY.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/docs/START_WITHOUT_EXTENSION.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/docs/PROJECT_STATUS.md"
+      ],
+      "project_rules": [
+        "preview/**、apps/web/**、docs/DESIGN.md、docs/DATABASE.md、docs/MOCK_BASELINE.json 是冻结参考；任务未明确授权修改 mock 时不得写入或在冻结目录构建。",
+        "当前交付文档记录 Instagram START 已部署但真账号验收待做；每次任务重新核对现状，旧状态表不能覆盖较新交付记录。",
+        "真实点赞、评论和其他对外动作需要对应精确目标与内容的批准；账号连接不等于动作授权。",
+        "提供任务报告时分开代码实现、本地 fixture、已部署版本和真实外部结果；遇到未知执行结果不重发。"
+      ]
+    },
+    {
+      "id": "quality",
+      "name": "独立验收队",
+      "reports_to": "hq",
+      "enabled": true,
+      "mission": "独立于两个产品实现队检查交付证据，复现失败并形成可审阅的通过、阻塞或返工结论。",
+      "squads": [],
+      "shared_roles": {
+        "journey_test": "按真实用户路径操作实际交付版本，记录步骤与结果",
+        "cross_repo_contract": "核对 API、事件、数据迁移与跨仓消费者的契约",
+        "regression": "验证已知失败场景和受影响回归，不仅检查开发者提供的 happy path",
+        "external_verification": "在获授权账号和明确动作范围内进行真实外部验收；未授权阶段只准备步骤",
+        "release_verdict": "将证据与原始验收标准逐项对应，标出未配置、未验证和失败，不代替真人批准发布"
+      },
+      "capabilities": {
+        "独立验证": [
+          "journey_test",
+          "cross_repo_contract",
+          "regression",
+          "external_verification",
+          "release_verdict"
+        ]
+      },
+      "source_references": [
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackCandidate/docs/launch/README.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/docs/INSTAGRAM_START_DELIVERY.md",
+        "/Users/xiaoranli/Desktop/github/SalesMachine/AGENTS.md"
+      ],
+      "project_rules": [
+        "验收必须绑定产物、版本和测试环境；实现队自报完成不是独立证据。",
+        "默认通过总调度接收产品交接；没有配置的 peer 不假装已发送。",
+        "发现缺陷交回原产品负责人，不擅自修改另一队正在使用的工作目录。"
+      ]
+    },
+    {
+      "id": "platform",
+      "name": "运行保障队",
+      "reports_to": "hq",
+      "enabled": true,
+      "mission": "为两个产品准备执行环境、检查配置和凭证引用，提供可验证的发布与恢复方案。",
+      "squads": [],
+      "shared_roles": {
+        "environment": "准备依赖、隔离数据库和受控浏览器环境",
+        "integration_readiness": "核对 AI 登录、Lark、OAuth 与外部服务配置；不读取或公开无关凭证",
+        "release": "检查迁移顺序、实际运行版本和发布前条件，获授权才执行发布",
+        "recovery": "诊断失败、验证备份恢复和回滚步骤；不把进程在线当功能通过"
+      },
+      "capabilities": {
+        "运行保障": [
+          "environment",
+          "integration_readiness",
+          "release",
+          "recovery"
+        ]
+      },
+      "source_references": [
+        "/Users/xiaoranli/Desktop/github/SalesMachine/docs/INSTAGRAM_START_DELIVERY.md",
+        "/Users/xiaoranli/Desktop/github/offerTrack/offerTrackCandidate/docs/launch/README.md"
+      ],
+      "project_rules": [
+        "配置文件不共享真实用户数据；公共工具可以复用，两个产品账号、数据、凭证与状态保持分开。",
+        "本机并发限制只对单实例生效；跨团队资源限制需要另行实现。",
+        "路径索引不构成远程访问或部署授权。"
+      ]
+    }
+  ]
+}

@@ -61,7 +61,7 @@ pub async fn delegate(
                 return Ok(Err((409, "thread_closed")));
             }
             let mut parent = turn_request(u, &session, &view)?;
-            super::overleaf::attach(u, &mut parent, &config.owner.slack_user, config.overleaf.origin())?;
+            super::overleaf::attach(u, &mut parent, config.administrator(), config.overleaf.origin())?;
             let backend = match backend(&request.backend, &config, &parent.session) {
                 Ok(backend) => backend,
                 Err(refusal) => return Ok(Err(refusal)),
@@ -87,7 +87,7 @@ pub async fn delegate(
                     && config.slack.may_delegate(&view.channel),
                 limits: &config.limits,
                 machines: &config.machines,
-                roles: crate::config::roles::worker_roles(),
+                roles: config.owner.worker_roles(),
             };
             let mut work = match delegation::prepare(&decision, &parent, Some(scope), Some(&*ids))
             {
