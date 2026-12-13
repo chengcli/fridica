@@ -846,7 +846,7 @@ async fn an_owner_root_queues_one_delayed_charter_turn() {
     assert_eq!(charters.len(), 1, "{charters:?}");
     assert_eq!(charters[0].0, format!("TTEAM:CROOM:{root_ts}"));
     assert_eq!(charters[0].1, format!("e{root_ts}"));
-    assert!((charters[0].2 - 2_000_000_120.0001).abs() < 0.01);
+    assert!((charters[0].2 - 2_000_000_120.000_1).abs() < 0.01);
 }
 
 /// A `!f` the owner sent through an app (such as an assistant's Slack

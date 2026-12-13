@@ -1442,21 +1442,22 @@ async fn a_charter_turn_reads_the_owners_root_and_records_the_request() {
     later.clock = Arc::new(ReplayClock::new(300.));
     assert_eq!(later.step(SESSION.into()).await.unwrap(), Step::Committed);
 
-    let requests = p.requests.lock().unwrap();
-    assert_eq!(requests.len(), 1);
-    let r = &requests[0];
-    assert_eq!(r.trigger["kind"], "charter");
-    assert!(
-        r.history.iter().all(|m| m["ts"] != "100.1"),
-        "the root is out of the history window"
-    );
-    let charter = &r.session["memory"]["charter"];
-    assert_eq!(charter["author_is_owner"], true);
-    assert!(charter["text"]
-        .as_str()
-        .unwrap()
-        .contains("track this project in Jira"));
-    drop(requests);
+    {
+        let requests = p.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let r = &requests[0];
+        assert_eq!(r.trigger["kind"], "charter");
+        assert!(
+            r.history.iter().all(|m| m["ts"] != "100.1"),
+            "the root is out of the history window"
+        );
+        let charter = &r.session["memory"]["charter"];
+        assert_eq!(charter["author_is_owner"], true);
+        assert!(charter["text"]
+            .as_str()
+            .unwrap()
+            .contains("track this project in Jira"));
+    }
     let stored = scalar(&s, "SELECT key||' '||actor FROM thread_memory").await;
     assert_eq!(stored, "jira_tracking parent");
     // Only one charter turn per thread.
