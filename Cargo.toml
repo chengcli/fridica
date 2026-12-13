@@ -55,8 +55,3 @@ syn = { version = "2", features = ["full", "visit"] }
 
 [lints.rust]
 unsafe_code = "forbid"
-
-# Development against local fridica-store-sqlite 0.5.0 (pinned thread
-# memory); drop once it is published.
-[patch.crates-io]
-fridica-store-sqlite = { path = "../fridica-store-sqlite" }
