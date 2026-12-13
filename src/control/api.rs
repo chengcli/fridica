@@ -245,6 +245,26 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             if parts.first().is_some_and(|p| p == "files") {
                 return self.files(authority, parts, &query).await;
             }
+            if parts == ["archive", "search"] {
+                if authority != Authority::Owner {
+                    return Response::error(403, "owner_required");
+                }
+                let Some(text) = query.get("query").filter(|s| !s.trim().is_empty()).cloned()
+                else {
+                    return Response::error(400, "query_required");
+                };
+                let limit = query
+                    .get("limit")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(20);
+                return match store
+                    .transact(move |u| u.search_archives(&text, limit))
+                    .await
+                {
+                    Ok(rows) => Response::ok(json!(rows)),
+                    Err(_) => Response::error(500, "archive_search_failed"),
+                };
+            }
             if parts == ["events"] {
                 return self.events(authority, &query).await;
             }
@@ -978,7 +998,8 @@ pub fn target(value: &str) -> Option<(Vec<String>, BTreeMap<String, String>)> {
     let url = reqwest::Url::parse(&format!("http://fridica/?{query}")).ok()?;
     let mut fields = BTreeMap::new();
     for (k, v) in url.query_pairs() {
-        if !["limit", "control", "status", "state", "thread", "after"].contains(&k.as_ref())
+        if !(["limit", "control", "status", "state", "thread", "after"].contains(&k.as_ref())
+            || (parts == ["archive", "search"] && k == "query"))
             || v.len() > 200
             || fields.insert(k.into_owned(), v.into_owned()).is_some()
         {

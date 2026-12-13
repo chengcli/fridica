@@ -5419,6 +5419,12 @@ async fn quiet_threads_move_to_weekly_archives_and_come_back_on_a_new_message() 
         (thread, "1970-W01")
     );
     assert!(hits[0].matches[0].contains("ctest baseline"));
+    let query = "/archive/search?query=CTEST+baseline&limit=10";
+    let response = control_call(&h, "GET", query, json!({}), Authority::Owner).await;
+    assert_eq!(response.status, 200);
+    assert_eq!(response.body, json!(hits));
+    let denied = control_call(&h, "GET", query, json!({}), Authority::DesktopReadOnly).await;
+    assert_eq!(denied.status, 403);
 
     // SQLite gives the archived thread's freed numbers to new rows: a new
     // thread's pending post takes its old outbox number and must survive the

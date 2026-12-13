@@ -23,6 +23,8 @@ enum Command {
     /// Manage the dedicated scoped Overleaf web session.
     #[command(subcommand)]
     OverleafAuth(fridica::cli::overleaf_auth::Command),
+    /// Serve the local daemon controls as MCP tools on stdin/stdout.
+    Mcp(fridica::control::mcp::Args),
     /// Serve the bundled GitHub MCP tools over stdio on a worker machine.
     GithubMcp(GithubMcpArgs),
     /// Serve the bundled alphaXiv literature research MCP tools over stdio.
@@ -234,6 +236,7 @@ fn database_path(database: Option<PathBuf>, config: &Path) -> Result<PathBuf> {
 }
 async fn run(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::Mcp(args) => return fridica::control::mcp::run(args).await,
         Command::OverleafAuth(command) => {
             tokio::task::spawn_blocking(move || fridica::cli::overleaf_auth::run(command))
                 .await??;

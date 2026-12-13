@@ -9,7 +9,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
 };
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct Connection {
     #[arg(long, conflicts_with = "socket")]
     config: Option<PathBuf>,
@@ -22,7 +22,7 @@ pub struct Connection {
     capability_file: Option<PathBuf>,
 }
 impl Connection {
-    fn client(self) -> Result<Client> {
+    pub(super) fn client(self) -> Result<Client> {
         let socket = match self.socket {
             Some(path) => path,
             None => {
@@ -315,7 +315,7 @@ fn save(file: &Value, dir: &std::path::Path) -> Result<Value> {
 fn thread(value: &str) -> Result<&str> {
     segment(value.trim_start_matches('#'))
 }
-fn segment(value: &str) -> Result<&str> {
+pub(super) fn segment(value: &str) -> Result<&str> {
     if value.is_empty()
         || value == "."
         || value == ".."
