@@ -93,6 +93,7 @@ def settings_snapshots(home, workspace, masks, state, request, environment, comm
         documents.append((name, document))
 
     aliases = set()
+    transports = {}
 
     def recognized(alias, server):
         # Every ambient server, whatever it points at, is disabled.
@@ -119,6 +120,14 @@ def settings_snapshots(home, workspace, masks, state, request, environment, comm
                             raise Refused()
                         if recognized(alias, server):
                             aliases.add(alias)
+                            if (key == "mcp_servers" and codex_only
+                                    and ("url" in server or "command" in server)):
+                                transport = "url" if "url" in server else "command"
+                                if "url" in server and "command" in server:
+                                    raise Refused()
+                                if alias in transports and transports[alias] != transport:
+                                    raise Refused()
+                                transports[alias] = transport
                             if clean:
                                 if key == "mcp_servers":
                                     child[alias] = {"command": "/bin/false", "enabled": False}
@@ -156,7 +165,16 @@ def settings_snapshots(home, workspace, masks, state, request, environment, comm
 
     # CLI paths split on dots without decoding quoted keys. Put literal server
     # names in the TOML value instead; Codex merges this with inherited settings.
-    disabled = "mcp_servers=" + toml({alias: {"enabled": False} for alias in sorted(aliases)})
+    # Discovery includes profiles/layers that Codex may not actually load. An
+    # enabled-only override would create a server with no valid transport.
+    # Preserve transport type to avoid merging a command into an HTTP server.
+    disabled = "mcp_servers=" + toml({
+        alias: {"enabled": False, **(
+            {"url": "http://127.0.0.1:9/fridica-disabled"}
+            if codex_only and transports.get(alias) == "url"
+            else {"command": "/bin/false"})}
+        for alias in sorted(aliases)
+    })
     if codex_only:
         # An unrestricted launch keeps owner settings intact. Codex deep-merges
         # same-name entries, so a trusted entry could inherit ambient credentials.

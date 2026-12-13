@@ -107,7 +107,8 @@ produce 22 simultaneous jobs; size hosts and provider accounts accordingly.
 
 ## Acceptance before expansion
 
-1. `doctor` verifies credentials and backend login; `start --check-ready` checks
+1. `doctor` verifies credentials, backend login and the `im:chat:read` chat probe
+   that history catch-up needs; `start --check-ready` checks
    startup/isolation. Neither sends a model request or proves task completion.
 2. In Lark, explicitly request a small task requiring an artifact and an independent
    check. Verify worker roles, actual artifact, validation evidence and final reply.

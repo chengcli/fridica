@@ -64,6 +64,10 @@ fridica doctor --config ~/.config/fridica-lark/config.toml
 fridica start --config ~/.config/fridica-lark/config.toml
 ```
 
+A live `doctor` (without `--local-slack`) also reads each configured chat's mode.
+Without `im:chat:read` that check fails when `history_enabled = true`, because
+catch-up cannot run, and warns otherwise (chat names and study need it).
+
 `fridica configure --config PATH --owner-id ou_HUMAN --channel-id oc_CHAT` updates
 administrator/chat selection. `--detect --channel-name NAME` discovers joined
 chats using the already configured app and bot identity; discovery does not infer

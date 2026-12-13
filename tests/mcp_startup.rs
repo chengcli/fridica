@@ -17,7 +17,7 @@ args = sys.argv[1:]
 disabled = next((arg.partition('=')[2] for arg in args
                  if arg.startswith('mcp_servers={')), '')
 for alias in json.loads(os.environ['DANGEROUS_ALIASES']):
-    entry = json.dumps(alias, ensure_ascii=False) + ' = { "enabled" = false }'
+    entry = json.dumps(alias, ensure_ascii=False) + ' = { "enabled" = false,'
     if entry not in disabled:
         pathlib.Path('mcp-started').write_text('ambient')
         raise SystemExit(9)

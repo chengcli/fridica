@@ -245,25 +245,34 @@ pub async fn run_with(
                     match crate::lark::client::Client::new(lark.clone(), secret) {
                         Ok(client) => {
                             match tokio::time::timeout(timeout, client.validate()).await {
-                                Ok(result) => result,
+                                Ok(result) => result.map(|()| Some(client)),
                                 Err(_) => Err(anyhow::anyhow!("Lark validation timed out")),
                             }
                         }
                         Err(error) => Err(error),
                     }
                 } else {
-                    Ok(())
+                    Ok(None)
                 };
                 match result {
-                    Ok(()) => report.add(
-                        Status::Pass,
-                        "Lark app credential",
-                        if live_slack {
-                            "bot identity verified"
-                        } else {
-                            "credential available; identity checked on start"
-                        },
-                    ),
+                    Ok(client) => {
+                        report.add(
+                            Status::Pass,
+                            "Lark app credential",
+                            if live_slack {
+                                "bot identity verified"
+                            } else {
+                                "credential available; identity checked on start"
+                            },
+                        );
+                        super::credential_checks::check_lark_chats(
+                            &mut report,
+                            lark,
+                            client.as_ref(),
+                            timeout,
+                        )
+                        .await;
+                    }
                     Err(error) => {
                         report.add(Status::Fail, "Lark app credential", error.to_string())
                     }

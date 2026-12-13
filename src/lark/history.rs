@@ -92,6 +92,16 @@ impl Client {
             .await?;
         Ok(data["data"]["chat_mode"] == "p2p")
     }
+    /// Doctor's `im:chat:read` probe: read every configured chat's mode, as
+    /// catch-up does. Returns how many configured chats are private.
+    pub(crate) async fn private_chats(&self) -> Result<usize> {
+        let mut private = 0;
+        for chat in &self.settings.chats {
+            let mode = self.private_chat(chat).await;
+            private += usize::from(mode.with_context(|| format!("chat info for {chat}"))?);
+        }
+        Ok(private)
+    }
     /// Normalize one history item. `Intake` replays missed events and keeps the
     /// live event gates; `Context` reads a linked conversation, including this
     /// bot's own replies, which can never be a peer. History items carry no chat

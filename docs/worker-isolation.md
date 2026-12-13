@@ -18,7 +18,9 @@ Workers never get MCP servers, on any machine:
   a custom `CODEX_HOME`) and adds a `mcp_servers.<name>.enabled=false` override
   for every server it finds, before `app-server` initializes. Owner files are
   never edited. Malformed, oversized or linked settings refuse startup with a
-  fixed diagnostic.
+  fixed diagnostic. Disabled entries have a valid inert transport even when
+  discovered in a layer Codex does not load. HTTP and command transports remain
+  distinct; conflicting transport types for the same name refuse startup.
 - Confined launches present sanitized copies of the backend settings inside the
   mount view: every MCP server is disabled there too, with its credentials
   removed, while the owner's files on disk stay untouched.

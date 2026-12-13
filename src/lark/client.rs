@@ -565,6 +565,30 @@ mod tests {
         task.await.unwrap();
     }
     #[tokio::test]
+    async fn private_chat_probe_reads_every_configured_chat() {
+        let mut replies = auth();
+        replies.extend([
+            (200, json!({"code":0,"data":{"chat_mode":"group"}})),
+            (200, json!({"code":0,"data":{"chat_mode":"p2p"}})),
+            (200, json!({"code":0,"data":{"chat_mode":"group"}})),
+            (200, json!({"code":99991672,"msg":"Access denied"})),
+        ]);
+        let (origin, calls, task) = server(replies).await;
+        let mut config = settings();
+        config.chats = vec!["oc_room".into(), "oc_dm".into()];
+        let mut client = Client::new(config, "test-secret".into()).unwrap();
+        client.origin = origin;
+        client.validate().await.unwrap();
+        assert_eq!(client.private_chats().await.unwrap(), 1);
+        let error = format!("{:#}", client.private_chats().await.unwrap_err());
+        assert!(error.starts_with("chat info for oc_dm: "), "{error}");
+        assert!(error.contains("99991672"), "{error}");
+        task.await.unwrap();
+        assert!(calls.lock().unwrap()[3]
+            .0
+            .contains("/open-apis/im/v1/chats/oc_dm "));
+    }
+    #[tokio::test]
     async fn private_chat_uses_chat_mode_from_chat_info() {
         let mut replies = auth();
         replies.extend([
