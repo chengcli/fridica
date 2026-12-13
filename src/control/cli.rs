@@ -96,6 +96,35 @@ pub enum Commands {
         #[command(flatten)]
         connection: Connection,
     },
+    /// Show a thread's pinned memory, or change its ledger.
+    ///
+    /// The charter (the root post and the starter's follow-ups) is read from
+    /// the thread's messages. The ledger keeps standing requests, owner
+    /// rulings and commitments until they are retired.
+    Memory {
+        /// Thread as `#channel:TS` (shown as `name`) or its full ID.
+        id: String,
+        /// Record or update a ledger entry with this key.
+        #[arg(long, requires = "text")]
+        set: Option<String>,
+        /// The entry's text, for `--set`.
+        #[arg(long)]
+        text: Option<String>,
+        /// The entry's kind, for `--set`.
+        #[arg(long, value_parser=["request","ruling","commitment"], default_value="request")]
+        kind: String,
+        /// Mark the `--set` entry done.
+        #[arg(long)]
+        done: bool,
+        /// Issue keys, PR numbers or links for `--set` (repeatable).
+        #[arg(long = "ref")]
+        refs: Vec<String>,
+        /// Retire an entry by key (repeatable).
+        #[arg(long)]
+        retire: Vec<String>,
+        #[command(flatten)]
+        connection: Connection,
+    },
     /// List workers or interrupt/stop one.
     Workers {
         id: Option<String>,
@@ -362,6 +391,35 @@ impl Commands {
                 (None, None) => (connection, "GET", "/threads".into(), None),
                 _ => bail!("thread action requires an identifier"),
             },
+            Self::Memory {
+                id,
+                set,
+                text,
+                kind,
+                done,
+                refs,
+                retire,
+                connection,
+            } => {
+                let route = format!("/threads/{}", thread(&id)?);
+                if set.is_none() && retire.is_empty() {
+                    let value = connection.client()?.request("GET", &route, None).await?;
+                    return Ok(value["memory"].clone());
+                }
+                let upsert: Vec<Value> = set
+                    .map(|key| {
+                        json!({"key":key,"kind":kind,"text":text.unwrap_or_default(),
+                        "status":if done {"done"} else {"open"},"refs":refs})
+                    })
+                    .into_iter()
+                    .collect();
+                (
+                    connection,
+                    "POST",
+                    format!("{route}/memory"),
+                    Some(json!({"upsert":upsert,"retire":retire})),
+                )
+            }
             Self::Workers {
                 id,
                 action,

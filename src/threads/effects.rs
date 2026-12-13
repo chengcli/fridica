@@ -65,6 +65,14 @@ pub(super) fn commit(
         decisions.drain(..decisions.len() - 20);
     }
     u.keep_decisions(session, &serde_json::to_string(&decisions)?)?;
+    // The pinned ledger: kept until retired, unlike the newest-20 decisions.
+    for error in super::memory::apply(u, session, decision.memory.clone(), "parent", now)? {
+        u.note(
+            "memory_entry_dropped",
+            &json!({"session":session,"inbox_id":inbox,"error":error}).to_string(),
+            now,
+        )?;
+    }
 
     let (revision, mut data) = crate::workers::deliverables::read_notes(u, session)?;
     let original = data.clone();

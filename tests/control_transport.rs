@@ -1084,7 +1084,7 @@ async fn mcp_discovers_controls_by_default_and_checks_the_same_catalog_on_dispat
     )
     .await;
     let tools = replies[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 40);
+    assert_eq!(tools.len(), 41);
     assert_eq!(
         tools
             .iter()

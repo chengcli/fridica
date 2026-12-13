@@ -57,7 +57,7 @@ pub(super) fn routes(read_only: bool) -> Vec<Route> {
             &[],
         ),
         route(
-            "thread", "Read one thread with messages, notes, jobs and workers.",
+            "thread", "Read one thread with messages, notes, pinned memory, jobs and workers.",
             "GET", "/threads/:thread",
             json!({"thread":thread,"limit":limit}),
             &["thread"],
@@ -208,6 +208,18 @@ pub(super) fn routes(read_only: bool) -> Vec<Route> {
             "POST", "/threads/:thread/notes",
             json!({"thread":thread,"data":{"type":"object"},"expected":counter}),
             &["thread","data"],
+        ),
+        route(
+            "set_memory", "Record, update or retire entries in a thread's pinned ledger (standing requests, owner rulings, commitments).",
+            "POST", "/threads/:thread/memory",
+            json!({"thread":thread,
+                "upsert":{"type":"array","items":{"type":"object","properties":{
+                    "key":text,"kind":{"type":"string","enum":["request","ruling","commitment"]},
+                    "text":text,"status":{"type":"string","enum":["open","done"]},
+                    "source_ts":text,"refs":{"type":"array","items":text}},
+                    "required":["key","text"],"additionalProperties":false}},
+                "retire":{"type":"array","items":text}}),
+            &["thread"],
         ),
         route(
             "delegate", "Queue a worker job in an externally driven thread.",

@@ -153,7 +153,7 @@ pub(super) fn attach_reports(
         &request.trigger["results"]
     } else if matches!(
         request.trigger["kind"].as_str(),
-        Some("message" | "owner_instruction")
+        Some("message" | "owner_instruction" | "charter")
     ) {
         &work["jobs"]
     } else {

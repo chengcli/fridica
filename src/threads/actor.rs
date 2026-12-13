@@ -79,7 +79,7 @@ fn respond_without_gate(kind: &str, request: &ParentRequest) -> Option<Respond> 
                 .unwrap_or("human"),
             turns,
         ),
-        "owner_instruction" => ("owner", turns.saturating_add(1)),
+        "owner_instruction" | "charter" => ("owner", turns.saturating_add(1)),
         // The class of the turn that handed off or whose post was refused,
         // so reply limits still hold.
         "handoff" | "post_refused" => (
@@ -308,7 +308,7 @@ impl<P: Parent> Actor<P> {
     }
 
     async fn handle(&self, id: i64, kind: &str, session: String) -> Result<Step> {
-        if !self.observe_only && matches!(kind, "message" | "owner_instruction") {
+        if !self.observe_only && matches!(kind, "message" | "owner_instruction" | "charter") {
             if let Some(config) = &self.config {
                 if let Some(until) = super::quota::waiting(config, self.clock.now())
                     .context(QuotaDeferred::Storage)?
@@ -538,6 +538,7 @@ impl<P: Parent> Actor<P> {
             kind,
             "message"
                 | "owner_instruction"
+                | "charter"
                 | "obligation_due"
                 | "worker_result"
                 | "worker_interrupted"
@@ -887,6 +888,8 @@ async fn load(
         let (revision, mut notes)=deliverables::read_notes(u,&session)?;
         if let Some(items)=notes.as_object_mut().and_then(|m|m.remove(deliverables::KEY)) {session_data[deliverables::KEY]=items;}
         session_data["notes"]=json!({"revision":revision,"data":notes});
+        let root_ts=session_data["root_ts"].as_str().unwrap_or_default().to_owned();
+        session_data["memory"]=super::memory::load(u,&session,&root_ts,&owner)?;
         let (decisions,debriefed)=u.turn_decisions(&session)?;
         session_data["decisions"]=serde_json::from_str(&decisions)?;
         session_data["debriefed_turn"]=json!(debriefed);

@@ -1081,9 +1081,7 @@ dependencies = [
 
 [[package]]
 name = "fridica-core"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d090d207685065a66ee23aadd6127092d8240fdf0e02b276fb5b4f5ec3252cf"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "regex",
@@ -1115,9 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "fridica-store-sqlite"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2c6ece36c642c164add2365fc1fd13d5ee61fc4b6623a74f7cbac6fed53cce57"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",

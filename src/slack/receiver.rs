@@ -58,6 +58,10 @@ impl Receiver {
         let instruction = message
             .as_ref()
             .and_then(|msg| self.owner_instruction(msg, &payload["event"]));
+        let dropped_instruction = message
+            .as_ref()
+            .filter(|_| instruction.is_none())
+            .and_then(|msg| self.dropped_instruction(msg, &payload["event"]));
         let dropped = kind == "events_api"
             && scoped
             && message.is_none()
@@ -82,7 +86,11 @@ impl Receiver {
             u.record("slack_envelope",now,&record.to_string(),true)?;
             if let Some(message) = message {
                 let route = instruction.map_or(attention::Intake::Message, attention::Intake::OwnerInstruction);
+                let notice = dropped_instruction.map(|reason| (reason, message.clone()));
                 attention::intake_tx(u,message,&config.owner.slack_user,now,config.attention.mention_grace,&obligation,route)?;
+                if let Some((reason, msg)) = notice {
+                    dropped_notice(u, &msg, reason, now)?;
+                }
             }
             if dropped {
                 u.note("slack_dropped_mention",&json!({"event_id":record["envelope"]["payload"]["event_id"],"reason":"unsupported_message"}).to_string(),now)?;
@@ -110,6 +118,32 @@ impl Receiver {
             .contains(&body.chars().count())
             .then(|| body.to_owned())
     }
+    /// Why an owner's `!f` post is not taken as an instruction, when the
+    /// owner would not otherwise know: it came through an app (such as an
+    /// assistant's Slack connector), from a bot, or as an edit. Fridica's own
+    /// posts (metadata) and observe-only mode are not reported.
+    pub(crate) fn dropped_instruction(
+        &self,
+        msg: &attention::Message,
+        event: &serde_json::Value,
+    ) -> Option<&'static str> {
+        if self.observe_only
+            || msg.sender != self.config.owner.slack_user
+            || !event["metadata"].is_null()
+            || msg.instruction_body().is_none()
+        {
+            return None;
+        }
+        if !event["app_id"].is_null() {
+            Some("sent through an app")
+        } else if !event["bot_id"].is_null() {
+            Some("sent by a bot")
+        } else if !event["edited"].is_null() {
+            Some("edited")
+        } else {
+            None
+        }
+    }
     pub(crate) fn scoped(&self, payload: &serde_json::Value) -> bool {
         payload["team_id"] == self.config.slack.workspace
             && payload["event"]["channel"]
@@ -124,4 +158,38 @@ impl Intake for Receiver {
     ) -> BoxFuture<'a, std::result::Result<Option<Acknowledgement>, Refused>> {
         Box::pin(async move { Receiver::receive(self, envelope).await.map_err(|_| Refused) })
     }
+}
+
+/// Tell the owner, once per post, that a `!f` was only observed.
+fn dropped_notice(
+    u: &mut dyn fridica_core::store::Unit,
+    msg: &attention::Message,
+    reason: &str,
+    now: f64,
+) -> anyhow::Result<()> {
+    let session = msg.session_id();
+    let key = format!("instruction-dropped:{}", msg.ts);
+    // A redelivered envelope is reported once.
+    if u.post_queued(&session, &key)? {
+        return Ok(());
+    }
+    u.note(
+        "slack_instruction_dropped",
+        &json!({"event_id":msg.event_id,"session":session,"reason":reason}).to_string(),
+        now,
+    )?;
+    if !u.thread_active(&session)? {
+        return Ok(());
+    }
+    let thread_ts = Some(msg.thread_ts.clone().unwrap_or_else(|| msg.ts.clone()));
+    u.queue_post(
+        &crate::core::delivery::Post {
+            text: format!(
+                "That `!f` was not taken as an owner instruction because it was {reason}; it was only read as a message. Type it directly in Slack to instruct me."
+            ),
+            ..crate::threads::posts::post(key, &session, "notice", &msg.channel, thread_ts)
+        },
+        now,
+    )?;
+    Ok(())
 }
