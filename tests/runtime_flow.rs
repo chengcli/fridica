@@ -1397,9 +1397,11 @@ async fn followup_delegation_reuses_worker_placement_and_backend_session() {
         "{}",
         calls[0].brief
     );
+        // The root is pinned as the thread's charter, ahead of the history.
         assert!(calls[0]
             .brief
-            .contains("[100.1] UALICE: <@UOWNER> run checks"));
+            .contains("Thread charter: the root post [100.1] by UALICE"));
+        assert!(calls[0].brief.contains("[100.1] <@UOWNER> run checks"));
         assert!(calls[0]
             .brief
             .contains("What the coordinator told the requester this turn: Running checks."));
@@ -1410,10 +1412,16 @@ async fn followup_delegation_reuses_worker_placement_and_backend_session() {
             "{}",
             calls[1].brief
         );
-        // The coordinator's own replies came after the fork, so they are news too.
-        assert!(calls[1].brief.contains(
-        "New messages since 100.1:\n[200.1] [coordinator]: Running checks.\n[200.2] [coordinator]: Checks passed.\n[201.1] UALICE: <@UOWNER> follow up"
-    ));
+        // The coordinator's own replies came after the fork, so they are news
+        // too. The fork's history held only the root, which is now pinned as the
+        // charter, so the update has no earlier watermark to quote.
+        assert!(
+            calls[1].brief.contains(
+                "New messages:\n[200.1] [coordinator]: Running checks.\n[200.2] [coordinator]: Checks passed.\n[201.1] UALICE: <@UOWNER> follow up"
+            ),
+            "{}",
+            calls[1].brief
+        );
         assert!(!calls[1].brief.contains("[100.1] UALICE"));
         assert!(calls[1]
             .brief

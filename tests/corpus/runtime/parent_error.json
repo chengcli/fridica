@@ -63,6 +63,17 @@
                 }
               }
             ],
+            "memory": {
+              "charter": {
+                "author": "UALICE",
+                "author_is_owner": false,
+                "continuations": [],
+                "generated": false,
+                "root_ts": "100.1",
+                "text": "<@UOWNER> run checks"
+              },
+              "ledger": []
+            },
             "no_progress": 0,
             "notes": {
               "data": {},
@@ -159,7 +170,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "12"
+            "value": "13"
           },
           {
             "key": "durable_generation",
@@ -260,6 +271,7 @@
           }
         ],
         "thread_links": [],
+        "thread_memory": [],
         "threads": [
           {
             "channel": "CROOM",
@@ -356,7 +368,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "12"
+            "value": "13"
           },
           {
             "key": "durable_generation",
@@ -415,6 +427,10 @@
               "delegations": [],
               "dispositions": [],
               "handoffs": [],
+              "memory": {
+                "retire": [],
+                "upsert": []
+              },
               "note": {
                 "assignee": "",
                 "blocker": "I couldn't get to this just now; I'll need to look at it myself before anyone retries.",
@@ -496,6 +512,17 @@
                     }
                   }
                 ],
+                "memory": {
+                  "charter": {
+                    "author": "UALICE",
+                    "author_is_owner": false,
+                    "continuations": [],
+                    "generated": false,
+                    "root_ts": "100.1",
+                    "text": "<@UOWNER> run checks"
+                  },
+                  "ledger": []
+                },
                 "no_progress": 0,
                 "notes": {
                   "data": {},
@@ -653,6 +680,17 @@
                     }
                   }
                 ],
+                "memory": {
+                  "charter": {
+                    "author": "UALICE",
+                    "author_is_owner": false,
+                    "continuations": [],
+                    "generated": false,
+                    "root_ts": "100.1",
+                    "text": "<@UOWNER> run checks"
+                  },
+                  "ledger": []
+                },
                 "no_progress": 0,
                 "notes": {
                   "data": {},
@@ -723,6 +761,10 @@
                 "delegations": [],
                 "dispositions": [],
                 "handoffs": [],
+                "memory": {
+                  "retire": [],
+                  "upsert": []
+                },
                 "note": {
                   "assignee": "",
                   "blocker": "I couldn't get to this just now; I'll need to look at it myself before anyone retries.",
@@ -808,6 +850,17 @@
                       }
                     }
                   ],
+                  "memory": {
+                    "charter": {
+                      "author": "UALICE",
+                      "author_is_owner": false,
+                      "continuations": [],
+                      "generated": false,
+                      "root_ts": "100.1",
+                      "text": "<@UOWNER> run checks"
+                    },
+                    "ledger": []
+                  },
                   "no_progress": 0,
                   "notes": {
                     "data": {},
@@ -881,6 +934,7 @@
           }
         ],
         "thread_links": [],
+        "thread_memory": [],
         "threads": [
           {
             "channel": "CROOM",
@@ -977,7 +1031,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "12"
+            "value": "13"
           },
           {
             "key": "durable_generation",
@@ -1036,6 +1090,10 @@
               "delegations": [],
               "dispositions": [],
               "handoffs": [],
+              "memory": {
+                "retire": [],
+                "upsert": []
+              },
               "note": {
                 "assignee": "",
                 "blocker": "I couldn't get to this just now; I'll need to look at it myself before anyone retries.",
@@ -1117,6 +1175,17 @@
                     }
                   }
                 ],
+                "memory": {
+                  "charter": {
+                    "author": "UALICE",
+                    "author_is_owner": false,
+                    "continuations": [],
+                    "generated": false,
+                    "root_ts": "100.1",
+                    "text": "<@UOWNER> run checks"
+                  },
+                  "ledger": []
+                },
                 "no_progress": 0,
                 "notes": {
                   "data": {},
@@ -1274,6 +1343,17 @@
                     }
                   }
                 ],
+                "memory": {
+                  "charter": {
+                    "author": "UALICE",
+                    "author_is_owner": false,
+                    "continuations": [],
+                    "generated": false,
+                    "root_ts": "100.1",
+                    "text": "<@UOWNER> run checks"
+                  },
+                  "ledger": []
+                },
                 "no_progress": 0,
                 "notes": {
                   "data": {},
@@ -1344,6 +1424,10 @@
                 "delegations": [],
                 "dispositions": [],
                 "handoffs": [],
+                "memory": {
+                  "retire": [],
+                  "upsert": []
+                },
                 "note": {
                   "assignee": "",
                   "blocker": "I couldn't get to this just now; I'll need to look at it myself before anyone retries.",
@@ -1429,6 +1513,17 @@
                       }
                     }
                   ],
+                  "memory": {
+                    "charter": {
+                      "author": "UALICE",
+                      "author_is_owner": false,
+                      "continuations": [],
+                      "generated": false,
+                      "root_ts": "100.1",
+                      "text": "<@UOWNER> run checks"
+                    },
+                    "ledger": []
+                  },
                   "no_progress": 0,
                   "notes": {
                     "data": {},
@@ -1502,6 +1597,7 @@
           }
         ],
         "thread_links": [],
+        "thread_memory": [],
         "threads": [
           {
             "channel": "CROOM",

@@ -509,6 +509,15 @@ impl<P: Parent> Actor<P> {
         if kind == "worker_progress" {
             return Quiet::Progress;
         }
+        // Every turn carries the charter in `session.memory`, so once the
+        // thread has had a parent turn (an instruction that arrived before
+        // the charter was due, say), the parent has already read the root.
+        if kind == "charter" && request.session["turns"].as_u64().unwrap_or(0) > 0 {
+            return Quiet::Settle {
+                verdict: "observe: the charter was already read in an earlier turn",
+                until: None,
+            };
+        }
         // An external driver (fridica#130) reads worker results and study
         // posts on the event feed (`job_result`, `peer_post`) and acts on
         // them itself: they are settled here, with no parent call and no

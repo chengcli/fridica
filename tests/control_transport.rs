@@ -1091,7 +1091,7 @@ async fn mcp_discovers_controls_by_default_and_checks_the_same_catalog_on_dispat
             .filter_map(|t| t["name"].as_str())
             .collect::<std::collections::HashSet<_>>()
             .len(),
-        40
+        41
     );
     let sent = &replies[2]["result"]["structuredContent"];
     assert_eq!(sent["target"], "/threads/science:123.4/pause");

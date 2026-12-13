@@ -42,7 +42,9 @@ thread, due 120 seconds after the root so the owner's follow-up posts land
 first. On that turn the parent acts only on explicit requests addressed to it
 (for example "track this project in Jira") and records each in the ledger.
 Agent-generated roots, other people's roots and roots seen only as history
-during catch-up get no charter turn.
+during catch-up get no charter turn. If the thread has already had a parent
+turn when the charter comes due (an instruction arrived first), the charter
+item settles without a call: that turn already carried the charter.
 
 ## Ledger
 
