@@ -59,7 +59,7 @@ impl BotTable {
 }
 
 pub(crate) const ACTUAL_FIELD_NAME: &str = "Actual Story Points";
-pub const TOKEN_ENV: &str = "JIRA_API_TOKEN";
+pub use fridica_agent::jira::TOKEN_ENV;
 pub(crate) const TOKEN_ENTRY: &str = "fridica/jira/token";
 /// Never forward stale credentials inherited from older deployments.
 pub(crate) const RETIRED_TOKENS: [&str; 4] = [

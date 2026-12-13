@@ -246,22 +246,12 @@ async fn run(cli: Cli) -> Result<()> {
             use fridica_agent::jira as bridge;
             use std::os::unix::process::CommandExt;
 
-            let token = fridica::secrets::jira_token(
-                &fridica::secrets::NativeStore,
-                std::env::var_os(TOKEN_ENV).as_deref(),
-            )?;
-            // The published 0.7 bridge reads mode-specific names. Translate only
-            // inside this stdio process, never in the worker or a command argument.
-            let bridge_var = if read_only {
-                bridge::READ_TOKEN_ENV
-            } else {
-                bridge::TOKEN_ENV
-            };
-            if std::env::var_os(bridge_var).as_deref() != Some(std::ffi::OsStr::new(&token)) {
+            // Re-exec only for keyring credentials, keeping the token out of argv.
+            if std::env::var_os(TOKEN_ENV).is_none_or(|value| value.is_empty()) {
+                let token = fridica::secrets::jira_token(&fridica::secrets::NativeStore, None)?;
                 return Err(std::process::Command::new(std::env::current_exe()?)
                     .args(std::env::args_os().skip(1))
-                    .env(TOKEN_ENV, &token)
-                    .env(bridge_var, &token)
+                    .env(TOKEN_ENV, token)
                     .exec()
                     .into());
             }

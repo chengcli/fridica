@@ -107,14 +107,8 @@ impl Service {
             Self::Overleaf => fridica_agent::overleaf::overleaf("fridica"),
         };
         server.args = vec![format!("{}-mcp", self.name())];
-        if matches!(self, Self::Jira) {
-            server.env_vars = vec![
-                crate::config::jira::TOKEN_ENV.into(),
-                fridica_agent::jira::EMAIL_ENV.into(),
-            ];
-            if policy.mode == "read-only" {
-                restrict_jira(&mut server);
-            }
+        if matches!(self, Self::Jira) && policy.mode == "read-only" {
+            restrict_jira(&mut server);
         }
         if matches!(self, Self::Overleaf) && policy.mode == "write" {
             server
