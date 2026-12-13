@@ -75,6 +75,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
             "owner",
             "slack",
             "lark",
+            "credentials",
             "parent",
             "limits",
             "policy",
@@ -118,6 +119,25 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     } else {
         slack(root)?
     };
+    let credentials: Credentials = decode(root.get("credentials")).map_err(|_| {
+        anyhow::anyhow!(
+            "expected [credentials] with host_only_env as a list of environment variable names"
+        )
+    })?;
+    for name in &credentials.host_only_env {
+        anyhow::ensure!(
+            env_name(name),
+            "credentials.host_only_env accepts environment variable names only"
+        );
+        anyhow::ensure!(
+            !Credentials::is_ssh_connection_env(name),
+            "credentials.host_only_env cannot contain SSH connection variables"
+        );
+        anyhow::ensure!(
+            name != super::overleaf::NATIVE_ENV,
+            "credentials.host_only_env cannot override the recipient-bound Overleaf session grant"
+        );
+    }
     let mut parent = parent(root)?;
     let limits: Limits = decode(root.get("limits"))?;
     let placement = placement(root)?;
@@ -146,6 +166,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         owner,
         slack,
         lark,
+        credentials,
         parent,
         limits,
         policy,

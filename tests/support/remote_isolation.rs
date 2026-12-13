@@ -38,7 +38,7 @@ impl Remote {
         std::fs::write(
             &fake_ssh,
             format!(
-                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\ntest \"$1\" = owner@target || exit 255\nshift\nexport HOME={}\nexport FRIDICA_MCP_KEY=remote-capability fridica_control_token=remote-token OWNER_CONTROL_SECRET=private SLACK_TOKEN=slack-private UNNAMED_TOKEN=xapp-private ANTHROPIC_API_KEY=backend-auth\nexec /bin/sh -c \"$1\"\n",
+                "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\ntest \"$1\" = owner@target || exit 255\nshift\nexport HOME={}\nexport FRIDICA_MCP_KEY=remote-capability fridica_control_token=remote-token OWNER_CONTROL_SECRET=private SLACK_TOKEN=slack-private UNNAMED_TOKEN=xapp-private ANTHROPIC_API_KEY=backend-auth PERSONAL_TOOL_TOKEN=target-tool\nexec /bin/sh -c \"$1\"\n",
                 shell::quote(home.to_str().unwrap())
             ),
         ).unwrap();
@@ -47,12 +47,14 @@ impl Remote {
         let mut provisioned = local.config.clone();
         provisioned.machines.machines = vec![machine.clone()];
         provisioned.machines.default = machine.name.clone();
+        provisioned.credentials.host_only_env = vec!["PERSONAL_TOOL_TOKEN".into()];
         let launcher = SystemLauncher::from_config(
             &provisioned,
             local.home.clone(),
             BTreeMap::from([
                 ("HOME".into(), local.home.clone().into_os_string()),
                 ("PATH".into(), "/usr/bin:/bin".into()),
+                ("PERSONAL_TOOL_TOKEN".into(), "source-tool".into()),
             ]),
             control,
         )
@@ -89,6 +91,25 @@ impl Remote {
         launch.argv[0] = self.fake_ssh.to_str().unwrap().into();
         launch
     }
+}
+
+#[tokio::test]
+async fn host_only_tool_uses_the_execution_hosts_credential() {
+    let mut remote = Remote::new();
+    remote.spec.mcp_servers = vec![fridica::github::mcp::server(
+        &fridica::config::github_mcp::Target {
+            token_env: "PERSONAL_TOOL_TOKEN".into(),
+            ..Default::default()
+        },
+        true,
+    )];
+    remote.spec.workspace.policy.gpu_confine = Some(false);
+    remote.spec.workspace.path = "/".into();
+    remote.spec.slot = 0;
+    let launch = remote.launch("import os; print(os.environ['PERSONAL_TOOL_TOKEN'])");
+    let (status, out, err) = complete(launch).await;
+    assert_eq!(status, 0, "{err}");
+    assert_eq!(out.trim(), "target-tool");
 }
 
 // Keep the protocol input channel open until the backend exits, as a real

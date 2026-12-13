@@ -19,7 +19,7 @@ from pathlib import Path
 name = Path(sys.argv[0]).name
 args = sys.argv[1:]
 assert not any('SLACK' in k or k.startswith('FRIDICA_') for k in os.environ)
-with open(os.environ['CALLS'], 'a') as stream:
+with (Path(__file__).parents[1] / 'calls').open('a') as stream:
     stream.write(json.dumps([name,args])+'\n')
 mode = os.environ.get('MODE','')
 modes = set(mode.split(','))
@@ -120,7 +120,6 @@ control_socket="control.sock"
                 format!("{}:/usr/bin:/bin", root.join("bin").display()).into(),
             ),
             ("HOME".into(), root.join("home").into_os_string()),
-            ("CALLS".into(), root.join("calls").into_os_string()),
             ("PID".into(), root.join("pid").into_os_string()),
             ("OUT".into(), root.join("out").into_os_string()),
             ("SLACK_APP_TOKEN".into(), "xapp-private-secret".into()),
