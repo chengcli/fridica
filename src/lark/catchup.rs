@@ -29,6 +29,7 @@ pub(crate) async fn run<P: Parent + 'static, D: Delivery + 'static>(
             })
             .await?;
     }
+    let mut failed = false;
     for chat in &client.settings.chats {
         let now = runtime.now();
         let (app, channel) = (client.settings.app_id.clone(), chat.clone());
@@ -43,7 +44,14 @@ pub(crate) async fn run<P: Parent + 'static, D: Delivery + 'static>(
                 Ok((mark, oldest, roots))
             })
             .await?;
-        let (messages, complete) = client.history(chat, oldest, &roots).await?;
+        let (messages, complete) = match client.history(chat, oldest, &roots).await {
+            Ok(history) => history,
+            Err(_) => {
+                // Keep this chat's watermark for retry without starving later chats.
+                failed = true;
+                continue;
+            }
+        };
         let count = messages.len();
         for message in messages {
             runtime.intake_history(message, now - 86400.).await?;
@@ -90,5 +98,6 @@ pub(crate) async fn run<P: Parent + 'static, D: Delivery + 'static>(
             })
             .await?;
     }
+    anyhow::ensure!(!failed, "Lark history refresh failed for one or more chats");
     Ok(())
 }

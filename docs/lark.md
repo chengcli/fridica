@@ -92,11 +92,13 @@ same runtime as Slack; pass the Lark `--config` path.
 
 Events are saved before acknowledgement and deduplicated by native message ID.
 History is checked at startup and every five minutes, with bounded overlap and
-pagination. Old messages outside the attention cutoff remain context. Truncated
+pagination. Messages older than the one-day attention cutoff remain context, even
+when they mention the bot or arrive in a private chat. Truncated
 history produces a `lark_history_gap` notice; this is not an unlimited archive.
 Message history carries no chat type, so each pass reads the chat's `chat_mode`
 first: replayed private messages address the bot implicitly, as live ones do. If
-that read fails the pass is retried without advancing the watermark.
+that read fails, the chat is retried without advancing its watermark; other chats
+continue their history refresh.
 An uncertain outgoing write is marked ambiguous rather than blindly resent.
 
 Explicit references `lark:oc_CHAT:om_MESSAGE` can load message/thread context within

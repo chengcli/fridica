@@ -113,6 +113,69 @@ fn configuration_selects_lark_without_slack_credentials_and_rejects_ambiguous_sc
 }
 
 #[tokio::test]
+async fn old_lark_history_stays_context_while_recent_and_live_messages_enter_intake() {
+    use fridica::core::store::Store as _;
+    let (_dir, config) = fixture();
+    let settings = config.lark.clone().unwrap();
+    let store = Store::open(config.state.path.clone()).await.unwrap();
+    let runtime = Runtime::start(
+        store.clone(),
+        Arc::new(config),
+        Adapters {
+            parent: Arc::new(Coordinator::default()),
+            delivery: Arc::new(Sink::default()),
+            workers: Arc::new(FactoryImpl(Arc::new(Agent::default()))),
+            job_io: Arc::new(NoJobIo),
+            machine_load: None,
+        },
+        Arc::new(ReplayClock::new(1700259200.)),
+        Arc::new(SequenceIds::default()),
+        false,
+    )
+    .await
+    .unwrap();
+    for (id, time, private, history, queued) in [
+        ("om_old_dm", "1700000000000", true, true, false),
+        ("om_old_mention", "1700000000000", false, true, false),
+        ("om_cutoff_dm", "1700172800000", true, true, true),
+        ("om_live_dm", "1700000000000", true, false, true),
+    ] {
+        let mut payload = event(id, "", time);
+        if private {
+            payload["event"]["message"]["chat_type"] = json!("p2p");
+            payload["event"]["message"]["mentions"] = json!([]);
+            payload["event"]["message"]["content"] =
+                json!(json!({"text":"run the report"}).to_string());
+        }
+        let mut message = ingress::normalize(&settings, &payload).unwrap().unwrap();
+        let session = message.session_id();
+        let result = if history {
+            message.source = "lark_history".into();
+            runtime.intake_history(message.clone(), 1700172800.).await
+        } else {
+            runtime.intake(message.clone()).await
+        };
+        assert_eq!(result.unwrap().is_some(), queued, "{id}");
+        let messages = store
+            .transact(move |u| u.thread_messages(&session, 10))
+            .await
+            .unwrap();
+        assert_eq!(
+            messages.len(),
+            1,
+            "history must remain available as context"
+        );
+        assert_eq!(messages[0].text, message.text);
+        assert!(runtime
+            .intake_history(message, 1700172800.)
+            .await
+            .unwrap()
+            .is_none());
+    }
+    runtime.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn only_configured_human_admin_can_issue_owner_instructions() {
     let (dir, _) = fixture();
     let text = source(dir.path()).replace("[lark]", "[lark]\nadmin_open_id='ou_human'");

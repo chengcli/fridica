@@ -434,7 +434,8 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
     pub async fn intake(&self, message: Message) -> Result<Option<i64>> {
         self.intake_message(message, None).await
     }
-    /// Historical context uses the existing age/mention gate and durable dedup.
+    /// Historical context uses durable dedup and the transport's age policy.
+    /// Lark's implicit private mentions must not bypass the history cutoff.
     pub async fn intake_history(&self, message: Message, cutoff: f64) -> Result<Option<i64>> {
         if !cutoff.is_finite() {
             bail!("invalid history cutoff");
@@ -479,7 +480,12 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
         }
         let now = self.clock.now();
         let obligation = self.ids.next("obligation");
-        let route = cutoff.map_or(attention::Intake::Message, attention::Intake::Catchup);
+        let route = cutoff.map_or(attention::Intake::Message, |cutoff| {
+            attention::Intake::Catchup {
+                cutoff,
+                recover_stale: config.lark.is_none(),
+            }
+        });
         self.store
             .transact(move |u| {
                 attention::intake_tx(

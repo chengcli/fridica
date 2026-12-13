@@ -135,7 +135,7 @@ pub async fn run(
                     .is_err()
                 {
                     eprintln!(
-                        "WARN lark: history refresh failed; will retry without advancing watermark"
+                        "WARN lark: history refresh incomplete; failed chats will retry from their saved watermarks"
                     );
                 }
                 tokio::time::sleep(Duration::from_secs(300)).await;
