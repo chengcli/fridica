@@ -338,6 +338,46 @@ With the daemon running, open a second terminal and run `fridica dashboard`. Ope
 
 The CLI and dashboard reach the daemon over its owner-only Unix socket. Use `fridica --help` for all commands. Local integrations can follow the event feed or drive a thread through the control API. [Events](docs/events.md) · [External drivers](docs/external-driver.md)
 
+### Use the daemon from an MCP client
+
+Register the following stdio server in a trusted desktop client. Start the
+Fridica daemon as the same OS user. Tool discovery works while the daemon
+is offline.
+
+```json
+{
+  "mcpServers": {
+    "fridica": { "command": "fridica", "args": ["mcp"] }
+  }
+}
+```
+
+**Controls are enabled by default.** This gives the client access to owner
+actions including Slack posts, approvals, delegation, and live configuration
+changes. Keep the server out of worker profiles. For inspection only, set
+`args` to `["mcp", "--read-only"]`. Use `--config PATH` or `--socket PATH`
+to choose the daemon and `--capability-file PATH` when the socket requires
+a capability. The daemon enforces the supplied capability on every call.
+
+All tool names start with `fridica_`. Call `tools/list` for argument schemas.
+
+| Area | Tool names after the prefix |
+| --- | --- |
+| Overview | `status`, `machines`, `config`, `activity`, `attention`, `events` |
+| Work | `threads`, `thread`, `workers`, `jobs`, `approvals`, `obligations`, `outbox` |
+| Content | `files`, `get_file`, `search_archive` |
+| Thread controls | `pause_thread`, `resume_thread`, `retry_thread`, `close_thread`, `clean_thread`, `archive_thread`, `restore_thread`, `restore_archive`, `set_driver`, `set_notes` |
+| Coordination | `instruct_thread`, `instruct_channel`, `delegate`, `stop_thread_worker`, `interrupt_worker`, `stop_worker`, `decide_approval` |
+| Delivery and settings | `post_thread`, `post_channel`, `retry_outbox`, `close_obligation`, `backfill_obligations`, `update_parent`, `update_limits` |
+
+List responses use an `items` array. Pass the `next` cursor from
+`fridica_events` as `after` to poll another page. File reads return bytes
+encoded as hex and a SHA-256 digest. Use a stable `client_id` for instructions
+and posts. Check state after a lost response before retrying.
+
+The GitHub, Jira, alphaXiv, SciX and Overleaf MCP servers remain separate.
+Credential management, installation, migrations and daemon startup stay in the CLI.
+
 ## State and recovery
 
 Fridica stores messages, thread state, jobs and outgoing posts in SQLite. It records incoming Slack events before acknowledging them and commits each thread turn's effects together. After a restart, catch-up recovers missed messages and interrupted jobs are reported to their threads. Set `[limits].auto_resume = true` to rerun interrupted jobs once.
