@@ -51,7 +51,7 @@ enabled={enabled}"#,
     assert!(data(true, "example.com").get("jira_story_points").is_none());
     let fields = &data(true, "mcp.atlassian.com")["jira_story_points"];
     assert_eq!(fields["estimate"], "customfield_10016");
-    assert_eq!(fields["actual"], "Actual AI Story Points");
+    assert_eq!(fields["actual"], "Actual Story Points");
 }
 
 #[test]

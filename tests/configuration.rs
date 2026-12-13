@@ -95,7 +95,7 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
     assert_eq!(defaults.site, "https://fridica.atlassian.net");
     assert_eq!(defaults.project, "CANOE");
     assert_eq!(defaults.estimate, "customfield_10016");
-    assert_eq!(defaults.actual, "Actual AI Story Points");
+    assert_eq!(defaults.actual, "Actual Story Points");
     assert_eq!(parse("[jira.story_points]").unwrap(), defaults);
 
     let mut expected = defaults;

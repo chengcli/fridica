@@ -79,6 +79,14 @@ fn resolve_entries(
             Err(err) => return Err(err),
         }
     }
+    // The daemon's Jira administrator token is separate from worker credentials.
+    let admin = crate::config::jira::ADMIN_TOKEN;
+    if !patterns
+        .iter()
+        .any(|p| p == admin || p == "jira/admin-token")
+    {
+        names.remove(admin);
+    }
     ensure!(
         !names.is_empty(),
         "no Fridica credentials found in the selected sources"
@@ -272,6 +280,21 @@ mod tests {
             &["ads/*".into(), "missing/*".into()]
         )
         .is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn jira_admin_token_requires_an_exact_copy_request() -> Result<()> {
+        let source = Store::default();
+        source.set("fridica/jira/token", b"worker")?;
+        source.set("fridica/jira/admin-token", b"admin")?;
+        for patterns in [vec![], vec!["jira/*".into()]] {
+            let entries = resolve_entries(&source, &patterns, false, |_| None)?;
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].name, "fridica/jira/token");
+        }
+        let entries = resolve_entries(&source, &["jira/admin-token".into()], false, |_| None)?;
+        assert_eq!(entries[0].name, "fridica/jira/admin-token");
         Ok(())
     }
 

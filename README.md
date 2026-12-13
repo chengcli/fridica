@@ -178,7 +178,7 @@ To send to Linux, run the same command from either macOS or Linux with the Linux
 fridica secret copy user@linux-host
 ```
 
-With just a destination, Fridica copies all credentials it discovers from standard token environment variables and the source keyring. For each name, a nonempty exported token takes precedence over its keyring value. For GitHub MCP, the order is `GH_TOKEN`, then `GITHUB_TOKEN`, then the keyring. Custom keyring entries are included. If the source keyring is unavailable and exported tokens are present, Fridica reports the keyring issue and continues with the available tokens.
+With just a destination, Fridica copies all credentials it discovers from standard token environment variables and the source keyring. For each name, a nonempty exported token takes precedence over its keyring value. For GitHub MCP, the order is `GH_TOKEN`, then `GITHUB_TOKEN`, then the keyring. Custom keyring entries are included. The Jira administrator credential requires the exact name `jira/admin-token` and is excluded from bulk and wildcard copies. If the source keyring is unavailable and exported tokens are present, Fridica reports the keyring issue and continues with the available tokens.
 
 To select a subset, pass exact names or quoted patterns, for example `fridica secret copy user@linux-host 'slack/*' ads/token`. A star matches any sequence of characters in the name, including slashes. Every pattern must match at least one available name. Use `--from-env` to restrict the copy to exported tokens.
 
@@ -261,7 +261,7 @@ In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira
 
 Fridica fills missing Jira Start dates using the PR opening date for a PR Epic and the first recorded report or request for a finding, fix, or ruling. It uses the owner’s timezone and verifies the saved date.
 
-**Track estimated and actual AI story points.** Enabling Jira also enables
+**Track estimated and actual story points.** Enabling Jira also enables
 story points for authorized tracking in CANOE. You can omit the entire
 table or override individual values. The defaults are
 
@@ -270,20 +270,36 @@ table or override individual values. The defaults are
 site = "https://fridica.atlassian.net"
 project = "CANOE"
 estimate = "customfield_10016"
-actual = "Actual AI Story Points"
+actual = "Actual Story Points"
 ```
 
-For another board, set its site and project and check the board's numeric
-estimate field ID. The worker looks for a separate writable numeric field
-named **Actual AI Story Points**. You can override `actual` with its
-`customfield_<number>` ID. If the field is unavailable or ambiguous, the
-worker reports measured points in the issue evidence comment and can
-still set the estimate.
+On active startup with a writable Jira workspace, Fridica checks the
+configured site for a numeric **Actual Story Points** field. If missing,
+it tries to create a Jira Cloud custom field. On team-managed projects
+like CANOE, it also checks Epic and Task availability and requests a
+project association when needed. Jira applies the association to all
+work types in that project. For company-managed projects, add the field
+to the appropriate shared screens yourself. Observer mode and diagnostics
+leave Jira unchanged.
+
+Automatic creation needs Jira administrator permission and a scoped
+token with Jira REST read and configuration access. Store a dedicated
+token on the daemon host with `fridica secret set jira/admin-token`.
+For a personal token, use the account identified by `JIRA_EMAIL`.
+Without a dedicated token, setup tries the host's existing Jira credential.
+Workers continue using their regular credentials. After a permission
+change, restart the daemon to retry setup.
+
+For another board, set its site and project and check the estimate field
+ID. Set `actual` to a specific `customfield_<number>` ID to skip automatic
+setup. If the field is inaccessible, ambiguous or incompatible, the worker
+reports measured points in the issue evidence comment and can still set
+the estimate.
 
 Ask Fridica to track work before delegating it. Fridica estimates new Epics
 and Tasks during tracking. Enabling Jira alone does not scan the backlog.
-The parent uses scope
-and the median workload of successful first attempts in the same worker role
+The parent uses scope and the median workload of successful first
+attempts in the same worker role
 among the latest 64 jobs (active jobs first). With no history it makes a
 tentative scope estimate. The Jira worker preserves existing estimates and
 records measured points separately through the existing MCP workflow. It

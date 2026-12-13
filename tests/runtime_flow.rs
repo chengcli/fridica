@@ -6911,7 +6911,7 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
         assert_eq!(row["ai_workload"]["jira_target"], url);
         assert_eq!(
             result.session["jira_story_points"]["fields"]["actual"],
-            "Actual AI Story Points"
+            "Actual Story Points"
         );
         assert_eq!(
             result.session["jira_story_points"]["by_role"][row["role"].as_str().unwrap()]

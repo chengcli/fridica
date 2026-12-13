@@ -151,11 +151,13 @@ enabled = false
 enabled = false
 
 # Jira includes story points. Override only the values that differ.
+# Active startup tries to create the numeric actual field with Jira admin access.
+# A customfield_<number> ID for actual skips field setup.
 # [jira.story_points]
 # site = "https://fridica.atlassian.net"
 # project = "CANOE"
 # estimate = "customfield_10016"
-# actual = "Actual AI Story Points"
+# actual = "Actual Story Points"
 
 # NASA ADS searches and library edits on writable workspaces.
 # Allow api.adsabs.harvard.edu in network and supply ADS_TOKEN.

@@ -58,7 +58,8 @@ impl BotTable {
     }
 }
 
-const ACTUAL_FIELD_NAME: &str = "Actual AI Story Points";
+pub(crate) const ACTUAL_FIELD_NAME: &str = "Actual Story Points";
+pub(crate) const ADMIN_TOKEN: &str = "fridica/jira/admin-token";
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
