@@ -492,11 +492,12 @@ async fn lark_event_executes_job_reports_and_resumes_same_worker_after_followup(
         }
     }
     assert_eq!(parent.calls.lock().unwrap().len(), 2);
-    let calls = agent.0.lock().unwrap();
-    assert_eq!(calls.len(), 2);
-    assert!(calls[0].resume.is_empty());
-    assert_eq!(calls[1].resume, "backend-lark");
-    drop(calls);
+    {
+        let calls = agent.0.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert!(calls[0].resume.is_empty());
+        assert_eq!(calls[1].resume, "backend-lark");
+    }
     let workers: i64 = store
         .call(|c| Ok(c.query_row("SELECT count(*) FROM workers", [], |r| r.get(0))?))
         .await

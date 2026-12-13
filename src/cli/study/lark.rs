@@ -103,7 +103,7 @@ impl StudyApi for Lark {
         match outcome {
             DeliveryOutcome::Sent { reference } => Ok(reference),
             DeliveryOutcome::RateLimited { retry_after } => {
-                Err(Temporary(retry_after.max(60.).min(86400.) as u64, true).into())
+                Err(Temporary(retry_after.clamp(60., 86400.) as u64, true).into())
             }
             _ => bail!("Lark study delivery was not confirmed; receipt retained"),
         }

@@ -320,9 +320,9 @@ async fn run_api(
     api: &impl StudyApi,
 ) -> Result<()> {
     api.identity(grant).await?;
-    let answer = async |question: &str| model::answer(&config, question).await;
+    let answer = async |question: &str| model::answer(config, question).await;
     loop {
-        let wait = match poll(&config.parent, &grant, grant_path, dir, api, &answer).await {
+        let wait = match poll(&config.parent, grant, grant_path, dir, api, &answer).await {
             Ok(()) if !watch => break,
             Ok(()) => 60,
             Err(err) if watch && err.downcast_ref::<Temporary>().is_some() => {
