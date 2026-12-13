@@ -157,12 +157,14 @@ fn environment_scrubbing_and_diagnostics_do_not_restore_or_disclose_tokens() {
         ("SLACK_USER_TOKEN", "secret"),
         ("OTHER", "xoxb-secret"),
         ("CUSTOM", "custom-secret"),
+        ("ATLASSIAN_API_TOKEN", "host-jira"),
         ("KEEP", "yes"),
     ]
     .into_iter()
     .map(|(k, v)| (k.into(), v.into()));
     let extra = BTreeMap::from([
         ("SLACK_USER_TOKEN".into(), "restored".into()),
+        ("ATLASSIAN_ADMIN_TOKEN".into(), "host-organization".into()),
         ("EXTRA".into(), "xapp-hidden".into()),
         ("OMP_NUM_THREADS".into(), "3".into()),
     ]);

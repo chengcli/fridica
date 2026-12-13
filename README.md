@@ -275,20 +275,23 @@ actual = "Actual Story Points"
 
 On active startup with a writable Jira workspace, Fridica checks the
 configured site for a numeric **Actual Story Points** field. If missing,
-it tries to create a Jira Cloud custom field. On team-managed projects
-like CANOE, it also checks Epic and Task availability and requests a
-project association when needed. Jira applies the association to all
-work types in that project. For company-managed projects, add the field
-to the appropriate shared screens yourself. Observer mode and diagnostics
-leave Jira unchanged.
+it tries to create a searchable numeric Jira Cloud custom field. On
+team-managed projects like CANOE, it also checks Epic and Task field
+associations and requests a project association when needed. Jira can
+list the field for a project before the field is editable on an issue.
+If this happens, go to **Space settings → Work types**, select **Epic**,
+add the existing **Actual Story Points** field to its layout, and save.
+Repeat for **Task**. For company-managed projects, add the field to the
+appropriate shared screens. Observer mode and diagnostics leave Jira unchanged.
 
 Automatic creation needs Jira administrator permission and a scoped
-token with Jira REST read and configuration access. Store a dedicated
-token on the daemon host with `fridica secret set jira/admin-token`.
-For a personal token, use the account identified by `JIRA_EMAIL`.
-Without a dedicated token, setup tries the host's existing Jira credential.
-Workers continue using their regular credentials. After a permission
-change, restart the daemon to retry setup.
+token with Jira REST read and configuration access (`read:jira-work` and
+`manage:jira-configuration`). Set `ATLASSIAN_API_TOKEN` in the daemon
+environment or store the token with `fridica secret set jira/admin-token`.
+The environment variable takes precedence. Set `JIRA_EMAIL` to the
+personal token owner's email. If neither credential is available,
+setup tries the host's Jira MCP credential. Workers keep using their
+regular credentials. Restart the daemon to retry setup after a change.
 
 For another board, set its site and project and check the estimate field
 ID. Set `actual` to a specific `customfield_<number>` ID to skip automatic

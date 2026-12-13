@@ -64,6 +64,10 @@ async fn simulate(steps: Vec<Step>) -> Result<()> {
             let body: Value = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(body["name"], "Actual Story Points");
             assert_eq!(
+                body["searcherKey"],
+                "com.atlassian.jira.plugin.system.customfieldtypes:exactnumber"
+            );
+            assert_eq!(
                 body["type"],
                 "com.atlassian.jira.plugin.system.customfieldtypes:float"
             );
@@ -105,7 +109,8 @@ async fn creates_numeric_field_associates_and_verifies_both_work_types() {
     let mut steps = catalog(json!([]), json!([]));
     steps.push(("POST /field", 201, field()));
     steps.push((verified()[0].0, 200, json!({"values":[]})));
-    steps.push(("PUT /field/association", 200, json!({})));
+    steps.push(("PUT /field/association", 204, json!(null)));
+    steps.push((verified()[0].0, 200, json!({"values":[]})));
     steps.extend(verified());
     simulate(steps).await.unwrap();
 }
@@ -147,6 +152,22 @@ async fn refuses_conflicts_and_never_retries_uncertain_creation() {
         steps.push(("POST /field", status, json!({})));
         assert!(simulate(steps).await.is_err());
     }
+}
+
+#[test]
+fn jira_rest_token_is_host_only_and_separate_from_mcp_and_organization_credentials() {
+    let mut env = Environment::from([
+        ("ATLASSIAN_API_TOKEN".into(), "jira".into()),
+        ("ATLASSIAN_ADMIN_TOKEN".into(), "org".into()),
+        ("ATLASSIAN_MCP_TOKEN".into(), "worker".into()),
+    ]);
+    assert_eq!(take_api_token(&mut env), Some("jira".into()));
+    assert_eq!(
+        env,
+        Environment::from([(TOKEN_ENV.into(), "worker".into())])
+    );
+    env.insert(API_TOKEN_ENV.into(), OsString::new());
+    assert_eq!(take_api_token(&mut env), None);
 }
 
 #[test]

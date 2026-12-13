@@ -1,7 +1,7 @@
 //! One best-effort Jira setup pass on the active host. Workers never need field administration.
 use crate::{
     config::{
-        jira::{StoryPoints, ACTUAL_FIELD_NAME, ADMIN_TOKEN},
+        jira::{StoryPoints, ACTUAL_FIELD_NAME, ADMIN_TOKEN, API_TOKEN_ENV},
         Config,
     },
     core::secret::SecretStore,
@@ -31,13 +31,27 @@ fn enabled(config: &Config) -> bool {
         })
 }
 
-pub(super) async fn provision(config: &Config, env: &Environment) {
+// Remove host-only credentials before building the parent and worker adapters,
+// including when setup is skipped. Organization API keys cannot administer Jira fields.
+fn take_api_token(env: &mut Environment) -> Option<OsString> {
+    env.remove(OsStr::new("ATLASSIAN_ADMIN_TOKEN"));
+    env.remove(OsStr::new(API_TOKEN_ENV))
+        .filter(|v| !v.is_empty())
+}
+
+pub(super) async fn provision(config: &Config, env: &mut Environment) {
+    let admin = take_api_token(env);
     if !enabled(config) {
         return;
     }
     let setup = async {
         let token = env.get(OsStr::new(TOKEN_ENV)).cloned();
         let token = tokio::task::spawn_blocking(move || -> Result<String> {
+            if let Some(admin) = admin {
+                return admin
+                    .into_string()
+                    .map_err(|_| anyhow::anyhow!("invalid Jira token encoding"));
+            }
             if let Ok(Some(admin)) = NativeStore.get(ADMIN_TOKEN) {
                 return Ok(String::from_utf8(admin)?);
             }
@@ -158,7 +172,8 @@ impl Api<'_> {
                 let body = json!({
                     "name":ACTUAL_FIELD_NAME,
                     "description":"Measured workload in story points, recorded separately from the original estimate.",
-                    "type":"com.atlassian.jira.plugin.system.customfieldtypes:float"
+                    "type":"com.atlassian.jira.plugin.system.customfieldtypes:float",
+                    "searcherKey":"com.atlassian.jira.plugin.system.customfieldtypes:exactnumber"
                 });
                 self.request(Method::POST, "field")
                     .json(&body)
@@ -215,10 +230,15 @@ impl Api<'_> {
                 }))
                 .send()
                 .await?;
-            ensure!(
-                response.status().is_success() && self.available(&paths, &field.id).await?,
-                "unverified association"
-            );
+            ensure!(response.status().is_success(), "field association failed");
+            // A 204 can precede visibility in the field catalog. Retry only the reads.
+            for delay in [0, 500, 1500] {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if self.available(&paths, &field.id).await? {
+                    return Ok(());
+                }
+            }
+            bail!("unverified association");
         }
         Ok(())
     }
