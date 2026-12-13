@@ -145,10 +145,19 @@ path = "~/.local/state/fridica/state.sqlite3"
 [alphaxiv]
 enabled = false
 
-# Jira on workspaces with access to mcp.atlassian.com. Writes require a writable
-# placement and a thread started by this owner. Other participants use jira/read-token.
+# Jira on workspaces with access to mcp.atlassian.com. Use JIRA_API_TOKEN or jira/token. Writes require a writable
+# placement and a thread started by this owner. Other participants get read-only Jira tools.
 [jira]
 enabled = false
+
+# Jira includes story points. Override only the values that differ.
+# Active startup tries to create the numeric actual field with Jira admin access.
+# A customfield_<number> ID for actual skips field setup.
+# [jira.story_points]
+# site = "https://fridica.atlassian.net"
+# project = "CANOE"
+# estimate = "customfield_10016"
+# actual = "Actual Story Points"
 
 # NASA ADS searches and library edits on writable workspaces.
 # Allow api.adsabs.harvard.edu in network and supply ADS_TOKEN.

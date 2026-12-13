@@ -7,6 +7,53 @@ use fridica::{
     },
 };
 use serde_json::{json, Value};
+
+#[test]
+fn worker_receives_story_points_only_when_jira_is_available() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let worker: WorkerRecord = serde_json::from_value(
+        json!({"id":"w1","session_id":"s1","machine":"local","workspace":"project","backend":"codex"}),
+    )
+    .unwrap();
+    let data = |enabled: bool, host: &str| {
+        let config = loader::parse(
+            &format!(
+                r#"[owner]
+slack_user='UOWNER'
+[slack]
+workspace='TTEAM'
+channels=['CROOM']
+[machines.local.workspaces]
+project='{}'
+[machines.local.policy]
+network=['{host}']
+[jira]
+enabled={enabled}"#,
+                project.display()
+            ),
+            &dir.path().join("config.toml"),
+            &LoadContext {
+                home: dir.path().join("home"),
+                uid: 1,
+                runtime_dir: None,
+                protected: vec![],
+            },
+        )
+        .unwrap();
+        let prompt = OwnerInstructions.build(&config, &worker).unwrap();
+        serde_json::from_str::<Value>(prompt.split_once("\n\nWorker data:\n").unwrap().1).unwrap()
+    };
+    assert!(data(false, "mcp.atlassian.com")
+        .get("jira_story_points")
+        .is_none());
+    assert!(data(true, "example.com").get("jira_story_points").is_none());
+    let fields = &data(true, "mcp.atlassian.com")["jira_story_points"];
+    assert_eq!(fields["estimate"], "customfield_10016");
+    assert_eq!(fields["actual"], "Actual Story Points");
+}
+
 #[test]
 fn frozen_contracts_and_worker_prompt_match() {
     let corpus: Value =

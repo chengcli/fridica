@@ -208,16 +208,13 @@ impl Launcher for SystemLauncher {
             .is_some_and(|expected| spec.mcp_servers.iter().any(|s| s == &expected));
         let mut spec = spec.clone();
         let jira = spec.mcp_servers.iter().find(|s| s.name == "jira");
-        let mut strip_jira = Vec::new();
-        for name in [
-            fridica_agent::jira::TOKEN_ENV,
-            fridica_agent::jira::READ_TOKEN_ENV,
-        ] {
-            if !jira.is_some_and(|s| s.env_vars.iter().any(|v| v == name)) {
-                spec.excluded_env.push(name.into());
-                strip_jira.push(name);
-            }
+        let mut strip_jira = crate::config::jira::RETIRED_TOKENS.to_vec();
+        let token = crate::config::jira::TOKEN_ENV;
+        if !jira.is_some_and(|s| s.env_vars.iter().any(|v| v == token)) {
+            strip_jira.push(token);
         }
+        spec.excluded_env
+            .extend(strip_jira.iter().map(|name| (*name).into()));
         if !native_allowed {
             spec.excluded_env.push(NATIVE_ENV.into());
         }

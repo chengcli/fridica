@@ -254,13 +254,21 @@ fn write_mode_overleaf_confines_git_checkouts_to_the_assigned_directory() {
 #[test]
 fn jira_respects_network_and_read_only_placements() {
     use fridica::research::Service::Jira;
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
-        .args(["jira-mcp", "--probe"])
-        .env("ATLASSIAN_MCP_TOKEN", "invalid fixture")
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("valid Atlassian API token"));
+    for args in [
+        vec!["jira-mcp", "--probe"],
+        vec!["jira-mcp", "--read-only", "--probe"],
+    ] {
+        let result = std::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
+            .args(args)
+            .env("JIRA_API_TOKEN", "invalid fixture")
+            .env_remove("ATLASSIAN_MCP_TOKEN")
+            .env_remove("ATLASSIAN_MCP_READ_TOKEN")
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("valid Atlassian API token"));
+        assert!(!String::from_utf8_lossy(&result.stderr).contains("invalid fixture"));
+    }
     let mut config = config();
     let mut policy = config.machines.get("local").unwrap().workspaces[0]
         .policy
@@ -271,12 +279,12 @@ fn jira_respects_network_and_read_only_placements() {
     let server = Jira.server(&config, "local", &policy).unwrap();
     assert_eq!(server.name, "jira");
     assert_eq!(server.args, ["jira-mcp"]);
-    assert_eq!(server.env_vars, ["ATLASSIAN_MCP_TOKEN", "JIRA_EMAIL"]);
+    assert_eq!(server.env_vars, ["JIRA_API_TOKEN", "JIRA_EMAIL"]);
     assert!(!server.auto_approve);
     policy.mode = "read-only".into();
     let reader = Jira.server(&config, "local", &policy).unwrap();
     assert_eq!(reader.args, ["jira-mcp", "--read-only"]);
-    assert_eq!(reader.env_vars, ["ATLASSIAN_MCP_READ_TOKEN", "JIRA_EMAIL"]);
+    assert_eq!(reader.env_vars, server.env_vars);
     policy.mode = "write".into();
     policy.fetch_repos.push("owner/project".into());
     assert!(!Jira.available(&config, "local", &policy));

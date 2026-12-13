@@ -12,8 +12,7 @@ Install Fridica in a Python 3.11+ virtual environment with `python -m pip instal
 | Slack user | `fridica secret set slack/user-token` | `SLACK_USER_TOKEN` |
 | GitHub daemon reader (optional) | `fridica secret set github/read-prs` | Uses existing `gh` credentials when no reader keyring entry is configured |
 | GitHub worker MCP | `fridica secret set github/mcp-token` | `GH_TOKEN` or `GITHUB_TOKEN` |
-| Jira MCP | `fridica secret set jira/token` | `ATLASSIAN_MCP_TOKEN` |
-| Jira MCP reader | `fridica secret set jira/read-token` | `ATLASSIAN_MCP_READ_TOKEN` |
+| Jira | `fridica secret set jira/token` | `JIRA_API_TOKEN` |
 | alphaXiv MCP | `fridica secret set alphaxiv/token` | `ALPHAXIV_TOKEN` |
 | NASA ADS (SciX) MCP | `fridica secret set ads/token` | `ADS_TOKEN` |
 | Overleaf Git mode | `fridica secret set overleaf/git-token` | `OVERLEAF_GIT_TOKEN` |
@@ -178,7 +177,7 @@ To send to Linux, run the same command from either macOS or Linux with the Linux
 fridica secret copy user@linux-host
 ```
 
-With just a destination, Fridica copies all credentials it discovers from standard token environment variables and the source keyring. For each name, a nonempty exported token takes precedence over its keyring value. For GitHub MCP, the order is `GH_TOKEN`, then `GITHUB_TOKEN`, then the keyring. Custom keyring entries are included. If the source keyring is unavailable and exported tokens are present, Fridica reports the keyring issue and continues with the available tokens.
+With just a destination, Fridica copies all credentials it discovers from standard token environment variables and the source keyring. For each name, a nonempty exported token takes precedence over its keyring value. For GitHub MCP, the order is `GH_TOKEN`, then `GITHUB_TOKEN`, then the keyring. Custom keyring entries are included. Bulk and wildcard copies skip retired Jira credentials. To transfer Jira access, select `jira/token`. If the source keyring is unavailable and exported tokens are present, Fridica reports the keyring issue and continues with the available tokens.
 
 To select a subset, pass exact names or quoted patterns, for example `fridica secret copy user@linux-host 'slack/*' ads/token`. A star matches any sequence of characters in the name, including slashes. Every pattern must match at least one available name. Use `--from-env` to restrict the copy to exported tokens.
 
@@ -253,13 +252,79 @@ Customize the owner's voice and delegation rules in `contract.md` beside the con
 
 ### Track a project in Jira
 
-For thread jobs, the root Slack message identifies the one owner whose Fridica can write Jira. Other owners and threads with an unknown root get the read-only MCP catalog on Jira-enabled placements. Configure a separate Atlassian credential with read-only Jira permissions using `fridica secret set jira/read-token` or `ATLASSIAN_MCP_READ_TOKEN`. The reader bridge requires that credential. Install the updated Fridica on SSH workers as well. This controls Fridica job launches; Jira account permissions and independent user sessions are managed in Atlassian.
+Use **one Jira API token** for Fridica's MCP tools, read-only checks and story point setup. Set `JIRA_API_TOKEN` in the daemon environment or run `fridica secret set jira/token`. A nonempty environment variable takes precedence over the keyring. When upgrading, rename your `ATLASSIAN_MCP_TOKEN` export to `JIRA_API_TOKEN`. An existing `jira/token` keyring entry works unchanged.
 
-Set `[jira].enabled = true` and allow `mcp.atlassian.com` on the intended local or SSH workspace. Supply `ATLASSIAN_MCP_TOKEN` or store the token with `fridica secret set jira/token`. To copy it to an SSH worker, run `fridica secret copy user@host jira/token`. The bridge reads the execution account’s keyring if the environment token is empty. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` on the target for the read-only project listing in `fridica doctor`.
+1. Enable Jira with `enabled = true` under `[jira]`. Allow `mcp.atlassian.com` on the intended workspaces and enable API token access for Atlassian Rovo MCP.
+2. For a personal token, set `JIRA_EMAIL` to the token owner's email. For a service account key, leave it unset. Set `JIRA_CLOUD_ID` for the project listing in `fridica doctor`.
+3. Upgrade Fridica on SSH workers too. To provision the same credential on a worker, run `fridica secret copy user@host jira/token`. The bridge can read the execution account's keyring.
+4. Run `fridica jira-mcp --probe` and `fridica jira-mcp --read-only --probe` to verify project access.
+
+Choose the scopes on that single token according to what Fridica needs to do.
+
+| Operation | Scopes |
+|---|---|
+| [Jira MCP tracking](https://developer.atlassian.com/cloud/rovo-mcp/guides/configuring-authentication-via-api-token/) | `read:jira:agent-interface`, `search:jira:agent-interface`, `write:jira:agent-interface` |
+| [Automatic field setup](https://developer.atlassian.com/cloud/jira/platform/rest/v3/api-group-issue-fields/) | Additionally `read:jira-work` and `manage:jira-configuration`, with **Administer Jira** permission for creation |
+
+If the field already exists and is editable, the worker can record measurements with MCP access alone. Renaming a token variable leaves its scopes unchanged. To add scopes, create a replacement token with the combined permissions.
+
+Only the Slack thread starter's Fridica can request Jira writes on a writable workspace. Other participants, threads with an unknown starter and read-only workspaces get the read-only MCP catalog. Both catalogs use the same token. The restriction applies to bridge calls. Anyone with access to the raw token retains its full Jira permissions, so use trusted workers and grant only the scopes you need.
 
 In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira site and project, or give it an existing issue URL. Fridica tracks a campaign as one Jira sprint. Use an Epic for each large PR milestone and a standard Task under that Epic for each independently trackable finding, fix, or ruling. Include the Tasks in the campaign sprint. Link dependencies between milestones. It tracks a standalone task as an issue. The worker returns the confirmed sprint or issue link to the thread and reuses it for updates. Ask in that thread for current status or to link a prerequisite. Jira holds the assignments, links, evidence and workflow status. Updates follow requests and work results.
 
 Fridica fills missing Jira Start dates using the PR opening date for a PR Epic and the first recorded report or request for a finding, fix, or ruling. It uses the owner’s timezone and verifies the saved date.
+
+**Track estimated and actual story points.** Enabling Jira also enables
+story points for authorized tracking in CANOE. You can omit the entire
+table or override individual values. The defaults are
+
+```toml
+[jira.story_points]
+site = "https://fridica.atlassian.net"
+project = "CANOE"
+estimate = "customfield_10016"
+actual = "Actual Story Points"
+```
+
+On active startup with a writable Jira workspace, Fridica checks the
+configured site for a numeric **Actual Story Points** field. If missing,
+it tries to create a searchable numeric Jira Cloud custom field. On
+team-managed projects like CANOE, it also checks Epic and Task field
+associations and requests a project association when needed. Jira can
+list the field for a project before the field is editable on an issue.
+If this happens, go to **Space settings → Work types**, select **Epic**,
+add the existing **Actual Story Points** field to its layout, and save.
+Repeat for **Task**. For company-managed projects, add the field to the
+appropriate shared screens. Observer mode and diagnostics leave Jira unchanged.
+
+Field setup uses the same Jira token as the worker tools. If Jira denies
+setup, Fridica continues tracking with the fields it can access. Restart
+the daemon after changing the token to retry setup.
+
+For another board, set its site and project and check the estimate field
+ID. Set `actual` to a specific `customfield_<number>` ID to skip automatic
+setup. If the field is inaccessible, ambiguous or incompatible, the worker
+reports measured points in the issue evidence comment and can still set
+the estimate.
+
+Ask Fridica to track work before delegating it. Fridica estimates new Epics
+and Tasks during tracking. Enabling Jira alone does not scan the backlog.
+The parent uses scope and the median workload of successful first
+attempts in the same worker role
+among the latest 64 jobs (active jobs first). With no history it makes a
+tentative scope estimate. The Jira worker preserves existing estimates and
+records measured points separately through the existing MCP workflow. It
+checks the saved fields and records supporting metrics in issue comments.
+If a retry has incomplete evidence, check the comments before using the total.
+
+For Claude and Codex, SQLite job results store `annotations.ai_workload`
+when the provider reports usage. One point represents 10,000 weighted tokens.
+Fresh input and cache creation count once, cached reads count one tenth,
+and output counts twice. Round to the nearest positive Fibonacci value,
+breaking ties upward. These are initial calibration choices. Elapsed time
+includes approval waits and is reported separately. Missing telemetry leaves
+usage unknown. Only measured worker turns, including format repairs, count.
+Parent calls and independently running subagents are outside this measurement.
 
 **Show bot work on a Jira dashboard.** Add four editable fields to the project's task layout: **Executing bot** (short text), **Pull request** (short text), **Latest progress** (short text) and **Last reported** (time stamp/date-time picker). Map their actual site-specific IDs in the thread starter's config. Example:
 

@@ -402,6 +402,20 @@ impl Worker for JsonlWorker {
                 .map_err(worker_failure)?;
             let mut result = crate::workers::deliverables::parse_result(&reply.text)
                 .unwrap_or_else(|| result::fallback(&reply.text));
+            // Only the driver may supply accounting data, even for a malformed answer.
+            use super::story_points::{measurement, KEY};
+            if let Some(fields) = &mut result.annotations {
+                fields.remove(KEY);
+            }
+            if let Some(usage) = reply.usage.filter(|u| u.total() > 0) {
+                result
+                    .annotations
+                    .get_or_insert_with(Default::default)
+                    .insert(
+                        KEY.into(),
+                        measurement(usage, &self.backend, request.attempt),
+                    );
+            }
             // Well-formed item updates survive; record() drops only the bad entries.
             if tracked && !reply.accepted {
                 result.status = "partial".into();

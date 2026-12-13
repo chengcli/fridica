@@ -42,6 +42,20 @@ pub fn resolve(
     String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("stored credential must be UTF-8"))
 }
 
+/// Resolve the single Jira credential for either MCP catalog and field setup.
+pub fn jira_token(store: &dyn SecretStore, value: Option<&OsStr>) -> Result<String> {
+    use crate::config::jira::{TOKEN_ENTRY, TOKEN_ENV};
+    let entry = KeyringRef::named(TOKEN_ENTRY)?;
+    let token = resolve(
+        store,
+        TOKEN_ENV,
+        value.filter(|v| !v.is_empty()),
+        Some(&entry),
+    )?;
+    anyhow::ensure!(!token.is_empty(), "empty {TOKEN_ENV} in keyring");
+    Ok(token)
+}
+
 /// Select references for setup without reading any secret values. A session
 /// without an accessible keyring can still use environment or gh credentials.
 pub fn starter_config() -> String {

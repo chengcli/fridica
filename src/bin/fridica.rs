@@ -33,7 +33,7 @@ enum Command {
     },
     /// Serve Jira project tracking tools over stdio.
     JiraMcp {
-        /// Serve read tools with the dedicated reader credential.
+        /// Expose only Jira read tools.
         #[arg(long)]
         read_only: bool,
         /// Verify access by listing projects on JIRA_CLOUD_ID.
@@ -242,28 +242,13 @@ async fn run(cli: Cli) -> Result<()> {
             tokio::task::spawn_blocking(move || fridica::cli::secret::run(command)).await??;
         }
         Command::JiraMcp { probe, read_only } => {
-            if read_only {
-                if probe {
-                    fridica_agent::jira::probe_read_only().await?;
-                    println!("fridica-jira-mcp:ready");
-                    return Ok(());
-                }
-                return fridica_agent::jira::run_read_only().await;
-            }
-            use fridica_agent::jira::TOKEN_ENV;
+            use fridica::config::jira::TOKEN_ENV;
+            use fridica_agent::jira as bridge;
             use std::os::unix::process::CommandExt;
-            // The agent bridge reads its token from the environment. A copied
-            // credential lives in the execution account's keyring. Re-exec
-            // with that token scoped to this bridge, preserving its MCP pipes.
-            if std::env::var_os(TOKEN_ENV).is_none_or(|v| v.is_empty()) {
-                let entry = fridica::core::secret::KeyringRef::named("jira/token")?;
-                let token = fridica::secrets::resolve(
-                    &fridica::secrets::NativeStore,
-                    TOKEN_ENV,
-                    None,
-                    Some(&entry),
-                )?;
-                anyhow::ensure!(!token.is_empty(), "empty {TOKEN_ENV} in keyring");
+
+            // Re-exec only for keyring credentials, keeping the token out of argv.
+            if std::env::var_os(TOKEN_ENV).is_none_or(|value| value.is_empty()) {
+                let token = fridica::secrets::jira_token(&fridica::secrets::NativeStore, None)?;
                 return Err(std::process::Command::new(std::env::current_exe()?)
                     .args(std::env::args_os().skip(1))
                     .env(TOKEN_ENV, token)
@@ -271,10 +256,16 @@ async fn run(cli: Cli) -> Result<()> {
                     .into());
             }
             if probe {
-                fridica_agent::jira::probe().await?;
+                if read_only {
+                    bridge::probe_read_only().await?;
+                } else {
+                    bridge::probe().await?;
+                }
                 println!("fridica-jira-mcp:ready");
+            } else if read_only {
+                bridge::run_read_only().await?;
             } else {
-                fridica_agent::jira::run().await?;
+                bridge::run().await?;
             }
         }
         Command::AlphaxivMcp { probe } => {

@@ -112,28 +112,42 @@ pub(super) fn attach_reports(
     request: &mut ParentRequest,
     config: &Config,
 ) -> anyhow::Result<()> {
-    let Some(table) = config
+    use crate::config::jira::matches_target;
+    use crate::workers::story_points;
+    if !config.jira.enabled {
+        return Ok(());
+    }
+    let context = &request.session["context"];
+    let table = config
         .jira
         .bot_table
         .as_ref()
-        .filter(|_| config.jira.enabled)
-    else {
-        return Ok(());
-    };
-    let context = &request.session["context"];
-    if !context["jira_issue"]
-        .as_str()
-        .is_some_and(|url| table.matches_issue(url))
-        && !context["jira_sprint"]
-            .as_str()
-            .is_some_and(|url| table.matches_site(url))
-    {
+        .is_some_and(|t| matches_target(&t.site, &t.project, context));
+    let fields = &config.jira.story_points;
+    let points = (matches_target(&fields.site, &fields.project, context)
+        || (!context["jira_issue"].is_string() && !context["jira_sprint"].is_string()))
+    .then_some(fields);
+    if !table && points.is_none() {
         return Ok(());
     }
     let is_result = matches!(
         request.trigger["kind"].as_str(),
         Some("worker_result" | "worker_interrupted")
     );
+    let session = request.session["id"].as_str().unwrap_or_default();
+    if !crate::workers::supervisor::owns_slack_root(
+        session,
+        &config.slack.workspace,
+        &config.owner.slack_user,
+        &u.thread_messages(session, -1)?,
+    ) {
+        return Ok(());
+    }
+    if let Some(fields) = points {
+        request.session["jira_story_points"] =
+            json!({"fields":fields,"by_role":story_points::estimates(&u.all_jobs(64)?)});
+    }
+    let session = request.session["id"].as_str().unwrap_or_default();
     let work = &request.session["work"];
     let candidates = if is_result {
         &request.trigger["results"]
@@ -154,15 +168,6 @@ pub(super) fn attach_reports(
     }) else {
         return Ok(());
     };
-    let session = request.session["id"].as_str().unwrap_or_default();
-    if !crate::workers::supervisor::owns_slack_root(
-        session,
-        &config.slack.workspace,
-        &config.owner.slack_user,
-        &u.thread_messages(session, -1)?,
-    ) {
-        return Ok(());
-    }
     let jobs = if is_result {
         // The store's thread view has each job's actual completion timestamp.
         u.thread_jobs(session)?
@@ -182,7 +187,18 @@ pub(super) fn attach_reports(
         .filter(|job| job.session_id == session)
         .filter_map(|job| {
             let source = candidates.iter().find(|r| r["id"] == job.id)?;
-            worker_report(job, &source["result"], notes)
+            let mut report = worker_report(job, &source["result"], notes)?;
+            if points.is_some() {
+                let usage = &source["result"]["annotations"][story_points::KEY];
+                let context = &request.session["context"];
+                let same_target = usage["jira_target"].is_null()
+                    || usage["jira_target"] == context["jira_issue"]
+                    || usage["jira_target"] == context["jira_sprint"];
+                if same_target && usage["version"] == 1 {
+                    report[story_points::KEY] = usage.clone();
+                }
+            }
+            Some(report)
         })
         .collect();
     if !reports.is_empty() {

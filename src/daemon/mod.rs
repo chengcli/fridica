@@ -1,6 +1,7 @@
 //! Candidate daemon composition. Active CLI execution requires an owner
 //! deployment record and fresh read-only startup diagnostics.
 pub mod composition;
+mod jira;
 pub mod log;
 pub mod probe;
 use crate::{
@@ -286,7 +287,8 @@ async fn run(
         Some(web.clone()),
         following,
     ));
-    let mode = if let Some(host) = host {
+    let mode = if let Some(mut host) = host {
+        jira::provision(&config, &mut host.environment).await;
         composition::Mode::Active(Box::new(composition::Execution::system(
             &config,
             shared,

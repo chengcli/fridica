@@ -6451,7 +6451,7 @@ async fn jira_tracking_job_binds_the_issue_without_scheduling_a_review() {
     check_tracking_receipt(
         "jira_issue",
         "Jira issue",
-        "https://example.atlassian.net/browse/OPS-42",
+        "https://fridica.atlassian.net/browse/CANOE-42",
     )
     .await;
 }
@@ -6461,7 +6461,7 @@ async fn jira_campaign_binds_the_sprint_and_routes_evidence_after_restart() {
     check_tracking_receipt(
         "jira_sprint",
         "Jira sprint",
-        "https://example.atlassian.net/issues/?jql=sprint%20%3D%2042",
+        "https://fridica.atlassian.net/issues/?jql=sprint%20%3D%2042",
     )
     .await;
 }
@@ -6809,13 +6809,13 @@ async fn check_native_fork_after_a_jira_job(restart: bool) {
 
 async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
-    tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
+    tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in CANOE");
     let h = Harness::with_machines(vec![tracking], false, Arc::new(NoJobIo),
-        "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+        "[jira]\nenabled=true\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
     let receipt = || {
         Ok(Outcome {
             result: serde_json::from_value(json!({
-                "status":"done","summary":"Tracked OPS-42","report":format!("{prefix}: {url}")
+                "status":"done","summary":"Tracked CANOE-42","report":format!("{prefix}: {url}")
             }))
             .unwrap(),
             backend_session_id: "jira-test".into(),
@@ -6827,8 +6827,8 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     h.runtime
         .instruct(
             SESSION.into(),
-            "Track this project in OPS".into(),
-            "track-ops".into(),
+            "Track this project in CANOE".into(),
+            "track-canoe".into(),
             Authority::Owner,
         )
         .await
@@ -6871,8 +6871,13 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
 
     // A subsequent ordinary result returns to the parent for an evidence update.
     // Its tracking receipt is delivered directly, preventing an update loop.
+    h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({"status":"done","summary":"Checks passed","report":"Checks passed.",
+            "annotations":{"ai_workload":{"version":1,"attempt":1,"actual_tokens":50000,"normalized_tokens":50000,"actual_points":5}}})).unwrap(),
+        backend_session_id:"backend-1".into(),
+    }));
     let mut evidence = delegate();
-    evidence["delegations"][0]["brief"] = json!("Jira tracking: add the checks to OPS-42");
+    evidence["delegations"][0]["brief"] = json!("Jira tracking: add the checks to CANOE-42");
     h.parent
         .responses
         .lock()
@@ -6902,6 +6907,17 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
         let reports = result.session["jira_worker_reports"].as_array().unwrap();
         assert_eq!(reports.len(), 1);
         let row = &reports[0];
+        assert_eq!(row["ai_workload"]["actual_points"], 5);
+        assert_eq!(row["ai_workload"]["jira_target"], url);
+        assert_eq!(
+            result.session["jira_story_points"]["fields"]["actual"],
+            "Actual Story Points"
+        );
+        assert_eq!(
+            result.session["jira_story_points"]["by_role"][row["role"].as_str().unwrap()]
+                ["estimated_points"],
+            5
+        );
         assert_eq!(row["job_id"], source["id"]);
         assert_eq!(row["worker_id"], source["worker_id"]);
         assert_eq!(row["role"], source["role"]);

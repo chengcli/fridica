@@ -33,7 +33,7 @@ pub enum Command {
         /// Read standard token environment variables instead of the local keyring.
         #[arg(long)]
         from_env: bool,
-        /// Names or quoted * patterns. Omit to copy all available entries from the selected source.
+        /// Names or quoted * patterns. Retired Jira credentials require an exact name.
         #[arg(value_name = "PATTERN")]
         names: Vec<String>,
     },
