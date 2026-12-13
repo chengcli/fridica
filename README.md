@@ -261,20 +261,28 @@ In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira
 
 Fridica fills missing Jira Start dates using the PR opening date for a PR Epic and the first recorded report or request for a finding, fix, or ruling. It uses the owner’s timezone and verifies the saved date.
 
-**Track estimated and actual AI story points.** On a board configured for
-story points, find the board's numeric Story Points field and create a
-separate editable numeric Actual AI Story Points field. Add their IDs to
-the thread starter's configuration. The bot dashboard is optional.
+**Track estimated and actual AI story points.** Enabling Jira also enables
+story points for authorized tracking in CANOE. You can omit the entire
+table or override individual values. The defaults are
 
 ```toml
 [jira.story_points]
-site = "https://example.atlassian.net"
-project = "OPS"
-estimate = "customfield_10201"
-actual = "customfield_10202"
+site = "https://fridica.atlassian.net"
+project = "CANOE"
+estimate = "customfield_10016"
+actual = "Actual AI Story Points"
 ```
 
-Ask Fridica to track the task before delegating work. The parent uses scope
+For another board, set its site and project and check the board's numeric
+estimate field ID. The worker looks for a separate writable numeric field
+named **Actual AI Story Points**. You can override `actual` with its
+`customfield_<number>` ID. If the field is unavailable or ambiguous, the
+worker reports measured points in the issue evidence comment and can
+still set the estimate.
+
+Ask Fridica to track work before delegating it. Fridica estimates new Epics
+and Tasks during tracking. Enabling Jira alone does not scan the backlog.
+The parent uses scope
 and the median workload of successful first attempts in the same worker role
 among the latest 64 jobs (active jobs first). With no history it makes a
 tentative scope estimate. The Jira worker preserves existing estimates and

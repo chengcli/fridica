@@ -123,10 +123,10 @@ pub(super) fn attach_reports(
         .bot_table
         .as_ref()
         .is_some_and(|t| matches_target(&t.site, &t.project, context));
-    let points = config.jira.story_points.as_ref().filter(|t| {
-        matches_target(&t.site, &t.project, context)
-            || (!context["jira_issue"].is_string() && !context["jira_sprint"].is_string())
-    });
+    let fields = &config.jira.story_points;
+    let points = (matches_target(&fields.site, &fields.project, context)
+        || (!context["jira_issue"].is_string() && !context["jira_sprint"].is_string()))
+    .then_some(fields);
     if !table && points.is_none() {
         return Ok(());
     }

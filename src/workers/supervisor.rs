@@ -1077,12 +1077,8 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         }
         let now = t.clock.now();
         let role = t.record.role.clone();
-        let fields = t
-            .config
-            .jira
-            .story_points
-            .clone()
-            .filter(|_| t.config.jira.enabled && !is_tracking(&t.job));
+        let fields = (t.config.jira.enabled && !is_tracking(&t.job))
+            .then(|| t.config.jira.story_points.clone());
         let session_id = t.job.session_id.clone();
         let (estimate, target) = t
             .store

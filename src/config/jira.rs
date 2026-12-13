@@ -9,8 +9,8 @@ pub struct Settings {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_table: Option<BotTable>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub story_points: Option<StoryPoints>,
+    #[serde(skip_serializing_if = "StoryPoints::is_default")]
+    pub story_points: StoryPoints,
 }
 
 impl Settings {
@@ -58,8 +58,10 @@ impl BotTable {
     }
 }
 
+const ACTUAL_FIELD_NAME: &str = "Actual AI Story Points";
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct StoryPoints {
     pub site: String,
     pub project: String,
@@ -67,7 +69,22 @@ pub struct StoryPoints {
     pub actual: String,
 }
 
+impl Default for StoryPoints {
+    fn default() -> Self {
+        Self {
+            site: "https://fridica.atlassian.net".into(),
+            project: "CANOE".into(),
+            estimate: "customfield_10016".into(),
+            actual: ACTUAL_FIELD_NAME.into(),
+        }
+    }
+}
+
 impl StoryPoints {
+    pub(super) fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
     pub(super) fn validate(&self, table: Option<&BotTable>) -> Result<()> {
         let field = Regex::new(r"^customfield_[1-9][0-9]*$")?;
         ensure!(
@@ -77,9 +94,9 @@ impl StoryPoints {
         );
         ensure!(
             field.is_match(&self.estimate)
-                && field.is_match(&self.actual)
+                && (self.actual == ACTUAL_FIELD_NAME || field.is_match(&self.actual))
                 && self.estimate != self.actual,
-            "jira.story_points needs distinct estimate and actual customfield_<number> IDs"
+            "jira.story_points requires an estimate customfield_<number> ID and a distinct actual ID or '{ACTUAL_FIELD_NAME}'"
         );
         if let Some(t) = table.filter(|t| t.site == self.site) {
             for id in [&t.bot, &t.pull_request, &t.progress, &t.reported_at] {

@@ -150,6 +150,13 @@ enabled = false
 [jira]
 enabled = false
 
+# Jira includes story points. Override only the values that differ.
+# [jira.story_points]
+# site = "https://fridica.atlassian.net"
+# project = "CANOE"
+# estimate = "customfield_10016"
+# actual = "Actual AI Story Points"
+
 # NASA ADS searches and library edits on writable workspaces.
 # Allow api.adsabs.harvard.edu in network and supply ADS_TOKEN.
 [scix]

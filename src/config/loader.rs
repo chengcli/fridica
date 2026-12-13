@@ -169,7 +169,8 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     if let Some(table) = &config.jira.bot_table {
         table.validate()?;
     }
-    if let Some(fields) = &config.jira.story_points {
+    let fields = &config.jira.story_points;
+    if config.jira.enabled || !fields.is_default() {
         fields.validate(config.jira.bot_table.as_ref())?;
     }
     super::overleaf::validate(&config)?;
