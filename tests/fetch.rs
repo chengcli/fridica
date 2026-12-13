@@ -103,7 +103,6 @@ import os,sys
 args=sys.argv[1:]
 assert args[0]=='-T' and 'BatchMode=yes' in args and '--' in args
 assert '-A' not in args
-if os.environ.get('FAIL_SSH'): sys.exit(255)
 script=args[args.index('--')+2]
 os.execv('/bin/sh',['sh','-c',script])
 "#,
@@ -358,15 +357,13 @@ async fn helper_cleans_git_groups_on_timeout_cancellation_and_channel_eof() {
 }
 #[tokio::test]
 async fn transport_failures_and_invalid_commit_outputs_use_fixed_diagnostics() {
-    let mut h = Harness::new(true);
-    h.fetcher.environment.insert("FAIL_SSH".into(), "1".into());
+    let h = Harness::new(true);
+    executable(&h.dir.path().join("bin/ssh"), "#!/bin/sh\nexit 255\n");
     assert_eq!(
         h.fetcher.fetch(h.request()).await.err().unwrap().0,
         "fetch_remote_disconnected"
     );
-    h.fetcher
-        .environment
-        .remove(std::ffi::OsStr::new("FAIL_SSH"));
+    let mut h = Harness::new(true);
     h.fetcher.python = h.dir.path().join("missing-python");
     assert_eq!(
         h.fetcher.fetch(h.request()).await.err().unwrap().0,

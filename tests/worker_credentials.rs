@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, os::unix::fs::PermissionsExt, time::Duration};
 fn fixture() -> (tempfile::TempDir, Launch) {
     let dir = tempfile::tempdir().unwrap();
     let executable = dir.path().join("ssh");
-    std::fs::write(&executable, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec /usr/bin/env -i PATH=/usr/bin:/bin GH_TOKEN=target-old TARGET_ONLY_TOKEN=target-keep /bin/sh -c \"$1\"\n").unwrap();
+    std::fs::write(&executable, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec /usr/bin/env -i PATH=/usr/bin:/bin SSH_SEES_MODEL=\"${OPENAI_API_KEY-unset}\" SSH_SEES_CUSTOM=\"${CUSTOM_AUTH-unset}\" OPENAI_API_KEY=target-model GH_TOKEN=target-old TARGET_ONLY_TOKEN=target-keep /bin/sh -c \"$1\"\n").unwrap();
     std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
     let script = shell::join(&["/usr/bin/python3".into(), "-c".into(), "import os,sys,json; print(json.dumps(dict(os.environ)), flush=True); sys.stdout.buffer.write(sys.stdin.buffer.read())".into()]);
     let launch = Launch {
@@ -39,12 +39,26 @@ fn fixture() -> (tempfile::TempDir, Launch) {
     (dir, launch)
 }
 #[tokio::test]
+async fn bare_ssh_client_cannot_inherit_worker_credentials() {
+    let (_dir, launch) = fixture();
+    let result = process::run_once(launch, vec![], Duration::from_secs(3), 4096)
+        .await
+        .unwrap();
+    assert_eq!(result.returncode, 0);
+    let env: BTreeMap<String, String> = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(env["SSH_SEES_MODEL"], "unset");
+    assert_eq!(env["SSH_SEES_CUSTOM"], "unset");
+}
+
+#[tokio::test]
 async fn ssh_forwards_integration_credentials_without_arguments_or_stdin_corruption() {
     let (_dir, launch) = fixture();
     let mut launch = credentials::forward(
         launch,
         &["OWNER_TOKEN".into()],
         &[
+            "GH_TOKEN".into(),
+            "ALPHAXIV_TOKEN".into(),
             "CUSTOM_AUTH".into(),
             "OVERLEAF_NATIVE_SESSION".into(),
             "GH_CONFIG_DIR".into(),
@@ -81,7 +95,9 @@ async fn ssh_forwards_integration_credentials_without_arguments_or_stdin_corrupt
     let env: BTreeMap<String, String> = serde_json::from_slice(&result.stdout[..split]).unwrap();
     assert_eq!(env["GH_TOKEN"], "forwarded-gh-'$()\nsecond-line");
     assert_eq!(env["ALPHAXIV_TOKEN"], "forwarded-alpha");
-    assert_eq!(env["OPENAI_API_KEY"], "forwarded-model");
+    assert_eq!(env["OPENAI_API_KEY"], "target-model");
+    assert_eq!(env["SSH_SEES_MODEL"], "unset");
+    assert_eq!(env["SSH_SEES_CUSTOM"], "unset");
     assert_eq!(env["CUSTOM_AUTH"], "forwarded-custom");
     assert_eq!(env["OVERLEAF_NATIVE_SESSION"], "synthetic-native-envelope");
     assert_eq!(env["TARGET_ONLY_TOKEN"], "target-keep");
@@ -111,7 +127,7 @@ fn empty_tokens_keep_the_plain_ssh_launch_and_oversized_values_fail_privately() 
     launch
         .env
         .insert("GH_TOKEN".into(), "private-large-value".repeat(4000).into());
-    let err = credentials::forward(launch, &[], &[])
+    let err = credentials::forward(launch, &[], &["GH_TOKEN".into()])
         .err()
         .unwrap()
         .to_string();

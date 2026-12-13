@@ -856,3 +856,30 @@ fn native_store_round_trip() -> anyhow::Result<()> {
     anyhow::ensure!(NativeStore.get(&user)?.is_none());
     Ok(())
 }
+
+#[test]
+fn host_only_credential_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    setup(root);
+    let source = basic(root);
+    let parse = |names: &str| {
+        let source = format!("{source}\n[credentials]\nhost_only_env = {names}\n");
+        loader::parse(&source, &root.join("config.toml"), &context(root))
+    };
+    let config =
+        serde_json::to_value(parse("['MY_SERVICE_API_KEY', 'GH_TOKEN']").unwrap()).unwrap();
+    assert_eq!(
+        config["credentials"]["host_only_env"],
+        serde_json::json!(["MY_SERVICE_API_KEY", "GH_TOKEN"])
+    );
+    assert!(serde_json::to_value(parse("[]").unwrap())
+        .unwrap()
+        .get("credentials")
+        .is_none());
+    for invalid in ["KEY=private-fixture", "PATH", "OVERLEAF_NATIVE_SESSION"] {
+        let err = parse(&format!("['{invalid}']")).unwrap_err().to_string();
+        assert!(err.contains("credentials.host_only_env"), "{err}");
+        assert!(!err.contains("private-fixture"));
+    }
+}

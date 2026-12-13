@@ -4,60 +4,49 @@ use super::{
     process::{self, Launch},
     shell,
 };
+use crate::config::schema::Credentials;
 use anyhow::{bail, Result};
 use std::collections::BTreeMap;
 
 pub const HELPER: &str = include_str!("credentials.py");
 
-fn token_name(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    matches!(name.as_str(), "TOKEN" | "API_KEY" | "SECRET" | "PASSWORD")
-        || [
-            "_TOKEN",
-            "_KEY",
-            "_PAT",
-            "_API_KEY",
-            "_ACCESS_KEY_ID",
-            "_SECRET_ACCESS_KEY",
-            "_SECRET",
-            "_PASSWORD",
-        ]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
-}
-
 /// The launch must already be an SSH launch. Values are never copied into argv.
 /// Explicit MCP variable names cover nonstandard credential names, but local
 /// configuration directory paths are intentionally not sent to another host.
 pub fn forward(mut launch: Launch, excluded: &[String], mcp_names: &[String]) -> Result<Launch> {
-    let clean = process::scrubbed_environment(launch.env.clone(), excluded, &BTreeMap::new());
-    launch.env = clean.clone();
+    let clean =
+        process::scrubbed_environment(std::mem::take(&mut launch.env), excluded, &BTreeMap::new());
     let mut names = Vec::new();
     let mut size = 0;
     for (key, value) in clean {
         let Some(name) = key.to_str() else {
             continue;
         };
+        if Credentials::is_ssh_connection_env(name) {
+            launch.env.insert(key, value);
+            continue;
+        }
         if !shell::env_name(name)
             || matches!(
                 name,
                 "GH_CONFIG_DIR" | "INTERLEAF_CONFIG" | "INTERLEAF_WORKSPACE"
             )
-            || !(token_name(name) || mcp_names.iter().any(|n| n == name))
+            || !mcp_names.iter().any(|n| n == name)
         {
             continue;
         }
-        let Some(value) = value.to_str() else {
+        let Some(text) = value.to_str() else {
             bail!("worker credential must be UTF-8");
         };
-        if value.is_empty() {
+        if text.is_empty() {
             continue;
         }
-        size += name.len() + value.len();
-        if size > 32768 || value.contains('\0') {
+        size += name.len() + text.len();
+        if size > 32768 || text.contains('\0') {
             bail!("worker credentials exceed transfer bounds");
         }
         names.push(name.to_owned());
+        launch.env.insert(key, value);
     }
     if names.is_empty() {
         return Ok(launch);

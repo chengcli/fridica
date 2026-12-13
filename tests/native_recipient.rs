@@ -134,7 +134,7 @@ async fn native_recipient_launch_gate_matches_actual_identity_and_strips_remote_
             _ => {}
         }
         let fake = root.join("bin/ssh");
-        std::fs::write(&fake,format!("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec /usr/bin/env -i PATH={target_path}:/usr/bin:/bin OVERLEAF_NATIVE_SESSION=fixture-target-ambient /bin/sh -c \"$1\"\n", target_path=std::path::Path::new(env!("CARGO_BIN_EXE_fridica")).parent().unwrap().display())).unwrap();
+        std::fs::write(&fake,format!("#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nshift\nexec /usr/bin/env -i PATH={target_path}:/usr/bin:/bin OVERLEAF_NATIVE_SESSION=fixture-target-ambient OVERLEAF_GIT_TOKEN=fixture-target-git /bin/sh -c \"$1\"\n", target_path=std::path::Path::new(env!("CARGO_BIN_EXE_fridica")).parent().unwrap().display())).unwrap();
         std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o700)).unwrap();
         let mut saved: serde_json::Value = serde_json::from_str(&envelope()).unwrap();
         if matches!(case, "automatic" | "automatic_project") {
@@ -210,7 +210,7 @@ async fn native_recipient_launch_gate_matches_actual_identity_and_strips_remote_
             ),
             "{case}"
         );
-        assert_eq!(result["git"], "fixture-git");
+        assert_eq!(result["git"], "fixture-target-git", "{case}");
         assert_eq!(result["cookie_exposed"], false, "{case}");
         assert_eq!(
             result["broker"],

@@ -299,7 +299,15 @@ async fn composed_artifact_flow(remote: bool) {
         machine.transport = "ssh".into();
         machine.host = "owner@fixture".into();
         let path = f.dir.path().join("bin/ssh");
-        std::fs::write(&path,"#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\ntest \"$1\" = owner@fixture || exit 255\nshift\nexec /bin/sh -c \"$1\"\n").unwrap();
+        let ssh = r#"#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+test "$1" = owner@fixture || exit 255
+shift
+root=$(dirname "$(dirname "$0")")
+exec /usr/bin/env -i HOME="$root/home" PATH="$root/bin:/usr/bin:/bin" WORKER_LOG="$root/worker.log" /bin/sh -c "$1"
+"#;
+        std::fs::write(&path, ssh).unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let artifact = f.dir.path().join("project/worker1/result.png");
