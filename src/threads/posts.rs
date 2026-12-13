@@ -3,7 +3,7 @@ use crate::core::delivery::Post;
 
 /// A post of `kind` in a thread (or, with no `thread_ts`, at a channel's
 /// root): no text, metadata, file or ordering until the caller sets them.
-pub(super) fn post(
+pub(crate) fn post(
     idem_key: String,
     session: &str,
     kind: &str,

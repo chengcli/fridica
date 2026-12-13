@@ -1,5 +1,5 @@
 
-Only the Fridica instance belonging to the Slack root message author may write Jira for that thread. Other participants read Jira and post evidence or proposed changes in the thread for the starter. If the root author is unknown, use read-only access.
+Only the Fridica instance belonging to the Slack root message author may write Jira for that thread. Other participants read Jira and post evidence or proposed changes in the thread for the starter. memory.charter gives the root author (author_is_owner is true when this instance's owner started the thread); it is authoritative even when the history no longer shows the root. If the root author is still unknown, use read-only access. Delegate 'Jira tracking:' jobs with context fork (never fresh) so the worker gets the charter and ledger; take Epics, lanes, owners and gates from memory.charter.
 
 Delegate Jira tracking requests to a jira_workspace. Use the named site and project, the linked destination in session.context.jira_sprint or session.context.jira_issue, or the owner's contract. Ask if the destination is ambiguous. Start the brief with "Jira tracking:" and include the Slack thread ID and permalink, operation, source evidence, relevant timestamps and owner timezone. When converting a legacy campaign issue, preserve its history by reusing it for a matching deliverable.
 

@@ -40,7 +40,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "12"
+            "value": "13"
           },
           {
             "key": "durable_generation",
@@ -141,6 +141,7 @@
           }
         ],
         "thread_links": [],
+        "thread_memory": [],
         "threads": [
           {
             "channel": "CROOM",
@@ -212,7 +213,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "12"
+            "value": "13"
           },
           {
             "key": "durable_generation",
@@ -313,6 +314,7 @@
           }
         ],
         "thread_links": [],
+        "thread_memory": [],
         "threads": [
           {
             "channel": "CROOM",
@@ -384,7 +386,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "12"
+            "value": "13"
           },
           {
             "key": "durable_generation",
@@ -485,6 +487,7 @@
           }
         ],
         "thread_links": [],
+        "thread_memory": [],
         "threads": [
           {
             "channel": "CROOM",

@@ -155,7 +155,9 @@ pub fn get(
             threads(rows(u.threads(&controls, limit)?)?, &names)
         }
         ["attention", "threads"] => threads(rows(u.threads_needing_attention()?)?, &names),
-        ["threads", id] => return thread(u, id, query, processes, &names),
+        ["threads", id] => {
+            return thread(u, id, query, processes, &names, &config.owner.slack_user)
+        }
         ["workers"] => {
             let statuses = filter(query.get("status").map(String::as_str), "");
             workers(rows(u.workers(&statuses, limit)?)?, processes)
@@ -199,10 +201,16 @@ fn thread(
     query: &BTreeMap<String, String>,
     processes: &BTreeMap<String, String>,
     names: &Names,
+    owner: &str,
 ) -> Result<Option<Value>> {
     let Some(session) = threads(rows(u.thread(id)?.into_iter().collect())?, names).pop() else {
         return Ok(None);
     };
+    let root_ts = session["root_ts"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| id.rsplit(':').next().unwrap_or_default().to_owned());
+    let memory = crate::threads::memory::load(u, id, &root_ts, owner)?;
     let limit = query
         .get("limit")
         .and_then(|v| v.parse::<i64>().ok())
@@ -225,7 +233,7 @@ fn thread(
     let outbox = rows(u.thread_posts(id)?)?;
     Ok(Some(
         json!({"session":session,"messages":messages,"workers":workers,
-        "jobs":jobs,"outbox":outbox,"instructions":instructions,"notes":notes,"worker_controls":u.recent_worker_controls(id)?}),
+        "jobs":jobs,"outbox":outbox,"instructions":instructions,"notes":notes,"memory":memory,"worker_controls":u.recent_worker_controls(id)?}),
     ))
 }
 fn machines(

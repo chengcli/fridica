@@ -623,13 +623,14 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
         let allowed: &[&str] = match action {
             "instruct" => &["text", "client_id"],
             "notes" => &["data", "expected"],
+            "memory" => &["upsert", "retire"],
             "pause" => &["reason"],
             _ => &[],
         };
         if !only(body, allowed) {
             return Response::error(400, "unknown_body_field");
         }
-        if !matches!(action, "instruct" | "notes") && control(action, body).is_none() {
+        if !matches!(action, "instruct" | "notes" | "memory") && control(action, body).is_none() {
             return Response::error(404, "unknown_thread_action");
         }
         let id = id.to_string();
@@ -654,6 +655,7 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
                 self.instruct(id, name, text, client_id, authority).await
             }
             "notes" => self.notes(id, body).await,
+            "memory" => self.memory(id, body).await,
             _ => {
                 let control = match control(action, body) {
                     Some(Ok(control)) => control,
@@ -702,6 +704,32 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             .await;
         match result {
             Ok(revision) => Response::ok(json!({"revision":revision})),
+            Err(error) => operation_error(error),
+        }
+    }
+    /// Change the thread's pinned ledger as the owner: `upsert` entries
+    /// (key, kind, text, status, source_ts, refs) and `retire` keys.
+    async fn memory(&self, id: String, body: &Value) -> Response {
+        let ops = json!({"upsert":body.get("upsert").cloned().unwrap_or(json!([])),
+            "retire":body.get("retire").cloned().unwrap_or(json!([]))});
+        let Ok(ops) = serde_json::from_value::<fridica_core::memory::Ops>(ops) else {
+            return Response::error(400, "invalid_memory_change");
+        };
+        if ops.is_empty() {
+            return Response::error(400, "invalid_memory_change");
+        }
+        let actor = self.runtime.config().owner.slack_user.clone();
+        let now = self.runtime.now();
+        let result = self
+            .runtime
+            .store()
+            .transact(move |u| {
+                let errors = crate::threads::memory::apply(u, &id, ops, &actor, now)?;
+                Ok((errors, crate::threads::memory::ledger(u, &id)?))
+            })
+            .await;
+        match result {
+            Ok((errors, ledger)) => Response::ok(json!({"ledger":ledger,"dropped":errors})),
             Err(error) => operation_error(error),
         }
     }
