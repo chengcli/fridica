@@ -409,6 +409,7 @@ async fn system_launcher_applies_isolation_only_to_confined_local_workers() {
         .contains_key(std::ffi::OsStr::new("FRIDICA_MCP_KEY")));
     // Simulate credentials introduced by the execution environment after launch preparation.
     for name in [
+        "JIRA_API_TOKEN",
         "ATLASSIAN_MCP_TOKEN",
         "ATLASSIAN_MCP_READ_TOKEN",
         "OVERLEAF_NATIVE_SESSION",
@@ -426,7 +427,12 @@ async fn system_launcher_applies_isolation_only_to_confined_local_workers() {
     assert!(output.lines().any(|line| line == "VISIBLE_CONTROL=present"));
     assert!(!output.lines().any(|line| matches!(
         line.split_once('=').map(|(name, _)| name),
-        Some("ATLASSIAN_MCP_TOKEN" | "ATLASSIAN_MCP_READ_TOKEN" | "OVERLEAF_NATIVE_SESSION")
+        Some(
+            "JIRA_API_TOKEN"
+                | "ATLASSIAN_MCP_TOKEN"
+                | "ATLASSIAN_MCP_READ_TOKEN"
+                | "OVERLEAF_NATIVE_SESSION"
+        )
     )));
 }
 

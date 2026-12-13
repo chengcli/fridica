@@ -59,8 +59,15 @@ impl BotTable {
 }
 
 pub(crate) const ACTUAL_FIELD_NAME: &str = "Actual Story Points";
-pub(crate) const ADMIN_TOKEN: &str = "fridica/jira/admin-token";
-pub(crate) const API_TOKEN_ENV: &str = "ATLASSIAN_API_TOKEN";
+pub const TOKEN_ENV: &str = "JIRA_API_TOKEN";
+pub(crate) const TOKEN_ENTRY: &str = "fridica/jira/token";
+/// Never forward stale credentials inherited from older deployments.
+pub(crate) const RETIRED_TOKENS: [&str; 4] = [
+    "ATLASSIAN_MCP_TOKEN",
+    "ATLASSIAN_MCP_READ_TOKEN",
+    "ATLASSIAN_API_TOKEN",
+    "ATLASSIAN_ADMIN_TOKEN",
+];
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

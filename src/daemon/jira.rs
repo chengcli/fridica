@@ -1,15 +1,14 @@
 //! One best-effort Jira setup pass on the active host. Workers never need field administration.
 use crate::{
     config::{
-        jira::{StoryPoints, ACTUAL_FIELD_NAME, ADMIN_TOKEN, API_TOKEN_ENV},
+        jira::{StoryPoints, ACTUAL_FIELD_NAME, TOKEN_ENV},
         Config,
     },
-    core::secret::SecretStore,
     research::Service,
     secrets::NativeStore,
 };
 use anyhow::{bail, ensure, Context, Result};
-use fridica_agent::jira::{EMAIL_ENV, TOKEN_ENV};
+use fridica_agent::jira::EMAIL_ENV;
 use reqwest::{Client, Method, RequestBuilder};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -31,39 +30,19 @@ fn enabled(config: &Config) -> bool {
         })
 }
 
-// Remove host-only credentials before building the parent and worker adapters,
-// including when setup is skipped. Organization API keys cannot administer Jira fields.
-fn take_api_token(env: &mut Environment) -> Option<OsString> {
-    env.remove(OsStr::new("ATLASSIAN_ADMIN_TOKEN"));
-    env.remove(OsStr::new(API_TOKEN_ENV))
-        .filter(|v| !v.is_empty())
-}
-
 pub(super) async fn provision(config: &Config, env: &mut Environment) {
-    let admin = take_api_token(env);
+    for name in crate::config::jira::RETIRED_TOKENS {
+        env.remove(OsStr::new(name));
+    }
     if !enabled(config) {
         return;
     }
     let setup = async {
         let token = env.get(OsStr::new(TOKEN_ENV)).cloned();
-        let token = tokio::task::spawn_blocking(move || -> Result<String> {
-            if let Some(admin) = admin {
-                return admin
-                    .into_string()
-                    .map_err(|_| anyhow::anyhow!("invalid Jira token encoding"));
-            }
-            if let Ok(Some(admin)) = NativeStore.get(ADMIN_TOKEN) {
-                return Ok(String::from_utf8(admin)?);
-            }
-            crate::secrets::resolve(
-                &NativeStore,
-                TOKEN_ENV,
-                token.as_deref().filter(|v| !v.is_empty()),
-                Some(&crate::core::secret::KeyringRef::named("jira/token")?),
-            )
+        let token = tokio::task::spawn_blocking(move || {
+            crate::secrets::jira_token(&NativeStore, token.as_deref())
         })
         .await??;
-        ensure!(!token.trim().is_empty(), "empty Jira credential");
         let email = env
             .get(OsStr::new(EMAIL_ENV))
             .and_then(|v| v.to_str())

@@ -175,8 +175,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     }
     super::overleaf::validate(&config)?;
     for (enabled, token) in [
-        (config.jira.enabled, fridica_agent::jira::TOKEN_ENV),
-        (config.jira.enabled, super::jira::API_TOKEN_ENV),
+        (config.jira.enabled, super::jira::TOKEN_ENV),
         (config.jira.enabled, fridica_agent::jira::EMAIL_ENV),
         (config.jira.enabled, "JIRA_CLOUD_ID"),
         (config.alphaxiv.enabled, "ALPHAXIV_TOKEN"),

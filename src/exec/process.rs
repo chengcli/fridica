@@ -38,10 +38,7 @@ pub fn scrubbed_environment(
     environment.retain(|key, value| {
         let name = key.to_string_lossy();
         !excluded.iter().any(|k| key == k.as_str())
-            && !matches!(
-                name.as_ref(),
-                crate::config::jira::API_TOKEN_ENV | "ATLASSIAN_ADMIN_TOKEN"
-            )
+            && !crate::config::jira::RETIRED_TOKENS.contains(&name.as_ref())
             && !name.to_ascii_uppercase().contains("SLACK")
             && !name.to_ascii_uppercase().starts_with("FRIDICA_")
             && !TOKEN_PREFIXES

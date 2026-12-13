@@ -79,13 +79,12 @@ fn resolve_entries(
             Err(err) => return Err(err),
         }
     }
-    // The daemon's Jira administrator token is separate from worker credentials.
-    let admin = crate::config::jira::ADMIN_TOKEN;
-    if !patterns
-        .iter()
-        .any(|p| p == admin || p == "jira/admin-token")
-    {
-        names.remove(admin);
+    // Never copy retired secrets implicitly from a pre-upgrade keyring.
+    for old in ["jira/admin-token", "jira/read-token"] {
+        let name = format!("fridica/{old}");
+        if !patterns.iter().any(|p| p == &name || p == old) {
+            names.remove(&name);
+        }
     }
     ensure!(
         !names.is_empty(),
@@ -207,15 +206,16 @@ mod tests {
                 "GH_TOKEN",
                 "GITHUB_TOKEN",
                 "ADS_TOKEN",
+                "JIRA_API_TOKEN",
                 "ATLASSIAN_MCP_TOKEN",
                 "ATLASSIAN_MCP_READ_TOKEN",
+                "ATLASSIAN_API_TOKEN",
                 "PATH",
             ]
             .contains(&var)
         });
-        assert_eq!(names.len(), 4);
-        assert_eq!(names["fridica/jira/read-token"], "ATLASSIAN_MCP_READ_TOKEN");
-        assert_eq!(names["fridica/jira/token"], "ATLASSIAN_MCP_TOKEN");
+        assert_eq!(names.len(), 3);
+        assert_eq!(names["fridica/jira/token"], "JIRA_API_TOKEN");
         assert_eq!(names["fridica/github/mcp-token"], "GH_TOKEN");
         assert_eq!(names["fridica/ads/token"], "ADS_TOKEN");
         assert_eq!(
@@ -284,10 +284,27 @@ mod tests {
     }
 
     #[test]
-    fn jira_admin_token_requires_an_exact_copy_request() -> Result<()> {
+    fn jira_credential_uses_the_same_keyring_fallback_for_setup_and_both_bridges() -> Result<()> {
+        let source = Store::default();
+        source.set("fridica/jira/token", b"stored")?;
+        source.set("fridica/jira/read-token", b"old-reader")?;
+        source.set("fridica/jira/admin-token", b"old-admin")?;
+        for empty in [None, Some(std::ffi::OsStr::new(""))] {
+            assert_eq!(crate::secrets::jira_token(&source, empty)?, "stored");
+        }
+        assert_eq!(
+            crate::secrets::jira_token(&source, Some(std::ffi::OsStr::new("exported")))?,
+            "exported"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn retired_jira_tokens_require_an_exact_copy_request() -> Result<()> {
         let source = Store::default();
         source.set("fridica/jira/token", b"worker")?;
         source.set("fridica/jira/admin-token", b"admin")?;
+        source.set("fridica/jira/read-token", b"reader")?;
         for patterns in [vec![], vec!["jira/*".into()]] {
             let entries = resolve_entries(&source, &patterns, false, |_| None)?;
             assert_eq!(entries.len(), 1);

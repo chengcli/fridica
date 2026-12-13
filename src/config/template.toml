@@ -145,8 +145,8 @@ path = "~/.local/state/fridica/state.sqlite3"
 [alphaxiv]
 enabled = false
 
-# Jira on workspaces with access to mcp.atlassian.com. Writes require a writable
-# placement and a thread started by this owner. Other participants use jira/read-token.
+# Jira on workspaces with access to mcp.atlassian.com. Use JIRA_API_TOKEN or jira/token. Writes require a writable
+# placement and a thread started by this owner. Other participants get read-only Jira tools.
 [jira]
 enabled = false
 

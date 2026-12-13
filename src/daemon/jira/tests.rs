@@ -155,22 +155,6 @@ async fn refuses_conflicts_and_never_retries_uncertain_creation() {
 }
 
 #[test]
-fn jira_rest_token_is_host_only_and_separate_from_mcp_and_organization_credentials() {
-    let mut env = Environment::from([
-        ("ATLASSIAN_API_TOKEN".into(), "jira".into()),
-        ("ATLASSIAN_ADMIN_TOKEN".into(), "org".into()),
-        ("ATLASSIAN_MCP_TOKEN".into(), "worker".into()),
-    ]);
-    assert_eq!(take_api_token(&mut env), Some("jira".into()));
-    assert_eq!(
-        env,
-        Environment::from([(TOKEN_ENV.into(), "worker".into())])
-    );
-    env.insert(API_TOKEN_ENV.into(), OsString::new());
-    assert_eq!(take_api_token(&mut env), None);
-}
-
-#[test]
 fn setup_requires_enabled_writable_jira_and_default_actual_name() {
     let dir = tempfile::tempdir().unwrap();
     let project = dir.path().join("project");
