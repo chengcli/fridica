@@ -99,6 +99,18 @@ pull_request='customfield_10102'
 progress='customfield_10103'
 reported_at='customfield_10104'"
     );
+    let mapped = format!(
+        "{configured}
+[jira.story_points]
+site='https://example.atlassian.net'
+project='OPS'
+estimate='customfield_10201'
+actual='customfield_10202'"
+    );
+    assert!(parse(&mapped).unwrap().jira.story_points.is_some());
+    for invalid in ["customfield_10201", "customfield_10101", "summary"] {
+        assert!(parse(&mapped.replace("customfield_10202", invalid)).is_err());
+    }
     let fields = parse(&configured).unwrap().jira.bot_table.unwrap();
     assert_eq!(fields.reported_at, "customfield_10104");
     for (old, invalid) in [

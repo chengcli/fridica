@@ -36,6 +36,9 @@ impl super::backend::Instructions for OwnerInstructions {
             .join("\n");
         let mut data = json!({"owner_id":config.owner.slack_user,"profile":config.owner.profile,"machine":machine.payload(0),"workspace":worker.workspace});
         if crate::research::Service::Jira.available(config, &machine.name, &workspace.policy) {
+            if let Some(fields) = &config.jira.story_points {
+                data["jira_story_points"] = json!(fields);
+            }
             if let Some(table) = &config.jira.bot_table {
                 data["jira_bot_table"] = json!(table);
                 research.push_str(include_str!("../../assets/prompts/jira-bot-table.md"));

@@ -261,6 +261,36 @@ In a delegation-enabled Slack channel, ask Fridica to track work in a named Jira
 
 Fridica fills missing Jira Start dates using the PR opening date for a PR Epic and the first recorded report or request for a finding, fix, or ruling. It uses the owner’s timezone and verifies the saved date.
 
+**Track estimated and actual AI story points.** On a board configured for
+story points, find the board's numeric Story Points field and create a
+separate editable numeric Actual AI Story Points field. Add their IDs to
+the thread starter's configuration. The bot dashboard is optional.
+
+```toml
+[jira.story_points]
+site = "https://example.atlassian.net"
+project = "OPS"
+estimate = "customfield_10201"
+actual = "customfield_10202"
+```
+
+Ask Fridica to track the task before delegating work. The parent uses scope
+and the median workload of successful first attempts in the same worker role
+among the latest 64 jobs (active jobs first). With no history it makes a
+tentative scope estimate. The Jira worker preserves existing estimates and
+records measured points separately through the existing MCP workflow. It
+checks the saved fields and records supporting metrics in issue comments.
+If a retry has incomplete evidence, check the comments before using the total.
+
+For Claude and Codex, SQLite job results store `annotations.ai_workload`
+when the provider reports usage. One point represents 10,000 weighted tokens.
+Fresh input and cache creation count once, cached reads count one tenth,
+and output counts twice. Round to the nearest positive Fibonacci value,
+breaking ties upward. These are initial calibration choices. Elapsed time
+includes approval waits and is reported separately. Missing telemetry leaves
+usage unknown. Only measured worker turns, including format repairs, count.
+Parent calls and independently running subagents are outside this measurement.
+
 **Show bot work on a Jira dashboard.** Add four editable fields to the project's task layout: **Executing bot** (short text), **Pull request** (short text), **Latest progress** (short text) and **Last reported** (time stamp/date-time picker). Map their actual site-specific IDs in the thread starter's config. Example:
 
 ```toml

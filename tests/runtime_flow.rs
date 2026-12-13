@@ -6811,7 +6811,7 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     let mut tracking = delegate();
     tracking["delegations"][0]["brief"] = json!("Jira tracking: track this task in OPS");
     let h = Harness::with_machines(vec![tracking], false, Arc::new(NoJobIo),
-        "[jira]\nenabled=true\n[jira.bot_table]\nsite='https://example.atlassian.net'\nproject='OPS'\nbot='customfield_10101'\npull_request='customfield_10102'\nprogress='customfield_10103'\nreported_at='customfield_10104'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+        "[jira]\nenabled=true\n[jira.story_points]\nsite='https://example.atlassian.net'\nproject='OPS'\nestimate='customfield_10201'\nactual='customfield_10202'\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
     let receipt = || {
         Ok(Outcome {
             result: serde_json::from_value(json!({
@@ -6871,6 +6871,11 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
 
     // A subsequent ordinary result returns to the parent for an evidence update.
     // Its tracking receipt is delivered directly, preventing an update loop.
+    h.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({"status":"done","summary":"Checks passed","report":"Checks passed.",
+            "annotations":{"ai_workload":{"version":1,"attempt":1,"actual_tokens":50000,"normalized_tokens":50000,"actual_points":5}}})).unwrap(),
+        backend_session_id:"backend-1".into(),
+    }));
     let mut evidence = delegate();
     evidence["delegations"][0]["brief"] = json!("Jira tracking: add the checks to OPS-42");
     h.parent
@@ -6902,6 +6907,17 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
         let reports = result.session["jira_worker_reports"].as_array().unwrap();
         assert_eq!(reports.len(), 1);
         let row = &reports[0];
+        assert_eq!(row["ai_workload"]["actual_points"], 5);
+        assert_eq!(row["ai_workload"]["jira_target"], url);
+        assert_eq!(
+            result.session["jira_story_points"]["fields"]["actual"],
+            "customfield_10202"
+        );
+        assert_eq!(
+            result.session["jira_story_points"]["by_role"][row["role"].as_str().unwrap()]
+                ["estimated_points"],
+            5
+        );
         assert_eq!(row["job_id"], source["id"]);
         assert_eq!(row["worker_id"], source["worker_id"]);
         assert_eq!(row["role"], source["role"]);

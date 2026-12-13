@@ -193,6 +193,7 @@ pub fn project(seq: i64, time: f64, kind: &str, p: &Value, lookup: &Lookup<'_>) 
                 session(names, &(lookup.job)(job).unwrap_or_default()),
                 json!({
                     "kind":"job","action":"started","job_id":job,"attempt":p["request"]["attempt"],
+                    "estimated_points":p["workload_estimate"]["estimated_points"].as_u64(),
                     "worker_id":spec["worker_id"],"machine":spec["machine"]["name"],
                     "workspace":spec["workspace"]["name"],"backend":spec["backend"],
                     "fork_from_worker":text(&p["fork_from_worker"]),"fork_fallback":p["fork_fallback"],

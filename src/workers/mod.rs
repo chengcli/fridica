@@ -13,4 +13,5 @@ pub mod progress;
 pub mod protocol;
 pub(crate) mod redelivery;
 pub use fridica_core::result;
+pub(crate) mod story_points;
 pub mod supervisor;

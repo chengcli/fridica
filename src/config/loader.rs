@@ -169,6 +169,9 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     if let Some(table) = &config.jira.bot_table {
         table.validate()?;
     }
+    if let Some(fields) = &config.jira.story_points {
+        fields.validate(config.jira.bot_table.as_ref())?;
+    }
     super::overleaf::validate(&config)?;
     for (enabled, token) in [
         (config.jira.enabled, fridica_agent::jira::TOKEN_ENV),

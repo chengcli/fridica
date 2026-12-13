@@ -503,6 +503,8 @@ for line in sys.stdin:
     elif method=='thread/start': emit({'id':i,'result':{'thread':{'id':'early-thread'}}})
     elif method=='turn/start':
         body=json.dumps({'status':'done','summary':'early final','report':'final drained'})
+        counts={'inputTokens':50000,'cachedInputTokens':40000,'outputTokens':8000}
+        emit({'method':'thread/tokenUsage/updated','params':{'threadId':'early-thread','turnId':'t1','tokenUsage':{'last':counts,'total':counts}}})
         emit({'method':'item/completed','params':{'turnId':'t1','item':{'type':'agentMessage','text':body}}})
         emit({'method':'turn/completed','params':{'turn':{'id':'t1','status':'completed'}}})
         emit({'id':i,'result':{'turn':{'id':'t1'}}})
@@ -514,6 +516,9 @@ async fn final_messages_before_start_ack_and_process_exit_are_not_lost() {
     h.script(EARLY);
     let result = h.run("go", "", Arc::new(DenyApprovals)).await.unwrap();
     assert_eq!(result.result.report, "final drained");
+    let fields = result.result.annotations.unwrap();
+    assert_eq!(fields["ai_workload"]["actual_points"], 3);
+    assert_eq!(fields["ai_workload"]["actual_tokens"], 58000);
     h.worker.close().await.unwrap();
 }
 #[tokio::test]

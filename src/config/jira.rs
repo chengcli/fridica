@@ -9,6 +9,8 @@ pub struct Settings {
     pub enabled: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bot_table: Option<BotTable>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub story_points: Option<StoryPoints>,
 }
 
 impl Settings {
@@ -54,18 +56,55 @@ impl BotTable {
         }
         Ok(())
     }
+}
 
-    pub(crate) fn matches_site(&self, url: &str) -> bool {
-        url.strip_prefix(&self.site)
-            .is_some_and(|path| path.starts_with('/'))
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoryPoints {
+    pub site: String,
+    pub project: String,
+    pub estimate: String,
+    pub actual: String,
+}
+
+impl StoryPoints {
+    pub(super) fn validate(&self, table: Option<&BotTable>) -> Result<()> {
+        let field = Regex::new(r"^customfield_[1-9][0-9]*$")?;
+        ensure!(
+            Regex::new(r"^https://[a-z0-9-]+\.atlassian\.net$")?.is_match(&self.site)
+                && Regex::new(r"^[A-Z][A-Z0-9_]*$")?.is_match(&self.project),
+            "jira.story_points needs a Jira Cloud HTTPS origin and project key"
+        );
+        ensure!(
+            field.is_match(&self.estimate)
+                && field.is_match(&self.actual)
+                && self.estimate != self.actual,
+            "jira.story_points needs distinct estimate and actual customfield_<number> IDs"
+        );
+        if let Some(t) = table.filter(|t| t.site == self.site) {
+            for id in [&t.bot, &t.pull_request, &t.progress, &t.reported_at] {
+                ensure!(
+                    id != &self.estimate && id != &self.actual,
+                    "jira.story_points fields conflict with jira.bot_table"
+                );
+            }
+        }
+        Ok(())
     }
+}
 
-    pub(crate) fn matches_issue(&self, url: &str) -> bool {
-        url.strip_prefix(&format!("{}/browse/{}-", self.site, self.project))
+pub(crate) fn matches_target(site: &str, project: &str, context: &serde_json::Value) -> bool {
+    if let Some(url) = context["jira_issue"].as_str().filter(|s| !s.is_empty()) {
+        return url
+            .strip_prefix(&format!("{site}/browse/{project}-"))
             .is_some_and(|number| {
                 !number.starts_with('0')
                     && !number.is_empty()
                     && number.bytes().all(|c| c.is_ascii_digit())
-            })
+            });
     }
+    context["jira_sprint"].as_str().is_some_and(|url| {
+        url.strip_prefix(site)
+            .is_some_and(|path| path.starts_with('/'))
+    })
 }
