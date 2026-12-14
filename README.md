@@ -259,6 +259,8 @@ Use **one Jira API token** for Fridica's MCP tools, read-only checks and story p
 3. Upgrade Fridica on SSH workers too. To provision the same credential on a worker, run `fridica secret copy user@host jira/token`. The bridge can read the execution account's keyring.
 4. Run `fridica jira-mcp --probe` and `fridica jira-mcp --read-only --probe` to verify project access.
 
+Create the token at [Atlassian API tokens](https://id.atlassian.com/manage-profile/security/api-tokens) with **Create API token with scopes**, and choose the **Rovo MCP** app (`mcp-v2`). The `agent-interface` scopes appear only under that app, not under Jira. [This link](https://id.atlassian.com/manage-profile/security/api-tokens?autofillToken&expiryDays=max&appId=mcp-v2&selectedScopes=all) opens the form with that app, the longest expiry and every MCP scope selected; clear the scopes Fridica does not need. A plain **Create API token** token connects but is offered only a search tool, so `--probe` fails. Atlassian's [Rovo MCP API token guide](https://developer.atlassian.com/cloud/rovo-mcp/guides/configuring-authentication-via-api-token/) lists every scope and the organization setting that enables API token access.
+
 Choose the scopes on that single token according to what Fridica needs to do.
 
 | Operation | Scopes |
