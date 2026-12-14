@@ -611,7 +611,10 @@ async fn catchup_rereading_a_kept_message_is_not_a_second_arrival() {
         })
         .await
         .unwrap();
-    assert_eq!(ids, "obligation-0000000000000001,obligation-0000000000000002");
+    assert_eq!(
+        ids,
+        "obligation-0000000000000001,obligation-0000000000000002"
+    );
 }
 
 #[tokio::test]
