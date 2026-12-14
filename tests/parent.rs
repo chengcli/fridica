@@ -271,6 +271,24 @@ if backend=='codex':
 else: print(json.dumps({'is_error':False,'structured_output':result,'permission_denials':[{'tool_name':'Bash'}] if mode=='tools' else []}))
 "#;
 #[tokio::test]
+async fn a_message_read_again_by_catch_up_is_not_a_second_arrival() {
+    // Catch-up rereads the last 15 minutes every 5 minutes and Slack may
+    // redeliver an event: only the first arrival is an intake event.
+    let h = Harness::new("claude", FAKE, "ok", 5.).await;
+    let session = h.intake(1, "Can someone check the build?").await;
+    assert_eq!(h.intake(1, "Can someone check the build?").await, session);
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM replay_events WHERE kind='intake'")
+            .await,
+        "1"
+    );
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM messages")
+            .await,
+        "1"
+    );
+}
+#[tokio::test]
 async fn real_process_parent_triages_then_decides_and_persists_channel_cooldown() {
     for backend in ["codex", "claude"] {
         let h = Harness::new(backend, FAKE, "ok", 5.).await;

@@ -113,12 +113,6 @@ pub(crate) fn intake_tx(
             created = now.min(timestamp);
         }
     }
-    let mut record =
-        json!({"message":msg,"owner":owner,"grace":grace,"obligation_id":obligation_id});
-    if matches!(route, Intake::Catchup(_)) {
-        record["work"] = json!(work);
-    }
-    u.record("intake", now, &record.to_string(), true)?;
     let root = msg.thread_ts.as_ref().unwrap_or(&msg.ts);
     let inserted = u.keep_message(&ArrivedMessage {
         event_id: msg.event_id.clone(),
@@ -136,9 +130,17 @@ pub(crate) fn intake_tx(
         attachments: serde_json::to_string(&msg.attachments)?,
         mentions_owner: mentioned,
     })?;
+    // Periodic catch-up rereads the last 15 minutes every 5 minutes, and Slack
+    // may redeliver an event: a message already kept is not a new arrival.
     if !inserted {
         return Ok(None);
     }
+    let mut record =
+        json!({"message":msg,"owner":owner,"grace":grace,"obligation_id":obligation_id});
+    if matches!(route, Intake::Catchup(_)) {
+        record["work"] = json!(work);
+    }
+    u.record("intake", now, &record.to_string(), true)?;
     u.open_thread(&session, &msg.workspace, &msg.channel, root, created)?;
     // The channel ledger (#108): what this message refers to.
     u.record_links(&msg.workspace, &msg.channel, &session, &msg.text, created)?;
