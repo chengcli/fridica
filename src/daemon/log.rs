@@ -281,6 +281,22 @@ pub(crate) fn describe(post: Post<'_>, names: &Names, kind: &str, p: &Value) -> 
                 ),
             )
         }
+        "jira_watch" => {
+            let r = &p["report"];
+            let sprint = text(&r["sprint"]).rsplit("%20").next().unwrap_or_default();
+            let stalled = r["stalled"].as_array().map_or(0, Vec::len);
+            (
+                if stalled > 0 { "WARNING" } else { "INFO" },
+                "watch",
+                format!(
+                    "sprint {sprint}: {} open, {} in progress, {stalled} newly stalled ({:.1} h/pt){}",
+                    r["open"],
+                    r["in_progress"],
+                    r["hours_per_point"].as_f64().unwrap_or(0.),
+                    if r["done"] == true { "; sprint done, watch ends" } else { "" },
+                ),
+            )
+        }
         "actor_commit" => {
             let d = &p["decision"];
             let mut parts = vec![];

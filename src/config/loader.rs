@@ -173,6 +173,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     if config.jira.enabled || !fields.is_default() {
         fields.validate(config.jira.bot_table.as_ref())?;
     }
+    config.jira.watch.validate()?;
     super::overleaf::validate(&config)?;
     for (enabled, token) in [
         (config.jira.enabled, super::jira::TOKEN_ENV),

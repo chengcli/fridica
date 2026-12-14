@@ -11,6 +11,74 @@ pub struct Settings {
     pub bot_table: Option<BotTable>,
     #[serde(skip_serializing_if = "StoryPoints::is_default")]
     pub story_points: StoryPoints,
+    #[serde(skip_serializing_if = "Watch::is_default")]
+    pub watch: Watch,
+}
+
+/// The board watcher (`crate::watch`): how often it reads a sprint and how
+/// long an issue may sit idle for its story points.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Watch {
+    pub enabled: bool,
+    pub interval_minutes: u32,
+    /// An issue is stalled when idle longer than this multiple of
+    /// points x hours per point.
+    pub factor: f64,
+    /// Hours of wall clock one story point is expected to take.
+    pub hours_per_point: f64,
+    /// Take the rate from the project's finished issues instead, once it
+    /// has `min_samples` of them in the last `calibration_days`.
+    pub learn: bool,
+    /// No issue is stalled before it has been idle this long.
+    pub min_hours: f64,
+    /// For an issue without an estimate.
+    pub default_points: f64,
+    pub calibration_days: u32,
+    pub min_samples: usize,
+}
+
+impl Default for Watch {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_minutes: 30,
+            factor: 3.,
+            hours_per_point: 2.,
+            learn: false,
+            min_hours: 12.,
+            default_points: 3.,
+            calibration_days: 30,
+            min_samples: 5,
+        }
+    }
+}
+
+impl Watch {
+    pub(super) fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    pub(super) fn validate(&self) -> Result<()> {
+        let within =
+            |value: f64, low: f64, high: f64| value.is_finite() && (low..=high).contains(&value);
+        ensure!(
+            (5..=1440).contains(&self.interval_minutes),
+            "jira.watch.interval_minutes must be between 5 and 1440"
+        );
+        ensure!(
+            within(self.factor, 1., 100.)
+                && within(self.hours_per_point, 0.01, 168.)
+                && within(self.min_hours, 0., 720.)
+                && within(self.default_points, 0.5, 100.),
+            "jira.watch needs factor 1-100, hours_per_point 0.01-168, min_hours 0-720 and default_points 0.5-100"
+        );
+        ensure!(
+            (1..=365).contains(&self.calibration_days) && (1..=1000).contains(&self.min_samples),
+            "jira.watch needs calibration_days 1-365 and min_samples 1-1000"
+        );
+        Ok(())
+    }
 }
 
 impl Settings {

@@ -26,4 +26,5 @@ pub mod store {
     pub type Shared = std::sync::Arc<dyn fridica_core::store::Store>;
 }
 pub mod threads;
+pub mod watch;
 pub mod workers;

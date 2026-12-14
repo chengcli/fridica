@@ -624,13 +624,16 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             "instruct" => &["text", "client_id"],
             "notes" => &["data", "expected"],
             "memory" => &["upsert", "retire"],
+            "watch" => &["paused"],
             "pause" => &["reason"],
             _ => &[],
         };
         if !only(body, allowed) {
             return Response::error(400, "unknown_body_field");
         }
-        if !matches!(action, "instruct" | "notes" | "memory") && control(action, body).is_none() {
+        if !matches!(action, "instruct" | "notes" | "memory" | "watch")
+            && control(action, body).is_none()
+        {
             return Response::error(404, "unknown_thread_action");
         }
         let id = id.to_string();
@@ -656,6 +659,7 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             }
             "notes" => self.notes(id, body).await,
             "memory" => self.memory(id, body).await,
+            "watch" => self.watch(id, body).await,
             _ => {
                 let control = match control(action, body) {
                     Some(Ok(control)) => control,
@@ -730,6 +734,28 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             .await;
         match result {
             Ok((errors, ledger)) => Response::ok(json!({"ledger":ledger,"dropped":errors})),
+            Err(error) => operation_error(error),
+        }
+    }
+    /// Pause or resume the Jira board watch of a thread that tracks a sprint.
+    async fn watch(&self, id: String, body: &Value) -> Response {
+        let Some(paused) = body["paused"].as_bool() else {
+            return Response::error(400, "invalid_watch_change");
+        };
+        let result = self
+            .runtime
+            .store()
+            .transact(move |u| {
+                if crate::watch::state(u, &id)?.0.is_none() {
+                    return Ok(None);
+                }
+                crate::watch::set_paused(u, &id, paused)?;
+                Ok(Some(crate::watch::state(u, &id)?.1))
+            })
+            .await;
+        match result {
+            Ok(Some(watch)) => Response::ok(json!({"watch":watch})),
+            Ok(None) => Response::error(409, "thread_tracks_no_sprint"),
             Err(error) => operation_error(error),
         }
     }

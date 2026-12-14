@@ -344,6 +344,8 @@ In Jira, save a filter such as `project = OPS AND statusCategory != Done AND cf[
 
 Each row represents one independently tracked assignment. The bot column contains the originating Fridica instance and executing worker ID; an instance without a verified name appears as “Fridica”. The pull request column holds the PR URL followed by its full live head SHA, such as `https://github.com/acme/science/pull/34 @ <40-character SHA>`. This value contains spaces, so use a short-text field, not a URL field. Without a verified live head, the column holds the URL alone. In a tracked Slack thread, ask Fridica to sync current bot work to Jira. This captures queued jobs, started jobs and their latest progress notes. Subsequent work results go through the same reporting path automatically. Interim Slack notes alone do not trigger Jira writes. The timestamp is the source event time. Older tasks acquire values on their next attributable report. A task shared by multiple workers needs separately tracked assignments to display a row for each.
 
+**Watching the board.** A thread you started that tracks a sprint is watched automatically. Every 30 minutes Fridica reads the sprint with one Jira search and no model call. When an issue in progress has had no Jira activity for far longer than its story points allow, the parent gets a turn and decides whether to update Jira, ask the assignee, ask you, or wait. The watch ends when every issue is done. `fridica watch` lists watches, `fridica watch THREAD --check` reads the board now without changing anything, and `--pause` and `--resume` turn one off and on. Tune it under `[jira.watch]`. [Jira board watcher](docs/jira-watcher.md)
+
 **Upgrading from the local tracker.** Regenerate service units that pass `--with-roles` and remove `state.project_review_interval_seconds` from your config. Open local assignments are not imported into Jira.
 
 ## GitHub links
@@ -401,6 +403,7 @@ With the daemon running, open a second terminal and run `fridica dashboard`. Ope
 | Decide a pending approval | `fridica approvals ID once` (also `session` or `deny`) |
 | Retry a failed parent decision | `fridica threads THREAD_ID retry` |
 | Inspect failed or ambiguous posts | `fridica outbox` |
+| See what the Jira watcher sees | `fridica watch`, `fridica watch THREAD_ID --check` |
 | Search archived threads | `fridica archive search "test failures"` |
 
 The CLI and dashboard reach the daemon over its owner-only Unix socket. Use `fridica --help` for all commands. Local integrations can follow the event feed or drive a thread through the control API. [Events](docs/events.md) · [External drivers](docs/external-driver.md)
