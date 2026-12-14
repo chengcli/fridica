@@ -55,7 +55,3 @@ syn = { version = "2", features = ["full", "visit"] }
 
 [lints.rust]
 unsafe_code = "forbid"
-
-# Until fridica-agent 0.8.1 is published (chengcli/fridica-agent#23).
-[patch.crates-io]
-fridica-agent = { git = "https://github.com/chengcli/fridica-agent", rev = "110a3bbae43b644b69898314d027d2b06afa8960" }
