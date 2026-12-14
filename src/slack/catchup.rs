@@ -22,6 +22,7 @@ pub const MAX_WINDOW: f64 = 7. * 86400.;
 const OVERLAP: f64 = 60.;
 const DAY: f64 = 86400.;
 const PAGES: usize = 10;
+const KNOWN_MARGIN: i64 = 50;
 const CORPUS_LIMIT: usize = 32 * 1024 * 1024;
 
 pub use fridica_slack::history::{History, HistoryFailure, Method, PageRequest};
@@ -63,6 +64,37 @@ impl<H: History> Catchup<H> {
             timeout,
         })
     }
+    /// The messages among `payloads` that the store already holds, as
+    /// (thread, timestamp). One the lookup misses still goes to intake, which
+    /// drops it again.
+    async fn known(&self, payloads: &[Value]) -> Result<BTreeSet<(String, String)>> {
+        let mut read = BTreeMap::<String, i64>::new();
+        for payload in payloads {
+            if self.receiver.scoped(payload) {
+                if let Some(message) = normalize(payload, "catchup") {
+                    *read.entry(message.session_id()).or_default() += 1;
+                }
+            }
+        }
+        if read.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        self.receiver
+            .store
+            .transact(move |u| {
+                let mut known = BTreeSet::new();
+                for (session, count) in read {
+                    // What is kept from this window is among what Slack just
+                    // returned, so the thread's newest rows cover it. The
+                    // margin is for messages deleted in Slack since.
+                    for message in u.thread_messages(&session, count + KNOWN_MARGIN)? {
+                        known.insert((session.clone(), message.ts));
+                    }
+                }
+                Ok(known)
+            })
+            .await
+    }
     /// Keep one service per daemon. Clones serialize passes. `started_at` is the
     /// daemon start, so a new live event cannot hide the pre-start outage window.
     pub async fn run(&self, window: f64, started_at: Option<f64>) -> Result<Progress> {
@@ -79,6 +111,7 @@ impl<H: History> Catchup<H> {
         for channel in &self.receiver.config.slack.channels {
             let start = self.start(channel, window, now, started_at).await?;
             let (payloads, complete, gaps) = self.recent(channel, &start).await?;
+            let known = self.known(&payloads).await?;
             let mut prepared = vec![];
             let mut dropped = vec![];
             let mut first_read = now;
@@ -92,6 +125,12 @@ impl<H: History> Catchup<H> {
                     .parse::<f64>()?;
                 first_read = first_read.min(timestamp);
                 if let Some(message) = normalize(&payload, "catchup") {
+                    // Every pass rereads its overlap, 15 minutes of each
+                    // channel on the periodic one. A message already kept is
+                    // not an arrival: it takes no ID and leaves no event.
+                    if known.contains(&(message.session_id(), message.ts.clone())) {
+                        continue;
+                    }
                     let cutoff = now - DAY;
                     let route = if timestamp >= cutoff {
                         self.receiver.owner_instruction(&message, &payload["event"])

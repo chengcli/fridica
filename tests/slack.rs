@@ -573,6 +573,51 @@ async fn catchup_watermark_and_intake_commit_together() {
 }
 
 #[tokio::test]
+async fn catchup_rereading_a_kept_message_is_not_a_second_arrival() {
+    let h = Harness::new().await;
+    let fake = Arc::new(FakeHistory::default());
+    let first = json!({"user":"UALICE","text":"<@UOWNER> help","ts":"1999999999.1"});
+    let service = Catchup::new(h.receiver.clone(), fake.clone(), Duration::from_secs(1)).unwrap();
+    fake.responses
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({"ok":true,"messages":[first]})));
+    assert_eq!(service.run(3600., None).await.unwrap().added, 1);
+    let intakes = "replay_events WHERE kind='intake'";
+    assert_eq!(h.count(intakes).await, 1);
+    // The next periodic pass reads its overlap again: the same message, its
+    // thread, and one message that is new.
+    let second = json!({"user":"UALICE","text":"more","ts":"1999999999.2"});
+    for messages in [json!([first, second]), json!([first])] {
+        fake.responses
+            .lock()
+            .unwrap()
+            .push_back(Ok(json!({"ok":true,"messages":messages})));
+    }
+    assert_eq!(service.run(900., None).await.unwrap().added, 1);
+    assert_eq!(fake.calls.lock().unwrap().len(), 3);
+    assert_eq!(h.count("messages").await, 2);
+    assert_eq!(h.count("obligations").await, 1);
+    // Only the new message is an arrival, and it took the next ID.
+    assert_eq!(h.count(intakes).await, 2);
+    let ids: String = h
+        .store
+        .call(|c| {
+            Ok(c.query_row(
+                "SELECT group_concat(json_extract(payload_json,'$.obligation_id')) FROM replay_events WHERE kind='intake'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        ids,
+        "obligation-0000000000000001,obligation-0000000000000002"
+    );
+}
+
+#[tokio::test]
 async fn missing_cursor_cannot_certify_completion_and_oversize_is_not_exact_replay() {
     // Deliberate hardening beyond Python _pages: has_more without a cursor
     // indicates an unread range, even though Python calls this complete.
