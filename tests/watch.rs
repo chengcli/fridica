@@ -1,0 +1,379 @@
+use fridica::{
+    attention::{self, Message},
+    config::{loader, Config, LoadContext},
+    core::{delivery::AdapterFuture, store::Store as _, time::ReplayClock},
+    store::Store,
+    watch::{self, Board, Query, Schedule, Watcher},
+};
+use serde_json::{json, Value};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+
+const HOUR: f64 = 3600.;
+/// 2026-12-13T16:14-0500, the `updated` of every row below.
+const UPDATED: f64 = 1_797_196_440.;
+const SPRINT: &str = "https://fridica.atlassian.net/issues/?jql=sprint%20%3D%207";
+const OWNED: &str = "TTEAM:CROOM:100.1";
+const OTHERS: &str = "TTEAM:CROOM:100.2";
+
+fn row(key: &str, category: &str, points: Option<f64>) -> Value {
+    json!({"key":key,"fields":{
+        "summary":format!("Work on {key}"),
+        "issuetype":{"name":"Task"},
+        "status":{"name":category,"statusCategory":{"name":category}},
+        "assignee":{"displayName":"Sihe"},
+        "created":"2026-12-01T09:00-0500",
+        "updated":"2026-12-13T16:14-0500",
+        "customFields":{"Story point estimate":{"id":"customfield_10016","value":points}}}})
+}
+
+#[derive(Default)]
+struct Fake {
+    sprint: Mutex<Vec<Value>>,
+    finished: Mutex<Vec<Value>>,
+    fail: AtomicBool,
+    calls: Mutex<Vec<(String, Vec<Query>)>>,
+}
+impl Board for Fake {
+    fn search<'a>(
+        &'a self,
+        site: &'a str,
+        queries: &'a [Query],
+    ) -> AdapterFuture<'a, anyhow::Result<Vec<Vec<Value>>>> {
+        Box::pin(async move {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((site.to_owned(), queries.to_vec()));
+            anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "Jira search failed");
+            Ok(queries
+                .iter()
+                .map(|q| {
+                    if q.jql.starts_with("sprint = ") {
+                        self.sprint.lock().unwrap().clone()
+                    } else {
+                        self.finished.lock().unwrap().clone()
+                    }
+                })
+                .collect())
+        })
+    }
+}
+
+struct Harness {
+    _dir: tempfile::TempDir,
+    store: Store,
+    clock: Arc<ReplayClock>,
+    board: Arc<Fake>,
+    watcher: Watcher<Fake>,
+    schedule: Schedule,
+}
+impl Harness {
+    async fn new() -> Self {
+        Self::with(|_| {}).await
+    }
+    async fn with(change: impl FnOnce(&mut Config)) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let corpus: Value = serde_json::from_str(include_str!("corpus/placement.json")).unwrap();
+        let mut config: Config = loader::parse(
+            corpus["source"].as_str().unwrap(),
+            &dir.path().join("config.toml"),
+            &LoadContext {
+                home: dir.path().into(),
+                uid: 1,
+                runtime_dir: None,
+                protected: vec![],
+            },
+        )
+        .unwrap();
+        config.jira.enabled = true;
+        change(&mut config);
+        let store = Store::open(dir.path().join("db")).await.unwrap();
+        let clock = Arc::new(ReplayClock::new(UPDATED + 40. * HOUR));
+        let board = Arc::new(Fake::default());
+        let watcher = Watcher {
+            config: Arc::new(config),
+            store: Arc::new(store.clone()),
+            clock: clock.clone(),
+            board: board.clone(),
+        };
+        let h = Self {
+            _dir: dir,
+            store,
+            clock,
+            board,
+            watcher,
+            schedule: Schedule::default(),
+        };
+        // One thread the owner started and one somebody else did; both
+        // track the sprint.
+        for (n, sender) in [(1, "UOWNER"), (2, "UALICE")] {
+            attention::intake(
+                &h.store,
+                Message {
+                    files: vec![],
+                    event_id: format!("e{n}"),
+                    workspace: "TTEAM".into(),
+                    channel: "CROOM".into(),
+                    ts: format!("100.{n}"),
+                    thread_ts: None,
+                    sender: sender.into(),
+                    text: "Campaign".into(),
+                    source: "socket".into(),
+                    meta: None,
+                    attachments: vec![],
+                },
+                "UOWNER".into(),
+                20.,
+                900.,
+                format!("o{n}"),
+            )
+            .await
+            .unwrap();
+            let session = format!("TTEAM:CROOM:100.{n}");
+            h.store
+                .transact(move |u| {
+                    u.patch_context(&session, &json!({"jira_sprint":SPRINT}).to_string())
+                })
+                .await
+                .unwrap();
+        }
+        h
+    }
+    async fn pass(&mut self) -> Vec<(String, watch::Report)> {
+        self.watcher.pass(&mut self.schedule).await.unwrap()
+    }
+    fn later(&self, hours: f64) {
+        use fridica::core::time::Clock;
+        self.clock.set(self.clock.now() + hours * HOUR);
+    }
+    fn polls(&self) -> usize {
+        self.board.calls.lock().unwrap().len()
+    }
+    async fn scalar(&self, sql: &str) -> String {
+        let sql = sql.to_owned();
+        self.store
+            .call(move |c| Ok(c.query_row(&sql, [], |r| r.get(0))?))
+            .await
+            .unwrap()
+    }
+    async fn state(&self) -> Value {
+        serde_json::from_str(
+            &self
+                .scalar(&format!(
+                    "SELECT json_extract(context_json,'$.jira_watch') FROM threads WHERE id='{OWNED}'"
+                ))
+                .await,
+        )
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![
+        row("PM-1", "In Progress", Some(5.)),
+        row("PM-2", "To Do", Some(1.)),
+    ];
+    // 5 points at the configured 2 h a point and factor 3 allow 30 h; the
+    // issue has been idle for 40.
+    let reports = h.pass().await;
+    assert_eq!(reports.len(), 1, "only the owner's thread is watched");
+    let (session, report) = &reports[0];
+    assert_eq!(session, OWNED);
+    assert_eq!(
+        (report.open, report.in_progress, report.done),
+        (2, 1, false)
+    );
+    assert_eq!((report.hours_per_point, report.samples), (2., 0));
+    assert_eq!(report.stalled.len(), 1);
+    assert_eq!(report.stalled[0].key, "PM-1");
+    {
+        let calls = h.board.calls.lock().unwrap();
+        let (site, queries) = &calls[0];
+        assert_eq!(site, "https://fridica.atlassian.net");
+        assert_eq!(queries.len(), 1, "the configured rate needs no history");
+        assert_eq!(queries[0].jql, "sprint = 7");
+    }
+    // One ask in the owner's thread, due now, so the parent gets a turn.
+    assert_eq!(
+        h.scalar("SELECT session_id||'|'||kind||'|'||state FROM obligations")
+            .await,
+        format!("{OWNED}|ask|open")
+    );
+    let summary = h.scalar("SELECT summary FROM obligations").await;
+    assert!(
+        summary.contains("PM-1 (In Progress, 5 pts, Sihe) idle 40 h, allowance 30 h"),
+        "{summary}"
+    );
+    let source: Value =
+        serde_json::from_str(&h.scalar("SELECT source_json FROM obligations").await).unwrap();
+    assert_eq!(source["kind"], "jira_watch");
+    assert_eq!(
+        source["issues"][0]["url"],
+        "https://fridica.atlassian.net/browse/PM-1"
+    );
+    use fridica::core::time::Clock;
+    let now = h.clock.now();
+    assert_eq!(
+        h.store.transact(move |u| u.queue_due(now)).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        h.scalar("SELECT kind||'|'||ref FROM thread_inbox WHERE kind='obligation_due'")
+            .await,
+        format!("obligation_due|watch:{OWNED}:{}", (now * 1000.) as i64)
+    );
+    let state = h.state().await;
+    assert_eq!(
+        state["alerted"],
+        json!([{"key":"PM-1","updated":"2026-12-13T16:14-0500","reports":1}])
+    );
+    assert_eq!((&state["open"], &state["stalled"]), (&json!(2), &json!(1)));
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM replay_events WHERE kind='jira_watch'")
+            .await,
+        "1"
+    );
+
+    // Not due again for half an hour.
+    h.later(0.25);
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 1);
+    // The next poll does not report the same stretch.
+    h.later(0.5);
+    let reports = h.pass().await;
+    assert!(reports[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM obligations")
+            .await,
+        "1"
+    );
+    // A further allowance later it is reported again.
+    h.later(21.);
+    let reports = h.pass().await;
+    assert_eq!(reports[0].1.stalled[0].report, 2);
+    assert_eq!(
+        h.scalar("SELECT group_concat(state) FROM obligations")
+            .await,
+        "open,open"
+    );
+    // Activity on the issue withdraws the reports nobody acted on.
+    let mut moved = row("PM-1", "In Progress", Some(5.));
+    moved["fields"]["updated"] = json!("2026-12-16T06:00-0500");
+    *h.board.sprint.lock().unwrap() = vec![moved];
+    h.later(0.75);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT group_concat(state) FROM obligations")
+            .await,
+        "declined,declined"
+    );
+    let state = h.state().await;
+    assert_eq!(
+        (&state["asks"], &state["alerted"]),
+        (&json!([]), &json!([]))
+    );
+}
+
+#[tokio::test]
+async fn a_watch_goes_down_when_paused_or_done_and_backs_off_a_failing_board() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", Some(5.))];
+
+    // Paused: nothing is read. Resumed: it is.
+    h.store
+        .transact(|u| watch::set_paused(u, OWNED, true))
+        .await
+        .unwrap();
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 0);
+    h.store
+        .transact(|u| watch::set_paused(u, OWNED, false))
+        .await
+        .unwrap();
+
+    // A failing board opens nothing, is noted once and is retried later.
+    h.board.fail.store(true, Ordering::SeqCst);
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 1);
+    assert_eq!(h.state().await["last_error"], "Jira search failed");
+    h.later(0.75);
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 1, "one interval is not enough after a failure");
+    h.later(0.5);
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 2);
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM health_events WHERE kind='jira_watch_failed'")
+            .await,
+        "1"
+    );
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM obligations")
+            .await,
+        "0"
+    );
+
+    // Recovered, with every issue done: the watch ends.
+    h.board.fail.store(false, Ordering::SeqCst);
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "Done", Some(5.))];
+    h.later(3.);
+    let reports = h.pass().await;
+    assert!(reports[0].1.done && reports[0].1.stalled.is_empty());
+    let state = h.state().await;
+    assert_eq!(state["done"], true);
+    assert!(state["last_error"].is_null());
+    h.later(1.);
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 3);
+    // A thread that stops tracking the sprint is no longer watched either.
+    h.store
+        .transact(|u| watch::set_paused(u, OWNED, false))
+        .await
+        .unwrap();
+    h.store
+        .transact(|u| u.patch_context(OTHERS, &json!({"jira_sprint":null}).to_string()))
+        .await
+        .unwrap();
+    h.later(1.);
+    assert_eq!(h.pass().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
+    let mut h = Harness::with(|config| config.jira.watch.learn = true).await;
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", Some(5.))];
+    // Five finished issues of one point that each took ten hours.
+    *h.board.finished.lock().unwrap() = (10..15)
+        .map(|n| {
+            let mut done = row(&format!("PM-{n}"), "Done", Some(1.));
+            done["fields"]["resolutiondate"] = json!("2026-12-01T19:00:00.000-0500");
+            done
+        })
+        .collect();
+    // At 10 h a point, 5 points allow 150 h: 40 h idle is not a stall.
+    let reports = h.pass().await;
+    let report = &reports[0].1;
+    assert_eq!((report.hours_per_point, report.samples), (10., 5));
+    assert!(report.stalled.is_empty());
+    {
+        let calls = h.board.calls.lock().unwrap();
+        let queries = &calls[0].1;
+        assert_eq!(queries.len(), 2, "the sprint and the finished issues");
+        assert!(queries[1]
+            .jql
+            .starts_with("project = CANOE AND statusCategory = Done AND resolved >= -30d"));
+        assert_eq!(queries[1].view, Some("evidence"));
+    }
+    // The rate is kept for a day.
+    h.later(0.75);
+    h.pass().await;
+    assert_eq!(h.board.calls.lock().unwrap()[1].1.len(), 1);
+    h.later(24.);
+    h.pass().await;
+    assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 2);
+}

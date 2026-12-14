@@ -96,6 +96,28 @@ pub enum Commands {
         #[command(flatten)]
         connection: Connection,
     },
+    /// List the Jira board watches, or pause, resume or check one.
+    ///
+    /// A thread you started that tracks a Jira sprint is watched: the daemon
+    /// reads the sprint on a timer and wakes the parent when an issue in
+    /// progress has had no Jira activity for far longer than its story
+    /// points allow. A watch ends by itself when every issue is done.
+    Watch {
+        /// Thread as `#channel:TS` (shown as `name`) or its full ID.
+        id: Option<String>,
+        /// Stop reading this thread's sprint until `--resume`.
+        #[arg(long, requires = "id", conflicts_with_all = ["resume", "check"])]
+        pause: bool,
+        /// Watch again; also restarts a watch that ended.
+        #[arg(long, requires = "id", conflicts_with = "check")]
+        resume: bool,
+        /// Read the sprint now and print what the watcher sees. Changes
+        /// nothing and opens nothing.
+        #[arg(long, requires = "id")]
+        check: bool,
+        #[command(flatten)]
+        connection: Connection,
+    },
     /// Show a thread's pinned memory, or change its ledger.
     ///
     /// The charter (the root post and the starter's follow-ups) is read from
@@ -391,6 +413,49 @@ impl Commands {
                 (None, None) => (connection, "GET", "/threads".into(), None),
                 _ => bail!("thread action requires an identifier"),
             },
+            Self::Watch {
+                id,
+                pause,
+                resume,
+                check,
+                connection,
+            } => {
+                let Some(id) = id else {
+                    let threads = connection
+                        .client()?
+                        .request("GET", "/threads", None)
+                        .await?;
+                    return Ok(threads
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| t["context"]["jira_sprint"].is_string())
+                        .map(|t| {
+                            json!({"id":t["id"],"name":t["name"],"control":t["control"],
+                            "sprint":t["context"]["jira_sprint"],"watch":t["context"]["jira_watch"]})
+                        })
+                        .collect());
+                };
+                let route = format!("/threads/{}", thread(&id)?);
+                if pause || resume {
+                    (
+                        connection,
+                        "POST",
+                        format!("{route}/watch"),
+                        Some(json!({"paused":pause})),
+                    )
+                } else {
+                    let config = connection.config.clone();
+                    let value = connection.client()?.request("GET", &route, None).await?;
+                    let context = &value["session"]["context"];
+                    if !check {
+                        return Ok(
+                            json!({"sprint":context["jira_sprint"],"watch":context["jira_watch"]}),
+                        );
+                    }
+                    return crate::watch::check_now(config, context).await;
+                }
+            }
             Self::Memory {
                 id,
                 set,

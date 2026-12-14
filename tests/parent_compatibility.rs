@@ -903,3 +903,112 @@ async fn waiting_worker_result_addresses_the_owner_who_requested_the_work() {
         "<@UOWNER> Which option should I use?"
     );
 }
+
+/// The Jira board watcher has no model: it opens an ask outside any turn.
+/// That ask must reach the parent as a turn that carries the finding.
+#[tokio::test]
+async fn a_board_watcher_report_gives_the_parent_a_turn_with_the_finding() {
+    struct OneIssue;
+    impl fridica::watch::Board for OneIssue {
+        fn search<'a>(
+            &'a self,
+            _: &'a str,
+            queries: &'a [fridica::watch::Query],
+        ) -> AdapterFuture<'a, anyhow::Result<Vec<Vec<Value>>>> {
+            Box::pin(async move {
+                Ok(queries
+                    .iter()
+                    .map(|q| {
+                        if !q.jql.starts_with("sprint = 7") {
+                            return vec![];
+                        }
+                        vec![json!({"key":"PM-1","fields":{"summary":"Port the solver",
+                            "issuetype":{"name":"Task"},
+                            "status":{"name":"In Progress","statusCategory":{"name":"In Progress"}},
+                            "assignee":{"displayName":"Alice"},
+                            "created":"2026-12-01T09:00-0500","updated":"2026-12-13T16:14-0500",
+                            "customFields":{"Story point estimate":{"id":"customfield_10016","value":5}}}})]
+                    })
+                    .collect())
+            })
+        }
+    }
+    let f = Fixture::new(vec![
+        Ok(json!({"reply":null})),
+        Ok(json!({"reply":{"text":"<@UALICE> is PM-1 still moving?","status":"complete"}})),
+    ])
+    .await;
+    // A campaign the owner started, tracked in sprint 7.
+    attention::intake(
+        &f.store,
+        Message {
+            event_id: "root".into(),
+            workspace: "TTEAM".into(),
+            channel: "CROOM".into(),
+            ts: "100.1".into(),
+            thread_ts: None,
+            sender: "UOWNER".into(),
+            text: "Port the solver. Alice owns it.".into(),
+            files: vec![],
+            source: "socket".into(),
+            meta: None,
+            attachments: vec![],
+        },
+        "UOWNER".into(),
+        10.,
+        900.,
+        "o-root".into(),
+    )
+    .await
+    .unwrap();
+    {
+        use fridica::core::store::Store as _;
+        f.store
+            .transact(|u| {
+                u.patch_context(
+                    SESSION,
+                    r#"{"jira_sprint":"https://fridica.atlassian.net/issues/?jql=sprint%20%3D%207"}"#,
+                )
+            })
+            .await
+            .unwrap();
+    }
+    // 40 hours after the issue last changed; 5 points allow 30.
+    let now = 1_797_196_440. + 40. * 3600.;
+    f.clock.set(now);
+    let watcher = fridica::watch::Watcher {
+        config: f.config.clone(),
+        store: Arc::new(f.store.clone()),
+        clock: f.clock.clone(),
+        board: Arc::new(OneIssue),
+    };
+    let reports = watcher.pass(&mut Default::default()).await.unwrap();
+    assert_eq!(reports[0].1.stalled[0].key, "PM-1");
+    assert_eq!(attention::sweep(&f.store, now).await.unwrap(), 1);
+    for _ in 0..4 {
+        f.actor().step(SESSION.into()).await.unwrap();
+    }
+    {
+        let calls = f.parent.calls.lock().unwrap();
+        let call = calls
+            .iter()
+            .find(|c| c.trigger["kind"] == "obligation_due")
+            .expect("the report gave the parent no turn");
+        let ask = call
+            .obligations
+            .iter()
+            .find(|o| o["id"] == call.trigger["ref"])
+            .unwrap();
+        assert_eq!(ask["source"]["kind"], "jira_watch");
+        assert_eq!(ask["source"]["issues"][0]["key"], "PM-1");
+        assert_eq!(
+            ask["source"]["issues"][0]["url"],
+            "https://fridica.atlassian.net/browse/PM-1"
+        );
+        assert!(ask["summary"].as_str().unwrap().contains("PM-1"));
+    }
+    assert_eq!(
+        f.scalar("SELECT text FROM outbox WHERE kind='reply'").await,
+        "<@UALICE> is PM-1 still moving?"
+    );
+}
