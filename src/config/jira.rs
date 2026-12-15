@@ -43,7 +43,7 @@ impl Default for Watch {
         Self {
             enabled: true,
             interval_minutes: 30,
-            factor: 3.,
+            factor: 2.,
             hours_per_point: 2.,
             learn: false,
             min_hours: 12.,
