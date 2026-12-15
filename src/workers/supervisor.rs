@@ -1077,16 +1077,21 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         }
         let now = t.clock.now();
         let role = t.record.role.clone();
-        let fields = (t.config.jira.enabled && !is_tracking(&t.job))
-            .then(|| t.config.jira.story_points.clone());
+        let forecast = !is_tracking(&t.job);
+        let fields =
+            (t.config.jira.enabled && forecast).then(|| t.config.jira.story_points.clone());
         let session_id = t.job.session_id.clone();
         let (estimate, target) = t
             .store
             .transact(move |u| {
-                let mut estimate = None;
+                // Capture a pre-work baseline for Slack participants without Jira too.
+                let estimate = if forecast {
+                    super::story_points::estimates(&u.all_jobs(64)?).remove(&role)
+                } else {
+                    None
+                };
                 let mut target = None;
                 if let Some(fields) = fields {
-                    estimate = super::story_points::estimates(&u.all_jobs(64)?).remove(&role);
                     if let Some(thread) = u.thread(&session_id)? {
                         let context: serde_json::Value =
                             serde_json::from_str(&thread.context_json)?;

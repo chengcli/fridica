@@ -96,11 +96,15 @@ pub fn matches_scope(web: &WebClient, config: &Config) -> bool {
 }
 /// Fridica's message metadata, so its own posts are recognized on intake.
 pub fn metadata(meta: &Value) -> Value {
-    json!({"event_type":"fridica_message","event_payload":{
+    let mut event = json!({"event_type":"fridica_message","event_payload":{
         "v":meta["v"].as_u64().unwrap_or(2),"owner":meta["owner"].as_str().unwrap_or(""),
         "session":meta["session"].as_str().unwrap_or(""),"task_id":meta["session"].as_str().unwrap_or(""),
         "turn":meta["turn"].as_u64().unwrap_or(0),"status":meta["status"].as_str().unwrap_or(""),
-        "kind":meta["kind"].as_str().unwrap_or("reply"),"worker":meta["worker"].as_str().unwrap_or("")}})
+        "kind":meta["kind"].as_str().unwrap_or("reply"),"worker":meta["worker"].as_str().unwrap_or("")}});
+    if let Some(rows) = meta["workload"].as_str() {
+        event["event_payload"]["workload"] = rows.into();
+    }
+    event
 }
 /// Posts only into the thread its session names, in a scoped channel.
 async fn deliver(web: &WebClient, claim: ClaimedPost) -> Result<String, Failure> {

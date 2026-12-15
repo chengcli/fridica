@@ -143,6 +143,17 @@ pub(super) fn attach_reports(
     ) {
         return Ok(());
     }
+    if request.trigger["kind"] == "message"
+        && matches_target(&fields.site, &fields.project, context)
+    {
+        if let Some(reports) = super::workload::peer_reports(
+            &request.trigger["message"],
+            session,
+            &config.owner.slack_user,
+        ) {
+            request.session["jira_peer_reports"] = reports;
+        }
+    }
     if let Some(fields) = points {
         request.session["jira_story_points"] =
             json!({"fields":fields,"by_role":story_points::estimates(&u.all_jobs(64)?)});
