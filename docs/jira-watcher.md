@@ -1,0 +1,126 @@
+# Jira board watcher
+
+Fridica tracks a campaign as a Jira sprint, but between Slack messages nobody
+looks at the board. The watcher does: it reads each tracked sprint on a timer
+and, when an issue in progress has had no Jira activity for far longer than
+its story points allow, wakes the parent agent, which decides what to do.
+
+The watcher has no model in it. One poll is one Jira search, so it costs
+almost nothing to leave running.
+
+## What is watched
+
+A watch is derived from thread state. Nothing creates or deletes one.
+
+A thread is watched when all of these hold:
+
+- it is active and you wrote its root post (only the starter's Fridica writes
+  Jira for a thread, so only it watches);
+- its context has a `Jira sprint:` link, on the site in `[jira.story_points]`;
+- the watch is not paused and the sprint still has open issues.
+
+Binding a sprint brings a watch up at the next tick (within a minute).
+Closing or archiving the thread, pausing, or finishing the sprint takes it
+down. Restarting the daemon needs no recovery: the first tick polls every
+watch once.
+
+## One poll
+
+1. **Read the sprint**: `sprint = <id>`, with status, assignee, type, update
+   time and the estimate field.
+2. **Take the rate**: hours of wall clock per story point. It is the
+   configured `hours_per_point` (2 by default). With `learn = true` it is
+   instead learned once a day for each project: the median over issues
+   finished in the last `calibration_days` of (resolved − started) / points,
+   where started is the Start date, else the creation time. With fewer than
+   `min_samples` finished issues the configured value is used. A learned
+   rate is kept between 0.25 and 48 hours a point.
+3. **Judge** each issue whose status category is In Progress. Epics are
+   skipped: their activity is their children's.
+   - allowance = max(`min_hours`, `factor` × points × rate). An issue with no
+     estimate counts as `default_points`.
+   - idle = now − Jira's `updated` time. A comment, transition or edit all
+     count as activity.
+   - It is stalled when idle exceeds the allowance. It is reported once, and
+     again each time a further full allowance passes with no activity.
+4. **Tell the parent**: one ask in the thread per poll that found something,
+   due at once, with `source.kind = "jira_watch"` and, for each issue, its
+   key, link, status, assignee, points, idle hours and allowance. It shows in
+   `fridica obligations` like any other ask.
+5. **Withdraw** reports nobody acted on once no issue is stalled any more:
+   they are declined with the reason that the issues have moved.
+6. **End** when every issue in the sprint is done.
+
+A Jira error opens nothing. The watch backs off (the interval doubles, up to
+6 hours) and one `jira_watch_failed` health note is written for the streak.
+
+## What the parent does
+
+The parent gets an ordinary turn for the due ask. Its prompt says a stall
+report is a reason to look, not proof: it checks the thread, worker results
+and GitHub evidence it already has, then updates Jira through a worker, asks
+the assignee or the owner in the thread, defers the ask, or declines it. It
+never changes a Jira status on the report alone.
+
+## State
+
+Everything the watcher keeps is `jira_watch` in the thread's context:
+
+| Field | Meaning |
+| --- | --- |
+| `sprint` | The sprint this state belongs to |
+| `last_poll`, `last_error` | When it last read the board, and the failure if it failed |
+| `hours_per_point`, `samples` | The rate in use and how many finished issues it came from |
+| `open`, `in_progress`, `stalled` | Counts at the last poll |
+| `alerted` | For each stalled issue: the `updated` time reported and how many reports |
+| `asks` | The reports it opened that may still be waiting |
+| `paused`, `done` | Set by `--pause`, and when the sprint finished |
+
+Losing it costs at most one repeated report.
+
+## Controls
+
+| Task | Command |
+| --- | --- |
+| List watches | `fridica watch` |
+| Show one | `fridica watch THREAD` |
+| Pause or resume | `fridica watch THREAD --pause`, `--resume` |
+| Read the board now, changing nothing | `fridica watch THREAD --check` |
+
+`--check` runs in the CLI with your Jira credential, not in the daemon. It
+prints the counts, the rate, what would be reported, and every watched issue
+with its idle hours and allowance, nearest its allowance first. Use it to see
+whether `factor` suits a board before relying on the watch.
+
+`--resume` also restarts a watch that ended. The control API route is
+`POST /threads/<id>/watch` with `{"paused": true|false}`.
+
+## Settings
+
+```toml
+[jira.watch]
+enabled = true
+interval_minutes = 30
+factor = 3.0           # stalled when idle > factor x points x hours per point
+hours_per_point = 2.0
+learn = false          # true: take hours per point from finished issues
+min_hours = 12.0       # never stalled before this
+default_points = 3.0   # for an issue without an estimate
+calibration_days = 30  # with learn: how far back finished issues count
+min_samples = 5        # with learn: fewer than this, hours_per_point is used
+```
+
+With the defaults an issue is reported after max(12, 6 × points) hours with
+no Jira activity: 12 hours for 1 or 2 points, 18 for 3, 30 for 5, 48 for 8.
+
+## Limits
+
+- Progress means Jira activity. Work that shows only on GitHub looks idle,
+  which is why the parent checks before it asks anyone.
+- Fridica's own tracking comments reset an issue's idle clock.
+- Idle time is wall-clock: nights and weekends count. `min_hours` keeps a
+  small issue from being reported overnight.
+- Story points in a Fridica project measure agent workload (one point is
+  10,000 normalized tokens), not hours. `hours_per_point` is what turns them
+  into a time allowance. A learned rate reflects how long issues stay open
+  on the board, which can be much longer: 16 hours a point on one project.

@@ -13,7 +13,7 @@ fn level(name: &str) -> usize {
         "config" => 1,
         "store" | "secrets" => 2,
         "exec" | "workers" | "machines" | "github" | "alphaxiv" | "overleaf" | "research" => 3,
-        "attention" | "threads" | "parent" | "slack" | "lark" | "approvals" => 4,
+        "attention" | "threads" | "parent" | "slack" | "lark" | "approvals" | "watch" => 4,
         "cli" | "control" | "daemon" | "dashboard" | "doctor" | "mcp" | "bin" => 5,
         _ => panic!("unclassified architecture module: {name}"),
     }

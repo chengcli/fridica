@@ -9,7 +9,7 @@ use std::{
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
 };
-#[derive(Args)]
+#[derive(Args, Clone)]
 pub struct Connection {
     #[arg(long, conflicts_with = "socket")]
     config: Option<PathBuf>,
@@ -22,7 +22,7 @@ pub struct Connection {
     capability_file: Option<PathBuf>,
 }
 impl Connection {
-    fn client(self) -> Result<Client> {
+    pub(super) fn client(self) -> Result<Client> {
         let socket = match self.socket {
             Some(path) => path,
             None => {
@@ -93,6 +93,57 @@ pub enum Commands {
         /// For `driver`: who drives the thread.
         #[arg(value_parser=["external","parent"], requires="action")]
         driver: Option<String>,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// List the Jira board watches, or pause, resume or check one.
+    ///
+    /// A thread you started that tracks a Jira sprint is watched: the daemon
+    /// reads the sprint on a timer and wakes the parent when an issue in
+    /// progress has had no Jira activity for far longer than its story
+    /// points allow. A watch ends by itself when every issue is done.
+    Watch {
+        /// Thread as `#channel:TS` (shown as `name`) or its full ID.
+        id: Option<String>,
+        /// Stop reading this thread's sprint until `--resume`.
+        #[arg(long, requires = "id", conflicts_with_all = ["resume", "check"])]
+        pause: bool,
+        /// Watch again; also restarts a watch that ended.
+        #[arg(long, requires = "id", conflicts_with = "check")]
+        resume: bool,
+        /// Read the sprint now and print what the watcher sees. Changes
+        /// nothing and opens nothing.
+        #[arg(long, requires = "id")]
+        check: bool,
+        #[command(flatten)]
+        connection: Connection,
+    },
+    /// Show a thread's pinned memory, or change its ledger.
+    ///
+    /// The charter (the root post and the starter's follow-ups) is read from
+    /// the thread's messages. The ledger keeps standing requests, owner
+    /// rulings and commitments until they are retired.
+    Memory {
+        /// Thread as `#channel:TS` (shown as `name`) or its full ID.
+        id: String,
+        /// Record or update a ledger entry with this key.
+        #[arg(long, requires = "text")]
+        set: Option<String>,
+        /// The entry's text, for `--set`.
+        #[arg(long)]
+        text: Option<String>,
+        /// The entry's kind, for `--set`.
+        #[arg(long, value_parser=["request","ruling","commitment"], default_value="request")]
+        kind: String,
+        /// Mark the `--set` entry done.
+        #[arg(long)]
+        done: bool,
+        /// Issue keys, PR numbers or links for `--set` (repeatable).
+        #[arg(long = "ref")]
+        refs: Vec<String>,
+        /// Retire an entry by key (repeatable).
+        #[arg(long)]
+        retire: Vec<String>,
         #[command(flatten)]
         connection: Connection,
     },
@@ -315,7 +366,7 @@ fn save(file: &Value, dir: &std::path::Path) -> Result<Value> {
 fn thread(value: &str) -> Result<&str> {
     segment(value.trim_start_matches('#'))
 }
-fn segment(value: &str) -> Result<&str> {
+pub(super) fn segment(value: &str) -> Result<&str> {
     if value.is_empty()
         || value == "."
         || value == ".."
@@ -362,6 +413,78 @@ impl Commands {
                 (None, None) => (connection, "GET", "/threads".into(), None),
                 _ => bail!("thread action requires an identifier"),
             },
+            Self::Watch {
+                id,
+                pause,
+                resume,
+                check,
+                connection,
+            } => {
+                let Some(id) = id else {
+                    let threads = connection
+                        .client()?
+                        .request("GET", "/threads", None)
+                        .await?;
+                    return Ok(threads
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|t| t["context"]["jira_sprint"].is_string())
+                        .map(|t| {
+                            json!({"id":t["id"],"name":t["name"],"control":t["control"],
+                            "sprint":t["context"]["jira_sprint"],"watch":t["context"]["jira_watch"]})
+                        })
+                        .collect());
+                };
+                let route = format!("/threads/{}", thread(&id)?);
+                if pause || resume {
+                    (
+                        connection,
+                        "POST",
+                        format!("{route}/watch"),
+                        Some(json!({"paused":pause})),
+                    )
+                } else {
+                    let config = connection.config.clone();
+                    let value = connection.client()?.request("GET", &route, None).await?;
+                    let context = &value["session"]["context"];
+                    if !check {
+                        return Ok(
+                            json!({"sprint":context["jira_sprint"],"watch":context["jira_watch"]}),
+                        );
+                    }
+                    return crate::watch::check_now(config, context).await;
+                }
+            }
+            Self::Memory {
+                id,
+                set,
+                text,
+                kind,
+                done,
+                refs,
+                retire,
+                connection,
+            } => {
+                let route = format!("/threads/{}", thread(&id)?);
+                if set.is_none() && retire.is_empty() {
+                    let value = connection.client()?.request("GET", &route, None).await?;
+                    return Ok(value["memory"].clone());
+                }
+                let upsert: Vec<Value> = set
+                    .map(|key| {
+                        json!({"key":key,"kind":kind,"text":text.unwrap_or_default(),
+                        "status":if done {"done"} else {"open"},"refs":refs})
+                    })
+                    .into_iter()
+                    .collect();
+                (
+                    connection,
+                    "POST",
+                    format!("{route}/memory"),
+                    Some(json!({"upsert":upsert,"retire":retire})),
+                )
+            }
             Self::Workers {
                 id,
                 action,

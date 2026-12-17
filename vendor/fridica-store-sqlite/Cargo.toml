@@ -13,7 +13,7 @@
 edition = "2021"
 rust-version = "1.88"
 name = "fridica-store-sqlite"
-version = "0.4.0"
+version = "0.5.0"
 build = false
 autolib = false
 autobins = false
@@ -64,7 +64,7 @@ version = "0.4"
 features = ["serde"]
 
 [dependencies.fridica-core]
-version = "0.6.0"
+version = "0.7.0"
 
 [dependencies.fs2]
 version = "0.4"
@@ -107,7 +107,7 @@ features = [
 ]
 
 [dev-dependencies.fridica-core]
-version = "0.6.0"
+version = "0.7.0"
 features = ["conformance"]
 
 [dev-dependencies.tempfile]

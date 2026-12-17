@@ -175,6 +175,17 @@ pub(crate) fn intake_tx(
         return Ok(None);
     }
     let inbox = u.queue_message(&session, &msg.event_id, now)?;
+    // The owner's own root post is only observed as a message, but an
+    // explicit request in it (such as Jira tracking) is the owner's: one
+    // charter turn reads it once the owner's follow-up posts have landed.
+    let is_root = msg.thread_ts.as_ref().is_none_or(|t| t == &msg.ts);
+    // A `!f` root is an instruction attempt: taken as one, or reported as
+    // dropped; it is never also read as a charter.
+    if is_root && msg.sender == owner && msg.meta.is_none() && msg.instruction_body().is_none() {
+        let posted: f64 = msg.ts.parse().unwrap_or(now);
+        let due = (posted + crate::threads::memory::CHARTER_DELAY).max(now);
+        u.queue_charter(&session, &msg.event_id, due, now)?;
+    }
     if mentioned && msg.sender != owner {
         u.open_mention(&Mention {
             id: obligation_id.into(),

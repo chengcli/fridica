@@ -78,14 +78,9 @@ pub fn init_with(path: &Path, starter: impl FnOnce() -> String) -> Result<()> {
     create(path, &starter(), false)
 }
 /// Section, standard worker environment variable and dedicated Fridica keyring entry.
-pub(crate) const MCP_TOKENS: [(&str, &str, &str); 6] = [
+pub(crate) const MCP_TOKENS: [(&str, &str, &str); 5] = [
     ("github.mcp", "GH_TOKEN", "fridica/github/mcp-token"),
-    ("jira", "ATLASSIAN_MCP_TOKEN", "fridica/jira/token"),
-    (
-        "jira",
-        "ATLASSIAN_MCP_READ_TOKEN",
-        "fridica/jira/read-token",
-    ),
+    ("jira", super::jira::TOKEN_ENV, super::jira::TOKEN_ENTRY),
     ("alphaxiv", "ALPHAXIV_TOKEN", "fridica/alphaxiv/token"),
     ("scix", "ADS_TOKEN", "fridica/ads/token"),
     (
@@ -291,6 +286,21 @@ mod credential_tests {
         assert_eq!(doc["alphaxiv"]["enabled"].as_bool(), Some(false));
         assert_eq!(doc["github"]["mcp"]["enabled"].as_bool(), Some(false));
         assert!(starter_with(&[], |_| false, || true).contains("[github.mcp]\nenabled = true"));
+    }
+
+    #[test]
+    fn jira_starter_uses_only_the_single_api_token_or_keyring_entry() {
+        let enabled = "[jira]\nenabled = true";
+        assert!(starter_with(&[], |key| key == "JIRA_API_TOKEN", || false).contains(enabled));
+        assert!(
+            starter_with(&["fridica/jira/token".into()], |_| false, || false).contains(enabled)
+        );
+        assert!(!starter_with(
+            &["fridica/jira/read-token".into()],
+            |key| key.starts_with("ATLASSIAN_"),
+            || false
+        )
+        .contains(enabled));
     }
 
     #[test]

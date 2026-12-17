@@ -47,10 +47,13 @@ pub fn build(
             instructions.push_str(include_str!("../../assets/prompts/jira-bot-table.md"));
         }
     }
-    let (mut history, trigger) = super::context::prepare(
+    // The thread's pinned memory goes first, so a long thread keeps its
+    // root post and ledger; the history window takes what remains.
+    let (mut history, trigger, memory) = fridica_core::parent::context::prepare_pinned(
         &request.history,
         &request.trigger,
         config.parent.context_chars,
+        fridica_core::memory::Pinned::from_session(&request.session),
     );
     if request.call == "triage" && history.len() > 15 {
         history.drain(..history.len() - 15);
@@ -60,6 +63,7 @@ pub fn build(
     // Retained in persisted snapshots for compatibility, not an active parent input.
     if let Some(session) = session.as_object_mut() {
         session.remove("debriefed_turn");
+        session.remove("memory");
     }
     let channel = session
         .as_object_mut()
@@ -68,7 +72,7 @@ pub fn build(
         .as_object_mut()
         .and_then(|s| s.remove("linked_threads"));
     let mut data = json!({"now":request.session["now"],"owner_id":config.administrator(),"bot_id":config.lark.as_ref().map(|s| &s.bot_open_id),"profile":config.owner.profile,
-        "session":session,"trigger":trigger,"history":history,"obligations":request.obligations,"linked":request.linked,
+        "memory":memory.to_value(),"session":session,"trigger":trigger,"history":history,"obligations":request.obligations,"linked":request.linked,
         "machines":request.session["machines"],"workers":request.session["work"]["workers"],
         "delegation_allowed":request.session["channel"].as_str().is_some_and(|c|config.slack.may_delegate(c)) && request.session["driver"]!="external",
         "limits":{"reply_chars":config.limits.reply_chars,"max_delegations":config.limits.max_delegations_per_turn,"max_workers":config.limits.max_workers_per_thread},

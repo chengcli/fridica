@@ -1380,3 +1380,93 @@ async fn overleaf_dispatch_uses_only_the_target_from_this_thread() {
     .await
     .starts_with(&format!("Thread-confirmed Overleaf project ID: {moist}\n")));
 }
+
+/// The owner's root post asking for Jira tracking is observed as a message,
+/// then read once by its charter turn, which sees the root in
+/// `session.memory` even after 70 later messages have pushed it out of the
+/// history; the ledger entry the turn records is kept.
+#[tokio::test]
+async fn a_charter_turn_reads_the_owners_root_and_records_the_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = Store::open(dir.path().join("db")).await.unwrap();
+    attention::intake(
+        &s,
+        Message {
+            files: vec![],
+            event_id: "root".into(),
+            workspace: "TTEAM".into(),
+            channel: "CROOM".into(),
+            ts: "100.1".into(),
+            thread_ts: None,
+            sender: "UOWNER".into(),
+            text: "Please build the output formats, and track this project in Jira.".into(),
+            source: "socket".into(),
+            meta: None,
+            attachments: vec![],
+        },
+        "UOWNER".into(),
+        10.,
+        900.,
+        "o-root".into(),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    s.call(|c| {
+        for i in 0..70 {
+            c.execute(
+                "INSERT INTO messages(event_id,workspace,channel,ts,root_ts,thread_ts,sender,text,source,received_at,verdict)
+                 VALUES(?,'TTEAM','CROOM',?,'100.1','100.1','UALICE','ack','socket',11,'')",
+                rusqlite::params![format!("ack{i}"), format!("{}.5", 101 + i)],
+            )?;
+        }
+        Ok(())
+    })
+    .await
+    .unwrap();
+    let p = Arc::new(Script::new(vec![json!({
+        "reply":null,
+        "memory":{"upsert":[{"key":"jira_tracking","kind":"request","text":"Track the output-formats campaign in CANOE","status":"open","source_ts":"100.1","refs":[]}],"retire":[]}
+    })]));
+    // The root itself is only observed: no parent call.
+    assert_eq!(
+        actor(&s, p.clone()).step(SESSION.into()).await.unwrap(),
+        Step::Observed
+    );
+    // The charter turn is not due until its delay has passed.
+    assert_eq!(
+        actor(&s, p.clone()).step(SESSION.into()).await.unwrap(),
+        Step::Idle
+    );
+    let mut later = actor(&s, p.clone());
+    later.clock = Arc::new(ReplayClock::new(300.));
+    assert_eq!(later.step(SESSION.into()).await.unwrap(), Step::Committed);
+
+    {
+        let requests = p.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        let r = &requests[0];
+        assert_eq!(r.trigger["kind"], "charter");
+        assert!(
+            r.history.iter().all(|m| m["ts"] != "100.1"),
+            "the root is out of the history window"
+        );
+        let charter = &r.session["memory"]["charter"];
+        assert_eq!(charter["author_is_owner"], true);
+        assert!(charter["text"]
+            .as_str()
+            .unwrap()
+            .contains("track this project in Jira"));
+    }
+    let stored = scalar(&s, "SELECT key||' '||actor FROM thread_memory").await;
+    assert_eq!(stored, "jira_tracking parent");
+    // Only one charter turn per thread.
+    assert_eq!(
+        scalar(
+            &s,
+            "SELECT CAST(COUNT(*) AS TEXT) FROM thread_inbox WHERE kind='charter'"
+        )
+        .await,
+        "1"
+    );
+}

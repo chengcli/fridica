@@ -30,7 +30,7 @@ max_workers_per_thread = 4
 max_jobs = 4                      # worker jobs running at once across all machines
 job_timeout = 14400
 worker_idle = 1800                # seconds an idle worker process is kept for follow-ups
-worker_context_chars = 12000      # thread context a forked worker starts with
+worker_context_chars = 28000      # thread context a forked worker starts with (charter and ledger first)
 progress_interval = 120           # seconds between reads of a running job's progress notes; 0 turns them off
 progress_chars = 1500             # longest progress note posted
 
@@ -145,10 +145,33 @@ path = "~/.local/state/fridica/state.sqlite3"
 [alphaxiv]
 enabled = false
 
-# Jira on workspaces with access to mcp.atlassian.com. Writes require a writable
-# placement and a thread started by this owner. Other participants use jira/read-token.
+# Jira on workspaces with access to mcp.atlassian.com. Use JIRA_API_TOKEN or jira/token. Writes require a writable
+# placement and a thread started by this owner. Other participants get read-only Jira tools.
 [jira]
 enabled = false
+
+# Jira includes story points. Override only the values that differ.
+# Active startup tries to create the numeric actual field with Jira admin access.
+# A customfield_<number> ID for actual skips field setup.
+# [jira.story_points]
+# site = "https://fridica.atlassian.net"
+# project = "CANOE"
+# estimate = "customfield_10016"
+# actual = "Actual Story Points"
+
+# The board watcher reads each sprint a thread of yours tracks and tells the
+# parent when an issue in progress has been idle far longer than its story
+# points allow. Hours per point is learned from the project's finished issues.
+# [jira.watch]
+# enabled = true
+# interval_minutes = 30
+# factor = 3.0           # stalled when idle > factor x points x hours per point
+# hours_per_point = 2.0
+# learn = false          # true: take hours per point from finished issues
+# min_hours = 12.0       # never stalled before this
+# default_points = 3.0   # for an issue without an estimate
+# calibration_days = 30  # with learn: how far back finished issues count
+# min_samples = 5        # with learn: fewer than this, hours_per_point is used
 
 # NASA ADS searches and library edits on writable workspaces.
 # Allow api.adsabs.harvard.edu in network and supply ADS_TOKEN.

@@ -46,6 +46,7 @@ impl super::backend::Instructions for OwnerInstructions {
             data["lark_peers"] = json!(lark.peers);
         }
         if crate::research::Service::Jira.available(config, &machine.name, &workspace.policy) {
+            data["jira_story_points"] = json!(config.jira.story_points);
             if let Some(table) = &config.jira.bot_table {
                 data["jira_bot_table"] = json!(table);
                 research.push_str(include_str!("../../assets/prompts/jira-bot-table.md"));

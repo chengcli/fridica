@@ -155,7 +155,10 @@ async fn owner_prefix_instructs_the_addressed_thread_once() {
             ("TTEAM:CROOM:100.1".into(), "Inspect the TeX file".into()),
         ]
     );
-    assert_eq!(h.count("thread_inbox").await, 6);
+    // Six messages, plus one charter turn for the owner's plain root post
+    // ("!foo near miss"); `!f` roots get none.
+    assert_eq!(h.count("thread_inbox").await, 7);
+    assert_eq!(h.count("thread_inbox WHERE kind='charter'").await, 1);
     assert_eq!(h.count("messages WHERE sender='UALICE'").await, 0);
     assert_eq!(h.count("obligations WHERE kind='mention'").await, 0);
 }
@@ -570,6 +573,51 @@ async fn catchup_watermark_and_intake_commit_together() {
 }
 
 #[tokio::test]
+async fn catchup_rereading_a_kept_message_is_not_a_second_arrival() {
+    let h = Harness::new().await;
+    let fake = Arc::new(FakeHistory::default());
+    let first = json!({"user":"UALICE","text":"<@UOWNER> help","ts":"1999999999.1"});
+    let service = Catchup::new(h.receiver.clone(), fake.clone(), Duration::from_secs(1)).unwrap();
+    fake.responses
+        .lock()
+        .unwrap()
+        .push_back(Ok(json!({"ok":true,"messages":[first]})));
+    assert_eq!(service.run(3600., None).await.unwrap().added, 1);
+    let intakes = "replay_events WHERE kind='intake'";
+    assert_eq!(h.count(intakes).await, 1);
+    // The next periodic pass reads its overlap again: the same message, its
+    // thread, and one message that is new.
+    let second = json!({"user":"UALICE","text":"more","ts":"1999999999.2"});
+    for messages in [json!([first, second]), json!([first])] {
+        fake.responses
+            .lock()
+            .unwrap()
+            .push_back(Ok(json!({"ok":true,"messages":messages})));
+    }
+    assert_eq!(service.run(900., None).await.unwrap().added, 1);
+    assert_eq!(fake.calls.lock().unwrap().len(), 3);
+    assert_eq!(h.count("messages").await, 2);
+    assert_eq!(h.count("obligations").await, 1);
+    // Only the new message is an arrival, and it took the next ID.
+    assert_eq!(h.count(intakes).await, 2);
+    let ids: String = h
+        .store
+        .call(|c| {
+            Ok(c.query_row(
+                "SELECT group_concat(json_extract(payload_json,'$.obligation_id')) FROM replay_events WHERE kind='intake'",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        ids,
+        "obligation-0000000000000001,obligation-0000000000000002"
+    );
+}
+
+#[tokio::test]
 async fn missing_cursor_cannot_certify_completion_and_oversize_is_not_exact_replay() {
     // Deliberate hardening beyond Python _pages: has_more without a cursor
     // indicates an unread range, even though Python calls this complete.
@@ -779,4 +827,110 @@ async fn a_deleted_thread_root_is_skipped_and_the_watermark_still_advances() {
         .await
         .unwrap();
     assert_eq!(mark, 1300.);
+}
+
+/// The owner's root post gets one charter turn, due once the owner's own
+/// follow-ups have landed; a teammate's root and the owner's replies get none.
+#[tokio::test]
+async fn an_owner_root_queues_one_delayed_charter_turn() {
+    let h = Harness::new().await;
+    let root_ts = "2000000000.000100";
+    for (ts, user, thread, text) in [
+        (
+            root_ts,
+            "UOWNER",
+            None,
+            "Please build the output formats, and track this project in Jira.",
+        ),
+        (
+            "2000000001.000100",
+            "UOWNER",
+            Some(root_ts),
+            "1/2 contract of each format",
+        ),
+        (
+            "2000000002.000100",
+            "UALICE",
+            None,
+            "A teammate's own thread",
+        ),
+        (
+            "2000000003.000100",
+            "UOWNER",
+            Some("2000000002.000100"),
+            "Owner reply in it",
+        ),
+    ] {
+        let mut event = payload(ts, text);
+        event["event"]["user"] = json!(user);
+        if let Some(thread) = thread {
+            event["event"]["thread_ts"] = json!(thread);
+        }
+        let input = envelope(event);
+        for _ in 0..2 {
+            h.receiver.receive(&input).await.unwrap();
+        }
+    }
+    let charters = h
+        .store
+        .call(|c| {
+            let mut stmt = c.prepare(
+                "SELECT session_id, ref, not_before FROM thread_inbox WHERE kind='charter'",
+            )?;
+            let rows = stmt.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, f64>(2)?,
+                ))
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(charters.len(), 1, "{charters:?}");
+    assert_eq!(charters[0].0, format!("TTEAM:CROOM:{root_ts}"));
+    assert_eq!(charters[0].1, format!("e{root_ts}"));
+    assert!((charters[0].2 - 2_000_000_120.000_1).abs() < 0.01);
+}
+
+/// A `!f` the owner sent through an app (such as an assistant's Slack
+/// connector) is only observed, and the owner is told so once.
+#[tokio::test]
+async fn an_owner_instruction_sent_through_an_app_is_reported_once() {
+    let h = Harness::new().await;
+    let mut event = payload("300.2", "!f Track this campaign in Jira");
+    event["event"]["user"] = json!("UOWNER");
+    event["event"]["thread_ts"] = json!("300.1");
+    event["event"]["app_id"] = json!("A08SF47R6P4");
+    let input = envelope(event);
+    for _ in 0..2 {
+        h.receiver.receive(&input).await.unwrap();
+    }
+    assert_eq!(
+        h.count("thread_inbox WHERE kind='owner_instruction'").await,
+        0
+    );
+    let notices = h
+        .store
+        .call(|c| {
+            let mut stmt = c.prepare("SELECT text, thread_ts FROM outbox WHERE kind='notice'")?;
+            let rows =
+                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+        .unwrap();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].0.contains("sent through an app"),
+        "{}",
+        notices[0].0
+    );
+    assert_eq!(notices[0].1, "300.1");
+    assert_eq!(
+        h.count("health_events WHERE kind='slack_instruction_dropped'")
+            .await,
+        1
+    );
 }

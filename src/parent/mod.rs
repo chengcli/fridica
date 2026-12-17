@@ -99,8 +99,7 @@ pub(crate) fn environment(
     let mut environment = process::scrubbed_environment(inherited, &excluded, &BTreeMap::new());
     // The coordinator is never the worker recipient of a native session.
     environment.remove(std::ffi::OsStr::new(crate::config::overleaf::NATIVE_ENV));
-    environment.remove(std::ffi::OsStr::new(fridica_agent::jira::TOKEN_ENV));
-    environment.remove(std::ffi::OsStr::new(fridica_agent::jira::READ_TOKEN_ENV));
+    environment.remove(std::ffi::OsStr::new(crate::config::jira::TOKEN_ENV));
     environment
 }
 

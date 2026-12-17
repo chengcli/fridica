@@ -245,6 +245,26 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             if parts.first().is_some_and(|p| p == "files") {
                 return self.files(authority, parts, &query).await;
             }
+            if parts == ["archive", "search"] {
+                if authority != Authority::Owner {
+                    return Response::error(403, "owner_required");
+                }
+                let Some(text) = query.get("query").filter(|s| !s.trim().is_empty()).cloned()
+                else {
+                    return Response::error(400, "query_required");
+                };
+                let limit = query
+                    .get("limit")
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or(20);
+                return match store
+                    .transact(move |u| u.search_archives(&text, limit))
+                    .await
+                {
+                    Ok(rows) => Response::ok(json!(rows)),
+                    Err(_) => Response::error(500, "archive_search_failed"),
+                };
+            }
             if parts == ["events"] {
                 return self.events(authority, &query).await;
             }
@@ -603,13 +623,17 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
         let allowed: &[&str] = match action {
             "instruct" => &["text", "client_id"],
             "notes" => &["data", "expected"],
+            "memory" => &["upsert", "retire"],
+            "watch" => &["paused"],
             "pause" => &["reason"],
             _ => &[],
         };
         if !only(body, allowed) {
             return Response::error(400, "unknown_body_field");
         }
-        if !matches!(action, "instruct" | "notes") && control(action, body).is_none() {
+        if !matches!(action, "instruct" | "notes" | "memory" | "watch")
+            && control(action, body).is_none()
+        {
             return Response::error(404, "unknown_thread_action");
         }
         let id = id.to_string();
@@ -634,6 +658,8 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
                 self.instruct(id, name, text, client_id, authority).await
             }
             "notes" => self.notes(id, body).await,
+            "memory" => self.memory(id, body).await,
+            "watch" => self.watch(id, body).await,
             _ => {
                 let control = match control(action, body) {
                     Some(Ok(control)) => control,
@@ -682,6 +708,54 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             .await;
         match result {
             Ok(revision) => Response::ok(json!({"revision":revision})),
+            Err(error) => operation_error(error),
+        }
+    }
+    /// Change the thread's pinned ledger as the owner: `upsert` entries
+    /// (key, kind, text, status, source_ts, refs) and `retire` keys.
+    async fn memory(&self, id: String, body: &Value) -> Response {
+        let ops = json!({"upsert":body.get("upsert").cloned().unwrap_or(json!([])),
+            "retire":body.get("retire").cloned().unwrap_or(json!([]))});
+        let Ok(ops) = serde_json::from_value::<fridica_core::memory::Ops>(ops) else {
+            return Response::error(400, "invalid_memory_change");
+        };
+        if ops.is_empty() {
+            return Response::error(400, "invalid_memory_change");
+        }
+        let actor = self.runtime.config().owner.slack_user.clone();
+        let now = self.runtime.now();
+        let result = self
+            .runtime
+            .store()
+            .transact(move |u| {
+                let errors = crate::threads::memory::apply(u, &id, ops, &actor, now)?;
+                Ok((errors, crate::threads::memory::ledger(u, &id)?))
+            })
+            .await;
+        match result {
+            Ok((errors, ledger)) => Response::ok(json!({"ledger":ledger,"dropped":errors})),
+            Err(error) => operation_error(error),
+        }
+    }
+    /// Pause or resume the Jira board watch of a thread that tracks a sprint.
+    async fn watch(&self, id: String, body: &Value) -> Response {
+        let Some(paused) = body["paused"].as_bool() else {
+            return Response::error(400, "invalid_watch_change");
+        };
+        let result = self
+            .runtime
+            .store()
+            .transact(move |u| {
+                if crate::watch::state(u, &id)?.0.is_none() {
+                    return Ok(None);
+                }
+                crate::watch::set_paused(u, &id, paused)?;
+                Ok(Some(crate::watch::state(u, &id)?.1))
+            })
+            .await;
+        match result {
+            Ok(Some(watch)) => Response::ok(json!({"watch":watch})),
+            Ok(None) => Response::error(409, "thread_tracks_no_sprint"),
             Err(error) => operation_error(error),
         }
     }
@@ -978,7 +1052,8 @@ pub fn target(value: &str) -> Option<(Vec<String>, BTreeMap<String, String>)> {
     let url = reqwest::Url::parse(&format!("http://fridica/?{query}")).ok()?;
     let mut fields = BTreeMap::new();
     for (k, v) in url.query_pairs() {
-        if !["limit", "control", "status", "state", "thread", "after"].contains(&k.as_ref())
+        if !(["limit", "control", "status", "state", "thread", "after"].contains(&k.as_ref())
+            || (parts == ["archive", "search"] && k == "query"))
             || v.len() > 200
             || fields.insert(k.into_owned(), v.into_owned()).is_some()
         {

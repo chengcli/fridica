@@ -1080,10 +1080,39 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
             payload["fork_fallback"] = json!(fork_fallback);
         }
         let now = t.clock.now();
-        t.store
+        let role = t.record.role.clone();
+        let fields = (t.config.jira.enabled && !is_tracking(&t.job))
+            .then(|| t.config.jira.story_points.clone());
+        let session_id = t.job.session_id.clone();
+        let (estimate, target) = t
+            .store
             .transact(move |u| {
+                let mut estimate = None;
+                let mut target = None;
+                if let Some(fields) = fields {
+                    estimate = super::story_points::estimates(&u.all_jobs(64)?).remove(&role);
+                    if let Some(thread) = u.thread(&session_id)? {
+                        let context: serde_json::Value =
+                            serde_json::from_str(&thread.context_json)?;
+                        if crate::config::jira::matches_target(
+                            &fields.site,
+                            &fields.project,
+                            &context,
+                        ) {
+                            target = context["jira_issue"]
+                                .as_str()
+                                .filter(|s| !s.is_empty())
+                                .or_else(|| context["jira_sprint"].as_str())
+                                .map(str::to_owned);
+                            payload["jira_target"] = json!(target);
+                        }
+                    }
+                }
+                if let Some(value) = &estimate {
+                    payload["workload_estimate"] = value.clone();
+                }
                 u.record("worker_call", now, &payload.to_string(), false)?;
-                Ok(())
+                Ok((estimate, target))
             })
             .await
             .map_err(|_| failure(Failure::Execution, "worker_intent_storage_failed"))?;
@@ -1094,7 +1123,7 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
             t.job.clone(),
             t.approvals.clone(),
         );
-        let outcome = if watching {
+        let mut outcome = if watching {
             let poll = poll_progress(&t, progress_file, Tracker::default());
             tokio::select! {
                 outcome = run => outcome,
@@ -1103,6 +1132,25 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         } else {
             run.await
         }?;
+        if let Some(data) = outcome
+            .result
+            .annotations
+            .as_mut()
+            .and_then(|a| a.get_mut(super::story_points::KEY))
+            .and_then(|v| v.as_object_mut())
+        {
+            data.insert(
+                "elapsed_seconds".into(),
+                json!((t.clock.now() - now).max(0.)),
+            );
+            data.insert("model".into(), json!(t.spec.model));
+            if let Some(url) = target {
+                data.insert("jira_target".into(), json!(url));
+            }
+            if let Some(estimate) = estimate {
+                data.insert("forecast".into(), estimate);
+            }
+        }
         if !["done", "partial", "failed", "needs_input"].contains(&outcome.result.status.as_str()) {
             return Err(WorkerFailure {
                 kind: Failure::Refusal,

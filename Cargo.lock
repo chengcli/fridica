@@ -1048,6 +1048,7 @@ dependencies = [
  "prost",
  "regex",
  "reqwest 0.12.28",
+ "rmcp",
  "rpassword",
  "rusqlite",
  "rustix",
@@ -1068,9 +1069,9 @@ dependencies = [
 
 [[package]]
 name = "fridica-agent"
-version = "0.6.2"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eb271247b54c64d7a88879aa4a2f0276cb893a2b6e0ba9ee104405668041e069"
+checksum = "605670689ed84e9fb5f51af23b72f52d4afc07f46985154f16c25c2ba4ba0db9"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1087,9 +1088,9 @@ dependencies = [
 
 [[package]]
 name = "fridica-core"
-version = "0.6.2"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d090d207685065a66ee23aadd6127092d8240fdf0e02b276fb5b4f5ec3252cf"
+checksum = "fdbfbe7e5ecd015130730b504d87b83f9d02bcaa88a06ebd4dfd5eadcf750b9a"
 dependencies = [
  "anyhow",
  "regex",
@@ -1121,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "fridica-store-sqlite"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "chrono",

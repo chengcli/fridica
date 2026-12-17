@@ -59,7 +59,11 @@ impl Service {
     pub fn instructions(self) -> &'static str {
         static JIRA: LazyLock<String> = LazyLock::new(|| {
             format!(
-                "{}\nFor a brief starting with 'Jira tracking:', include the thread permalink in the sprint goal. \
+                "{}\nResolve jira_story_points.actual by its configured ID or unique exact name. \
+                 Verify it is writable, numeric and distinct from the board estimate and bot fields. \
+                 If unavailable or ambiguous, leave it untouched and report measured points in the job evidence comment. \
+                 An unavailable actual field does not block setting a verified estimate.\n\
+                 For a brief starting with 'Jira tracking:', include the thread permalink in the sprint goal. \
                  Match items by jira_thread_label and their PR or deliverable. Apply the thread label to new items. \
                  Check the job ID before posting evidence comments. End a successful campaign report with a separate line: \
                  Jira sprint: https://SITE.atlassian.net/issues/?jql=sprint%20%3D%20ID (use the verified numeric ID). \
@@ -131,10 +135,6 @@ impl Service {
 
 pub(crate) fn restrict_jira(server: &mut McpServer) {
     server.args = vec!["jira-mcp".into(), "--read-only".into()];
-    server.env_vars = vec![
-        fridica_agent::jira::READ_TOKEN_ENV.into(),
-        fridica_agent::jira::EMAIL_ENV.into(),
-    ];
 }
 
 fn allows_host(policy: &Policy, host: &str) -> bool {

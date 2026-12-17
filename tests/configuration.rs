@@ -115,6 +115,35 @@ fn team_roles_are_configurable_without_changing_default_slack_roles() {
 }
 
 #[test]
+fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("project")).unwrap();
+    let parse = |extra: &str| {
+        let source = format!("{}\n[jira]\nenabled = true\n{extra}", basic(root));
+        loader::parse(&source, &root.join("config.toml"), &context(root))
+            .map(|config| config.jira.story_points)
+    };
+    let defaults = parse("").unwrap();
+    assert_eq!(defaults.site, "https://fridica.atlassian.net");
+    assert_eq!(defaults.project, "CANOE");
+    assert_eq!(defaults.estimate, "customfield_10016");
+    assert_eq!(defaults.actual, "Actual Story Points");
+    assert_eq!(parse("[jira.story_points]").unwrap(), defaults);
+
+    let mut expected = defaults;
+    expected.actual = "customfield_10123".into();
+    assert_eq!(
+        parse("[jira.story_points]\nactual='customfield_10123'").unwrap(),
+        expected
+    );
+    assert!(parse("[jira.story_points]\nactual='customfield_10016'").is_err());
+    assert!(parse("[jira.story_points]\nestimate='summary'").is_err());
+    assert!(parse("[jira.story_points]\nproject='bad key'").is_err());
+    assert!(parse("[jira.story_points]\nunknown=true").is_err());
+}
+
+#[test]
 fn jira_bot_table_requires_distinct_site_scoped_custom_fields() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -132,6 +161,21 @@ pull_request='customfield_10102'
 progress='customfield_10103'
 reported_at='customfield_10104'"
     );
+    let mapped = format!(
+        "{configured}
+[jira.story_points]
+site='https://example.atlassian.net'
+project='OPS'
+estimate='customfield_10201'
+actual='customfield_10202'"
+    );
+    assert_eq!(
+        parse(&mapped).unwrap().jira.story_points.actual,
+        "customfield_10202"
+    );
+    for invalid in ["customfield_10201", "customfield_10101", "summary"] {
+        assert!(parse(&mapped.replace("customfield_10202", invalid)).is_err());
+    }
     let fields = parse(&configured).unwrap().jira.bot_table.unwrap();
     assert_eq!(fields.reported_at, "customfield_10104");
     for (old, invalid) in [

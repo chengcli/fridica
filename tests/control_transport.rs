@@ -998,3 +998,172 @@ async fn instruct_cli_takes_a_channel_and_text_and_always_shows_the_retry_key() 
     let error = String::from_utf8_lossy(&output.stderr);
     assert!(error.contains("retry with --client-id cli-"), "{error}");
 }
+
+/// Drive real stdio messages with a real socket server but no Slack or model calls.
+async fn mcp_session(
+    f: &Fixture,
+    options: &[&str],
+    requests: Vec<serde_json::Value>,
+) -> Vec<serde_json::Value> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut child = tokio::process::Command::new(env!("CARGO_BIN_EXE_fridica"))
+        .args(["mcp", "--socket"])
+        .arg(&f.config.state.control_socket)
+        .args(options)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}});
+    let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+    let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+    let mut out = Vec::new();
+    for msg in [init, ready, list].into_iter().chain(requests) {
+        input
+            .write_all(format!("{msg}\n").as_bytes())
+            .await
+            .unwrap();
+        if msg.get("id").is_some() {
+            let line = tokio::time::timeout(Duration::from_secs(10), output.next_line())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let response: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["id"], msg["id"], "{line}");
+            out.push(response);
+        }
+    }
+    drop(input);
+    assert!(tokio::time::timeout(Duration::from_secs(5), child.wait())
+        .await
+        .unwrap()
+        .unwrap()
+        .success());
+    out
+}
+
+fn mcp_call(id: u64, name: &str, args: serde_json::Value) -> serde_json::Value {
+    json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":format!("fridica_{name}"),"arguments":args}})
+}
+
+#[tokio::test]
+async fn mcp_discovers_controls_by_default_and_checks_the_same_catalog_on_dispatch() {
+    let f = Fixture::new();
+    let echo = Arc::new(Echo::default());
+    let server = f
+        .bind(echo.clone(), Access::OwnerPeer, Options::default())
+        .await;
+    let pause = mcp_call(
+        3,
+        "pause_thread",
+        json!({"thread":"#science:123.4","reason":"review"}),
+    );
+    let replies = mcp_session(
+        &f,
+        &[],
+        vec![
+            pause.clone(),
+            mcp_call(4, "jobs", json!({"status":"all","limit":3})),
+            mcp_call(5, "update_limits", json!({"max_jobs":2})),
+            mcp_call(6, "thread", json!({"thread":"../status"})),
+            mcp_call(
+                7,
+                "instruct_thread",
+                json!({"thread":"abc","text":"go","client_id":"test-1234","actor":"owner"}),
+            ),
+            mcp_call(8, "search_archive", json!({"query":"a&limit=10 #1"})),
+            mcp_call(9, "status", json!({"socket":"elsewhere"})),
+            mcp_call(10, "decide_approval", json!({"decision":"always","id":"a"})),
+        ],
+    )
+    .await;
+    let tools = replies[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 41);
+    assert_eq!(
+        tools
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        41
+    );
+    let sent = &replies[2]["result"]["structuredContent"];
+    assert_eq!(sent["target"], "/threads/science:123.4/pause");
+    assert_eq!(sent["method"], "POST");
+    assert_eq!(sent["body"], json!({"reason":"review"}));
+    assert_eq!(sent["authority"]["kind"], "owner");
+    let jobs = target(
+        replies[3]["result"]["structuredContent"]["target"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(jobs.1["limit"], "3");
+    assert_eq!(jobs.1["status"], "all");
+    assert_eq!(replies[4]["result"]["structuredContent"]["method"], "PATCH");
+    for i in [5, 6, 8, 9] {
+        assert_eq!(replies[i]["error"]["code"], -32602, "{}", replies[i]);
+    }
+    let archive = target(
+        replies[7]["result"]["structuredContent"]["target"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(archive.1["query"], "a&limit=10 #1");
+    assert_eq!(archive.1.len(), 1);
+    let readonly = mcp_session(
+        &f,
+        &["--read-only"],
+        vec![pause, mcp_call(4, "status", json!({}))],
+    )
+    .await;
+    let tools = readonly[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 16);
+    assert!(tools
+        .iter()
+        .all(|t| t["annotations"]["readOnlyHint"] == true));
+    assert_eq!(readonly[2]["error"]["code"], -32602);
+    assert_eq!(
+        readonly[3]["result"]["structuredContent"]["target"],
+        "/status"
+    );
+    assert_eq!(echo.calls.load(Ordering::SeqCst), 5);
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn mcp_cannot_elevate_a_daemon_read_only_capability() {
+    let f = Fixture::new();
+    let echo = Arc::new(Echo::default());
+    let capability = Capability::generate(Authority::DesktopReadOnly).unwrap();
+    let file = f._dir.path().join("reader");
+    std::fs::write(&file, capability.secret()).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let access = Access::capabilities(std::slice::from_ref(&capability)).unwrap();
+    let server = f.bind(echo.clone(), access, Options::default()).await;
+    let replies = mcp_session(
+        &f,
+        &["--capability-file", file.to_str().unwrap()],
+        vec![
+            mcp_call(3, "status", json!({})),
+            mcp_call(4, "stop_worker", json!({"worker":"worker-1"})),
+        ],
+    )
+    .await;
+    assert_eq!(
+        replies[2]["result"]["structuredContent"]["target"],
+        "/status"
+    );
+    assert_eq!(replies[3]["result"]["isError"], true);
+    assert_eq!(replies[3]["result"]["structuredContent"]["status"], 403);
+    assert!(!json!(replies).to_string().contains(capability.secret()));
+    assert_eq!(echo.calls.load(Ordering::SeqCst), 1);
+    server.close().await.unwrap();
+}

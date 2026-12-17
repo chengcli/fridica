@@ -1,6 +1,7 @@
 //! Candidate daemon composition. Active CLI execution requires an owner
 //! deployment record and fresh read-only startup diagnostics.
 pub mod composition;
+mod jira;
 pub mod lark;
 pub mod log;
 pub mod probe;
@@ -295,7 +296,32 @@ async fn run(
         Some(web.clone()),
         following,
     ));
-    let mode = if let Some(host) = host {
+    let (watch_stop, watching) = watch::channel(false);
+    let mut watcher = None;
+    let mode = if let Some(mut host) = host {
+        jira::provision(&config, &mut host.environment).await;
+        // The board watcher is housekeeping: without it the daemon still runs.
+        let variable = |name: &str| host.environment.get(std::ffi::OsStr::new(name)).cloned();
+        let email = variable(fridica_agent::jira::EMAIL_ENV)
+            .and_then(|v| v.into_string().ok())
+            .unwrap_or_default();
+        match crate::watch::system(
+            config.clone(),
+            shared.clone(),
+            clock.clone(),
+            variable(crate::config::jira::TOKEN_ENV),
+            email,
+        )
+        .await
+        {
+            Ok(Some(found)) => watcher = Some(tokio::spawn(found.run(watching))),
+            Ok(None) => {}
+            Err(_) => log::line(
+                "WARNING",
+                "watch",
+                "The Jira board watcher is off: the Jira credential could not be read.",
+            ),
+        }
         composition::Mode::Active(Box::new(composition::Execution::system(
             &config,
             shared,
@@ -317,6 +343,11 @@ async fn run(
         Options::default(),
     );
     let result = service.run_with_lifecycle(stop, controls).await;
+    watch_stop.send_replace(true);
+    if let Some(watcher) = watcher {
+        watcher.abort();
+        let _ = watcher.await;
+    }
     // Let the log print the final shutdown events before returning.
     finished.send_replace(true);
     let _ = follower.await;
