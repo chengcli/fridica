@@ -118,6 +118,12 @@ fn owner_overrides_inherit_only_optional_sections_and_reload_without_restart() {
     assert_eq!(data["profile"], "雪 profile");
     assert!(data.get("repositories").is_none());
     assert_eq!(data["workspace"], "unique");
+    config.owner.worker_roles = Some(vec!["researcher".into()]);
+    worker.role = "researcher".into();
+    let role_prompt = OwnerInstructions.build(&config, &worker).unwrap();
+    let role_data: Value =
+        serde_json::from_str(role_prompt.split_once("\n\nWorker data:\n").unwrap().1).unwrap();
+    assert_eq!(role_data["role"], "researcher");
     assert_eq!(
         data["machine"],
         config.machines.get("gpu").unwrap().payload(0)

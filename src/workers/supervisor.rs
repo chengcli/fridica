@@ -272,7 +272,7 @@ impl Supervisor {
             view.slot = slot;
             let jira_writer = if config.jira.enabled {
                 let session = j.session_id.clone();
-                let owner = config.owner.slack_user.clone();
+                let owner = config.administrator().to_owned();
                 let workspace = config.slack.workspace.clone();
                 self.store
                     .transact(move |u| {
@@ -698,9 +698,13 @@ pub(crate) fn owns_slack_root(
     if *team != workspace {
         return false;
     }
-    let mut roots = messages
-        .iter()
-        .filter(|m| m.ts == *ts && m.thread_ts.is_none());
+    let mut roots = messages.iter().filter(|m| {
+        (m.ts == *ts && m.thread_ts.is_none())
+            || (ts.starts_with("om_")
+                && m.event_id == format!("lark:{ts}")
+                && m.thread_ts.as_deref() == Some(*ts)
+                && matches!(m.source.as_str(), "lark" | "lark_history"))
+    });
     roots.next().is_some_and(|m| m.sender == owner) && roots.all(|m| m.sender == owner)
 }
 

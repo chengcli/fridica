@@ -923,7 +923,8 @@ async fn load(
             obligations:obligations.iter().map(|s|serde_json::from_str(s)).collect::<std::result::Result<_,_>>()?,previous:None,errors:vec![]};
         retire_coordination(u, &mut result, &session, now)?;
         let origin = config.as_ref().map_or(crate::config::overleaf::DEFAULT_ORIGIN, |config| config.overleaf.origin());
-        super::overleaf::attach(u, &mut result, &owner, origin)?;
+        let administrator = config.as_ref().map_or(owner.as_str(), |c| c.administrator());
+        super::overleaf::attach(u, &mut result, administrator, origin)?;
         if let Some(config) = &config {
             super::jira::attach_reports(u, &mut result, config)?;
         }
@@ -1254,7 +1255,7 @@ fn delegation_scope<'a>(
                 && request.session["driver"] != "external",
             limits: &config.limits,
             machines: &config.machines,
-            roles: crate::config::roles::worker_roles(),
+            roles: config.owner.worker_roles(),
         }
     })
 }

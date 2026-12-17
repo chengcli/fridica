@@ -3,6 +3,57 @@ use super::checks::{Report, Status};
 use crate::config::schema::{GitHub, Slack};
 use std::{collections::BTreeMap, ffi::OsString, time::Duration};
 
+const LARK_CHATS: &str = "Lark chat info (im:chat:read)";
+
+/// Message history carries no chat type, so catch-up and study read each chat's
+/// `chat_mode`, which needs `im:chat:read`. `client` is `None` unless doctor runs
+/// live and the bot identity was verified.
+pub(super) async fn check_lark_chats(
+    report: &mut Report,
+    lark: &crate::lark::Settings,
+    client: Option<&crate::lark::client::Client>,
+    timeout: Duration,
+) {
+    let Some(client) = client else {
+        report.add(
+            Status::Skip,
+            LARK_CHATS,
+            "read only when doctor contacts Lark (without --local-slack)",
+        );
+        return;
+    };
+    let probe = match tokio::time::timeout(timeout, client.private_chats()).await {
+        Ok(result) => result.map_err(|e| format!("{e:#}")),
+        Err(_) => Err("chat info read timed out".into()),
+    };
+    let (status, detail) = lark_chat_status(lark.history_enabled, lark.chats.len(), probe);
+    report.add(status, LARK_CHATS, detail);
+}
+
+/// Without the scope, history catch-up fails every pass (it never guesses a
+/// group), so this fails when history is enabled; otherwise only chat names and
+/// study are affected, so it warns.
+fn lark_chat_status(history: bool, chats: usize, probe: Result<usize, String>) -> (Status, String) {
+    match probe {
+        Ok(private) => (
+            Status::Pass,
+            format!("chat mode read for {chats} configured chat(s), {private} private"),
+        ),
+        Err(error) if history => (
+            Status::Fail,
+            format!(
+                "{error}; history catch-up cannot run: grant im:chat:read and publish a new app version"
+            ),
+        ),
+        Err(error) => (
+            Status::Warn,
+            format!(
+                "{error}; chat names and study need it: grant im:chat:read and publish a new app version"
+            ),
+        ),
+    }
+}
+
 pub(super) async fn check(
     report: &mut Report,
     slack: &Slack,
@@ -58,6 +109,15 @@ pub(super) async fn check(
             }
         }
     }
+    check_github(report, github, environment, timeout).await;
+}
+
+pub(super) async fn check_github(
+    report: &mut Report,
+    github: &GitHub,
+    environment: &BTreeMap<OsString, OsString>,
+    timeout: Duration,
+) {
     if !github.enabled {
         report.add(Status::Skip, "GitHub reader", "github.enabled is off");
         return;
@@ -137,6 +197,21 @@ async fn verify(token: &str, url: &str, timeout: Duration) -> (Status, &'static 
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn missing_chat_scope_fails_only_when_history_depends_on_it() {
+        let (status, detail) = lark_chat_status(true, 2, Ok(1));
+        assert_eq!(status, Status::Pass);
+        assert_eq!(detail, "chat mode read for 2 configured chat(s), 1 private");
+        let denied = || Err("chat info for oc_dm: Lark read rejected (code 99991672)".to_owned());
+        let (status, detail) = lark_chat_status(true, 2, denied());
+        assert_eq!(status, Status::Fail);
+        assert!(detail.starts_with("chat info for oc_dm: "), "{detail}");
+        assert!(detail.contains("history catch-up cannot run"), "{detail}");
+        let (status, detail) = lark_chat_status(false, 2, denied());
+        assert_eq!(status, Status::Warn);
+        assert!(detail.contains("grant im:chat:read"), "{detail}");
+    }
 
     #[tokio::test]
     async fn reports_slack_acceptance_rejection_and_inconclusive_responses() {

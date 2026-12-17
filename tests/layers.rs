@@ -13,7 +13,7 @@ fn level(name: &str) -> usize {
         "config" => 1,
         "store" | "secrets" => 2,
         "exec" | "workers" | "machines" | "github" | "alphaxiv" | "overleaf" | "research" => 3,
-        "attention" | "threads" | "parent" | "slack" | "approvals" | "watch" => 4,
+        "attention" | "threads" | "parent" | "slack" | "lark" | "approvals" | "watch" => 4,
         "cli" | "control" | "daemon" | "dashboard" | "doctor" | "mcp" | "bin" => 5,
         _ => panic!("unclassified architecture module: {name}"),
     }
@@ -21,9 +21,10 @@ fn level(name: &str) -> usize {
 /// The files that open, migrate or archive the database: the only ones that
 /// may name the SQLite store itself (fridica#128). Components hold
 /// `store::Shared` and run units of work through the storage contract.
-const HOSTS: [&str; 5] = [
+const HOSTS: [&str; 6] = [
     "src/bin/fridica.rs",
     "src/daemon/mod.rs",
+    "src/daemon/lark.rs",
     "src/daemon/composition.rs",
     "src/threads/runtime.rs",
     "src/threads/configuration.rs",

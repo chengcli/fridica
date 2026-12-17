@@ -40,6 +40,7 @@ pub fn scrubbed_environment(
         !excluded.iter().any(|k| key == k.as_str())
             && !crate::config::jira::RETIRED_TOKENS.contains(&name.as_ref())
             && !name.to_ascii_uppercase().contains("SLACK")
+            && name != "LARK_APP_SECRET"
             && !name.to_ascii_uppercase().starts_with("FRIDICA_")
             && !TOKEN_PREFIXES
                 .iter()

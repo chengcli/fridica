@@ -8,6 +8,7 @@ pub mod egress;
 pub mod github_mcp;
 pub mod isolation;
 pub mod jira;
+pub mod lark;
 pub mod loader;
 pub mod profiles;
 pub mod prompts;

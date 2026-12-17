@@ -1,0 +1,1 @@
+Based on crates.io fridica-store-sqlite 0.5.0 (MIT). Local patch: native Lark message references in src/links.rs, resolved within the same workspace/chat; one bounded backfill for databases previously initialized with Slack-only link parsing. No schema or public trait changes. Keep this patch until an upstream release provides native references.

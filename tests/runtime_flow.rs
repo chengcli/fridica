@@ -5700,6 +5700,75 @@ fn study_delegate(role: &str, tag: &str, worker: Option<&str>) -> Value {
 }
 
 #[tokio::test]
+async fn configured_team_roles_reach_parent_and_external_delegation() {
+    use fridica::threads::{
+        actor::Actor,
+        external::{self, DelegateRequest},
+    };
+    for external_driver in [false, true] {
+        let mut decision = delegate();
+        decision["delegations"][0]["role"] = json!("researcher");
+        let h = Harness::new(vec![decision], false).await;
+        let mut config = (*h.config).clone();
+        config.owner.worker_roles = Some(vec!["researcher".into()]);
+        let config = Arc::new(config);
+        if external_driver {
+            external_thread(&h).await;
+            let request = |role: &str| DelegateRequest {
+                role: role.into(),
+                brief: "Inspect the project and report evidence".into(),
+                context: fridica::core::fork::ContextMode::Fresh,
+                worker_id: String::new(),
+                ephemeral: true,
+                backend: "same".into(),
+                deliverable: "report".into(),
+                tags: vec![],
+            };
+            let store: fridica::store::Shared = Arc::new(h.store.clone());
+            assert!(external::delegate(
+                &store,
+                config.clone(),
+                h.ids.clone(),
+                SESSION.into(),
+                request("unconfigured"),
+                20.
+            )
+            .await
+            .unwrap()
+            .is_err());
+            let result = external::delegate(
+                &store,
+                config,
+                h.ids.clone(),
+                SESSION.into(),
+                request("researcher"),
+                20.,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            assert_eq!(result["jobs"][0]["role"], "researcher");
+        } else {
+            h.intake(false).await;
+            let actor = Actor::configured(
+                config,
+                Arc::new(h.store.clone()),
+                h.parent.clone(),
+                h.clock.clone(),
+                h.ids.clone(),
+            )
+            .unwrap();
+            actor.step(SESSION.into()).await.unwrap();
+            assert_eq!(
+                h.scalar("SELECT role FROM workers LIMIT 1").await,
+                "researcher"
+            );
+        }
+        h.runtime.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn external_driver_routes_delegate_stop_and_set_the_driver_within_limits() {
     let h = Harness::new(vec![], false).await;
     let route = |tail: &str| format!("/threads/{SESSION}/{tail}");

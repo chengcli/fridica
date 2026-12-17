@@ -134,3 +134,15 @@ impl<T: Transport> Slack<T> {
         Ok(ts.into())
     }
 }
+
+impl<T: Transport> StudyApi for Slack<T> {
+    async fn identity(&self, g: &Grant) -> Result<()> {
+        Slack::identity(self, g).await
+    }
+    async fn page(&self, g: &Grant, cursor: &str) -> Result<Value> {
+        Slack::page(self, g, cursor).await
+    }
+    async fn post(&self, g: &Grant, text: &str) -> Result<String> {
+        Slack::post(self, g, text).await
+    }
+}

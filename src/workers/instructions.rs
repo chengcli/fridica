@@ -20,7 +20,11 @@ impl super::backend::Instructions for OwnerInstructions {
         let workspace = machine
             .workspace(&worker.workspace)
             .context("worker workspace is no longer configured")?;
-        let contract = contract::load(config.owner.contract.as_deref())?;
+        let mut contract = contract::load(config.owner.contract.as_deref())?;
+        if config.lark.is_some() {
+            contract.extra.push_str("\n\n");
+            contract.extra.push_str(crate::config::prompts::LARK);
+        }
         let github =
             !crate::github::mcp::servers(config, &machine.name, &workspace.policy).is_empty();
         let tools = if github {
@@ -34,7 +38,13 @@ impl super::backend::Instructions for OwnerInstructions {
             .map(|service| service.instructions())
             .collect::<Vec<_>>()
             .join("\n");
-        let mut data = json!({"owner_id":config.owner.slack_user,"profile":config.owner.profile,"machine":machine.payload(0),"workspace":worker.workspace});
+        let mut data = json!({"owner_id":config.administrator(),"bot_id":config.lark.as_ref().map(|s| &s.bot_open_id),"profile":config.owner.profile,"machine":machine.payload(0),"workspace":worker.workspace});
+        if config.owner.worker_roles.is_some() {
+            data["role"] = json!(worker.role);
+        }
+        if let Some(lark) = &config.lark {
+            data["lark_peers"] = json!(lark.peers);
+        }
         if crate::research::Service::Jira.available(config, &machine.name, &workspace.policy) {
             data["jira_story_points"] = json!(config.jira.story_points);
             if let Some(table) = &config.jira.bot_table {

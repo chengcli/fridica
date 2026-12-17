@@ -138,7 +138,7 @@ pub(super) fn attach_reports(
     if !crate::workers::supervisor::owns_slack_root(
         session,
         &config.slack.workspace,
-        &config.owner.slack_user,
+        config.administrator(),
         &u.thread_messages(session, -1)?,
     ) {
         return Ok(());

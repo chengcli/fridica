@@ -219,6 +219,7 @@ function jobAge(job) {
 function threadLink(id, label = "Open thread") { return button(label, () => go("threads", id), "section-link"); }
 function slackUrl(thread) {
   const key = thread.key;
+  if (key.channel.startsWith("oc_")) return `https://applink.larksuite.com/client/chat/open?openChatId=${encodeURIComponent(key.channel)}`;
   return `https://app.slack.com/archives/${encodeURIComponent(key.channel)}/p${key.root_ts.replace(".", "")}`;
 }
 function attention(data) {
@@ -463,8 +464,7 @@ function graphHistory(thread, detail, events) {
           el("small", {}, item.message ? (aliases[item.message.sender] || item.message.sender_name || item.message.sender || "Message") : item.kind),
           el("strong", {}, slackText(item.text).split("\n")[0].slice(0, 130)), el("time", {}, when(item.time))))),
       el("details", { class: "history-message" }, el("summary", {}, "Read full event"), markdown(event.text),
-        event.message ? el("a", { href: "https://app.slack.com/archives/" + encodeURIComponent(thread.key?.channel || "") +
-          "/p" + event.message.ts.replace(".", ""), target: "_blank", rel: "noopener noreferrer" }, "Open message in Slack ↗") : null)
+        event.message ? el("a", { href: slackUrl({key:{channel:thread.key?.channel || "",root_ts:event.message.ts}}), target: "_blank", rel: "noopener noreferrer" }, thread.key?.channel.startsWith("oc_") ? "Open chat in Lark ↗" : "Open message in Slack ↗") : null)
     ] : empty("No message or job history is stored."),
     state.workLimit < 1000 && (detail.messages || []).length >= state.workLimit ? button("Load older messages", () => {
       state.workLimit += 200; return loadWorkDetail(true);
@@ -706,7 +706,7 @@ function threadActions(session) {
     session.control === "closed" ? change("archive", "Archive", "This moves the closed thread out of the active view.") : null,
     session.control === "archived" ? change("restore", "Restore", "This returns the thread to the list.") : null,
     session.control === "closed" || session.control === "archived" ? change("clean", "Clear thread content", "This removes locally stored message text, owner instructions, summary, and decisions. This cannot be undone.", true) : null,
-    el("a", { class: "button", href: slackUrl(session), target: "_blank", rel: "noopener noreferrer" }, "Open in Slack ↗"));
+    el("a", { class: "button", href: slackUrl(session), target: "_blank", rel: "noopener noreferrer" }, session.key?.channel.startsWith("oc_") ? "Open chat in Lark ↗" : "Open in Slack ↗"));
 }
 function instructionPanel(session, instructions) {
   const disabled = state.data.status.observe_only || ["closed", "archived", "cleaned"].includes(session.control);
@@ -940,4 +940,4 @@ function start() {
 }
 
 if (typeof document !== "undefined") start();
-if (typeof module !== "undefined") module.exports = { el, markdown, ago, statusPill, filteredThreads, attention, networkSummary, settingsView, overview, latestJobs, workItems, workFlags, parentStatus, workerDetail };
+if (typeof module !== "undefined") module.exports = { slackUrl, el, markdown, ago, statusPill, filteredThreads, attention, networkSummary, settingsView, overview, latestJobs, workItems, workFlags, parentStatus, workerDetail };

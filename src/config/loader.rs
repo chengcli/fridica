@@ -74,6 +74,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         &[
             "owner",
             "slack",
+            "lark",
             "credentials",
             "parent",
             "limits",
@@ -92,13 +93,32 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         ],
         "top level",
     )?;
-    for key in ["owner", "slack", "machines"] {
+    for key in ["owner", "machines"] {
         if root.get(key).is_none() {
             bail!("missing [{key}] section");
         }
     }
-    let owner = owner(root, base, context)?;
-    let slack = slack(root)?;
+    let lark: Option<super::lark::Settings> = root
+        .get("lark")
+        .map(|item| decode(Some(item)))
+        .transpose()?;
+    if let Some(settings) = &lark {
+        settings.validate()?;
+        if root.contains_key("slack") {
+            bail!("configure either [slack] or [lark], using separate state paths for separate daemons");
+        }
+    } else if !root.contains_key("slack") {
+        bail!("missing [slack] or [lark] section");
+    }
+    let mut owner = owner(root, base, context, lark.is_some())?;
+    // The persisted runtime contract uses legacy Slack field names. Lark IDs
+    // remain native IDs; no synthetic Slack accounts are created.
+    let slack = if let Some(settings) = &lark {
+        owner.slack_user = settings.bot_open_id.clone();
+        settings.scope()
+    } else {
+        slack(root)?
+    };
     let credentials: Credentials = decode(root.get("credentials")).map_err(|_| {
         anyhow::anyhow!(
             "expected [credentials] with host_only_env as a list of environment variable names"
@@ -128,7 +148,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     attention.validate()?;
     let egress = egress(root, base, context)?;
     let github = github(root)?;
-    let state = state(root, base, context)?;
+    let state = state(root, base, context, lark.is_some())?;
     let (machines, python_envs, profiles) =
         machines(root, &policy, &parent.backend, base, context)?;
     if parent.default_machine.is_empty() {
@@ -145,6 +165,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     let config = Config {
         owner,
         slack,
+        lark,
         credentials,
         parent,
         limits,
@@ -194,9 +215,13 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
 }
 
 /// `[owner]`: who the daemon works for, and the contract file if there is one.
-fn owner(root: &Table, base: &Path, context: &LoadContext) -> Result<Owner> {
+fn owner(root: &Table, base: &Path, context: &LoadContext, lark: bool) -> Result<Owner> {
     let mut owner: Owner = decode(root.get("owner"))?;
-    if !slack_id(&owner.slack_user, "UW") {
+    super::roles::validate(owner.worker_roles())?;
+    if lark && !owner.slack_user.is_empty() {
+        bail!("owner.slack_user must be omitted for Lark; configure lark.bot_open_id");
+    }
+    if !lark && !slack_id(&owner.slack_user, "UW") {
         bail!("owner.slack_user must be a Slack member ID");
     }
     if owner.profile.chars().count() > 4000 {
@@ -216,6 +241,9 @@ fn owner(root: &Table, base: &Path, context: &LoadContext) -> Result<Owner> {
 /// Read credential settings while the owner's identity and workspaces are still incomplete.
 pub(crate) fn credential_settings(source: &str) -> Result<(Slack, GitHub)> {
     let document = source.parse::<toml_edit::DocumentMut>()?;
+    if document.contains_key("lark") {
+        bail!("complete Lark configuration before checking its credentials");
+    }
     let slack: Slack = decode(document.get("slack"))?;
     if !env_name(&slack.app_token_env) || !env_name(&slack.user_token_env) {
         bail!("Slack token settings must name environment variables");
@@ -335,7 +363,7 @@ fn github(root: &Table) -> Result<GitHub> {
 }
 /// `[state]`: the database, the control socket derived from it when none is
 /// named, and what is archived or recorded.
-fn state(root: &Table, base: &Path, context: &LoadContext) -> Result<State> {
+fn state(root: &Table, base: &Path, context: &LoadContext, lark: bool) -> Result<State> {
     let state_data = table(root.get("state"))?;
     if let Some(t) = state_data {
         keys(
@@ -376,8 +404,13 @@ fn state(root: &Table, base: &Path, context: &LoadContext) -> Result<State> {
     if !matches!(record.as_str(), "summary" | "full") {
         bail!("state.record must be \"summary\" or \"full\"");
     }
-    let state_path = string(state_data.and_then(|t| t.get("path")))?
-        .unwrap_or_else(|| "~/.local/state/fridica/state.sqlite3".into());
+    let state_path = string(state_data.and_then(|t| t.get("path")))?.unwrap_or_else(|| {
+        if lark {
+            "~/.local/state/fridica-lark/state.sqlite3".into()
+        } else {
+            "~/.local/state/fridica/state.sqlite3".into()
+        }
+    });
     let state_path = resolve_path(Path::new(&state_path), base, &context.home)?;
     let control_socket = if let Some(text) =
         string(state_data.and_then(|t| t.get("control_socket")))?

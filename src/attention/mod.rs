@@ -70,7 +70,7 @@ pub async fn intake(
 
 pub(crate) enum Intake {
     Message,
-    Catchup(f64),
+    Catchup { cutoff: f64, recover_stale: bool },
     OwnerInstruction(String),
 }
 
@@ -90,7 +90,10 @@ pub(crate) fn intake_tx(
     }
     // Another account's command must not enter this parent's thread context,
     // even when the command mentions our owner or arrives through catch-up.
-    if msg.sender != owner && msg.instruction_body().is_some() {
+    if msg.sender != owner
+        && msg.instruction_body().is_some()
+        && !matches!(route, Intake::OwnerInstruction(_))
+    {
         return Ok(None);
     }
     msg.session_id()
@@ -102,20 +105,24 @@ pub(crate) fn intake_tx(
     let mentioned = msg.text.contains(&format!("<@{owner}>"));
     let mut work = true;
     let mut created = now;
-    if let Intake::Catchup(cutoff) = route {
+    if let Intake::Catchup {
+        cutoff,
+        recover_stale,
+    } = route
+    {
         let timestamp: f64 = msg.ts.parse()?;
         if !timestamp.is_finite() || !cutoff.is_finite() {
             bail!("invalid catch-up time");
         }
         let waiting = u.thread_waiting(&session)?;
-        work = timestamp >= cutoff || mentioned || waiting;
+        work = timestamp >= cutoff || (recover_stale && (mentioned || waiting));
         if !work {
             created = now.min(timestamp);
         }
     }
     let mut record =
         json!({"message":msg,"owner":owner,"grace":grace,"obligation_id":obligation_id});
-    if matches!(route, Intake::Catchup(_)) {
+    if matches!(route, Intake::Catchup { .. }) {
         record["work"] = json!(work);
     }
     u.record("intake", now, &record.to_string(), true)?;

@@ -139,7 +139,9 @@ pub fn get(
                     slack_status: "stopped".into(),
                 });
             return Ok(Some(json!({
-                "owner":config.owner.slack_user,
+                "owner":config.administrator(),
+                "bot":config.lark.as_ref().map(|s| &s.bot_open_id),
+                "platform":if config.lark.is_some() { "lark" } else { "slack" },
                 "started_at":runtime.started_at,
                 "observe_only":observe_only,
                 "slack":runtime.slack_status,

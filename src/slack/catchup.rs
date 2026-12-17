@@ -138,7 +138,10 @@ impl<H: History> Catchup<H> {
                         None
                     }
                     .map_or(
-                        attention::Intake::Catchup(cutoff),
+                        attention::Intake::Catchup {
+                            cutoff,
+                            recover_stale: true,
+                        },
                         attention::Intake::OwnerInstruction,
                     );
                     prepared.push((message, self.receiver.ids.next("obligation"), route));

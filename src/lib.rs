@@ -11,6 +11,7 @@ pub mod dashboard;
 pub mod doctor;
 pub mod exec;
 pub mod github;
+pub mod lark;
 pub mod machines;
 pub mod overleaf;
 pub mod parent;

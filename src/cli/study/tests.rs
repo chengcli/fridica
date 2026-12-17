@@ -327,3 +327,22 @@ async fn the_watcher_reads_only_its_thread_attributes_replies_and_sends_nothing_
         .join("TTEST-UBOT-DTEST-1700000000.000005.json")
         .exists());
 }
+
+#[test]
+fn lark_study_grant_is_scoped_to_one_human_sender_and_native_thread() {
+    let mut g = grant();
+    g.team = "cli_app".into();
+    g.owner = "ou_admin".into();
+    g.sender = "ou_sender".into();
+    g.channel = "oc_private".into();
+    g.root_ts = "om_root".into();
+    assert!(g.validate("cli_app", "ou_admin").is_ok());
+    assert!(g.validate("cli_other", "ou_admin").is_err());
+    let m = json!({"type":"message","user":"ou_sender","ts":"om_question","thread_ts":"om_root","text":"Ready?"});
+    assert!(g.question(&m).is_some());
+    let mut changed = m.clone();
+    changed["edited"] = json!(true);
+    assert!(g.question(&changed).is_none());
+    g.sender = "ou_admin".into();
+    assert!(g.validate("cli_app", "ou_admin").is_err());
+}

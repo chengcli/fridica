@@ -2,6 +2,7 @@
 //! deployment record and fresh read-only startup diagnostics.
 pub mod composition;
 mod jira;
+pub mod lark;
 pub mod log;
 pub mod probe;
 use crate::{
@@ -88,9 +89,9 @@ impl Lifecycle for ControlServer {
 
 /// Private, non-Debug credential holder. Reading credentials precedes opening
 /// the state database, and errors identify settings without exposing values.
-pub struct Credentials {
-    app: String,
-    user: String,
+pub enum Credentials {
+    Slack { app: String, user: String },
+    Lark { secret: String },
 }
 impl Credentials {
     pub fn read(config: &Config, env: impl Fn(&str) -> Option<String>) -> Result<Self> {
@@ -102,6 +103,10 @@ impl Credentials {
         env: impl Fn(&str) -> Option<String>,
         store: &dyn fridica_core::secret::SecretStore,
     ) -> Result<Self> {
+        if let Some(lark) = &config.lark {
+            let secret = crate::lark::secret_from_store(lark, env, store)?;
+            return Ok(Self::Lark { secret });
+        }
         let read = |name: &str,
                     reference: Option<&fridica_core::secret::KeyringRef>,
                     prefix: &str|
@@ -121,7 +126,7 @@ impl Credentials {
             }
             Ok(token)
         };
-        Ok(Self {
+        Ok(Self::Slack {
             app: read(
                 &config.slack.app_token_env,
                 config.slack.app_token.as_ref(),
@@ -267,6 +272,10 @@ async fn run(
     if *stop.borrow() {
         return Ok(());
     }
+    let (app, user) = match credentials {
+        Credentials::Lark { secret } => return lark::run(config, secret, stop, host).await,
+        Credentials::Slack { app, user } => (app, user),
+    };
     let config = Arc::new(config);
     let store = Store::open(config.state.path.clone()).await?;
     let shared: Shared = Arc::new(store.clone());
@@ -277,7 +286,7 @@ async fn run(
             &config,
             shared.clone(),
             clock.clone(),
-            credentials.user,
+            user,
             Duration::from_secs(30),
         )?,
     ));
@@ -325,11 +334,8 @@ async fn run(
     let runtime = composition::start(config.clone(), store, web, clock, Arc::new(RandomIds), mode)
         .await?
         .with_configuration_context(context);
-    let service = runtime.slack_service(
-        credentials.app,
-        socket::Options::default(),
-        service::Options::default(),
-    )?;
+    let service =
+        runtime.slack_service(app, socket::Options::default(), service::Options::default())?;
     let controls = ControlServer::new(
         config,
         Arc::new(Api::new(service.runtime())),

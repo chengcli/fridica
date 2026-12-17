@@ -19,6 +19,11 @@ const documentStub = { createElement: (tag) => new Node(tag), createElementNS: (
 const app = (() => { global.document = undefined; const exported = require("../assets/dashboard/app.js"); return exported; })();
 global.document = documentStub;
 
+test("Lark conversations open the configured Lark chat rather than a Slack archive", () => {
+  assert.strictEqual(app.slackUrl({key:{channel:"oc_room",root_ts:"om_root"}}), "https://applink.larksuite.com/client/chat/open?openChatId=oc_room");
+  assert.strictEqual(app.slackUrl({key:{channel:"C1",root_ts:"123.456"}}), "https://app.slack.com/archives/C1/p123456");
+});
+
 test("el builds nested nodes and skips empty children", () => {
   const node = app.el("div", { class: "card", title: "t" }, "a", null, false, ["b", app.el("span", {}, "c")]);
   assert.strictEqual(node.className, "card");

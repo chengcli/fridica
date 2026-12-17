@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "members": [
+    {"id": "coordinator", "name": "Team Assistant", "roles": ["coordinator"]},
+    {"id": "research", "name": "Research Assistant", "roles": ["researcher"]},
+    {"id": "development", "name": "Development Assistant", "roles": ["implementer", "frontend", "backend", "integration", "automation", "performance"]},
+    {"id": "testing", "name": "Test Assistant", "roles": ["tester"]},
+    {"id": "verification", "name": "Verification Assistant", "roles": ["reviewer", "security_reviewer", "quality_reviewer", "acceptance"]}
+  ]
+}

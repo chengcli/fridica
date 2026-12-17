@@ -224,8 +224,9 @@ pub async fn start<S: Delivery + Downloader + Reader + 'static>(
     // Runtime supplies one durable approval broker to the supervisor and controls.
     let runtime = Runtime::start(store, config, adapters, clock, ids, observe_only)
         .await?
-        .with_configuration_editor(parent_factory, context)
         .with_files(files)
         .with_heads(heads);
-    Ok(runtime)
+    // The editor only changes parent/limit settings. Transport credentials and
+    // chat scope remain immutable until restart on either platform.
+    Ok(runtime.with_configuration_editor(parent_factory, context))
 }

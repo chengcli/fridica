@@ -26,7 +26,10 @@ pub async fn read(
     let deadline = tokio::time::Instant::now() + timeout;
     let mut budget = TEXT_BUDGET;
     let mut found = vec![];
-    for link in permalinks(&text) {
+    for link in permalinks(&text)
+        .into_iter()
+        .chain(crate::lark::links::references(&text))
+    {
         if budget == 0 {
             break;
         }

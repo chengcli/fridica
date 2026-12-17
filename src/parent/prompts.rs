@@ -25,13 +25,17 @@ pub fn build(
         "decide" | "repair" => (
             format!("{}\n\n{ACTION}\n", rules.parent()),
             super::schema::decision(&super::schema::Choices {
-                roles: crate::config::roles::worker_roles().to_vec(),
+                roles: config.owner.worker_roles().to_vec(),
                 ..super::schema::Choices::from_session(&request.session)
             }),
             &config.parent.model,
         ),
         _ => bail!("unsupported parent call"),
     };
+    if config.lark.is_some() {
+        instructions.push_str("\n\n");
+        instructions.push_str(crate::config::prompts::LARK);
+    }
     if matches!(request.call.as_str(), "decide" | "repair") {
         crate::workers::deliverables::parent_schema(&mut schema);
     }
@@ -67,12 +71,15 @@ pub fn build(
     let linked_threads = session
         .as_object_mut()
         .and_then(|s| s.remove("linked_threads"));
-    let mut data = json!({"now":request.session["now"],"owner_id":config.owner.slack_user,"profile":config.owner.profile,
+    let mut data = json!({"now":request.session["now"],"owner_id":config.administrator(),"bot_id":config.lark.as_ref().map(|s| &s.bot_open_id),"profile":config.owner.profile,
         "memory":memory.to_value(),"session":session,"trigger":trigger,"history":history,"obligations":request.obligations,"linked":request.linked,
         "machines":request.session["machines"],"workers":request.session["work"]["workers"],
         "delegation_allowed":request.session["channel"].as_str().is_some_and(|c|config.slack.may_delegate(c)) && request.session["driver"]!="external",
         "limits":{"reply_chars":config.limits.reply_chars,"max_delegations":config.limits.max_delegations_per_turn,"max_workers":config.limits.max_workers_per_thread},
         "repair":{"errors":request.errors,"previous_answer":request.previous}});
+    if let Some(lark) = &config.lark {
+        data["lark_peers"] = json!(lark.peers);
+    }
     for service in crate::research::SERVICES
         .into_iter()
         .filter(|s| s.enabled(config))

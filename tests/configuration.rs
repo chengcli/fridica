@@ -82,6 +82,39 @@ fn basic(root: &Path) -> String {
 }
 
 #[test]
+fn team_roles_are_configurable_without_changing_default_slack_roles() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    setup(root);
+    let parse = |roles: &str| {
+        loader::parse(
+            &basic(root).replace("[owner]", &format!("[owner]\nworker_roles = {roles}")),
+            &root.join("config.toml"),
+            &context(root),
+        )
+    };
+    let configured = parse("['researcher', 'reviewer']").unwrap();
+    let value = serde_json::to_value(&configured).unwrap();
+    assert_eq!(
+        value["owner"]["worker_roles"],
+        serde_json::json!(["researcher", "reviewer"])
+    );
+    for invalid in [
+        "[]",
+        "['general']",
+        "['reviewer', 'reviewer']",
+        "['Not a role']",
+    ] {
+        assert!(parse(invalid).is_err(), "accepted {invalid}");
+    }
+    let default = loader::parse(&basic(root), &root.join("config.toml"), &context(root)).unwrap();
+    // Default snapshots remain compatible with existing Slack installations.
+    assert!(serde_json::to_value(default).unwrap()["owner"]
+        .get("worker_roles")
+        .is_none());
+}
+
+#[test]
 fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -55,6 +55,43 @@ impl Configure {
     pub async fn run(self, context: &LoadContext) -> Result<()> {
         let path = setup::path(self.config.as_deref(), context)?;
         let draft = Draft::open(path.clone())?;
+        if let Some(settings) = draft.lark()? {
+            let identity = if self.detect {
+                let secret = crate::lark::secret(&settings, |name| std::env::var(name).ok())?;
+                let client = crate::lark::client::Client::new(settings.clone(), secret)?;
+                let channels = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+                    client.validate().await?;
+                    client.joined_chats().await
+                })
+                .await
+                .map_err(|_| {
+                    anyhow::anyhow!("Lark discovery timed out; configuration unchanged")
+                })??;
+                let found = Discovery {
+                    owner: settings.admin_open_id.unwrap_or_default(),
+                    workspace: settings.app_id,
+                    channels,
+                    warnings: vec![],
+                };
+                Identity {
+                    owner: None,
+                    workspace: None,
+                    channels: select(&found, &self.names)?,
+                }
+            } else {
+                Identity {
+                    owner: self.owner_id,
+                    workspace: self.workspace_id,
+                    channels: self.channels,
+                }
+            };
+            draft.apply(identity)?;
+            println!(
+                "Updated {}. Restart the Lark daemon to apply identity or chat changes.",
+                path.display()
+            );
+            return Ok(());
+        }
         if self.detect {
             let variable = draft.token_variable()?;
             let reference = draft.user_token_ref()?;

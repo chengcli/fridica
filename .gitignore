@@ -15,3 +15,5 @@ node_modules/
 .overleaf-mcp-*/
 fridica.data/
 wheelhouse/
+vendors.local.json
+*.before-vendors-*
