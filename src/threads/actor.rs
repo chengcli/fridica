@@ -617,6 +617,19 @@ impl<P: Parent> Actor<P> {
         // Addressed messages in a blocked thread reach the parent so it can
         // decide whether the new instruction actually resolves the blocker.
         let outcome = attention_gate(&gate, gate.text.contains(&format!("<@{}>", self.owner)));
+        // A measured completion is evidence for the tracked thread's starter.
+        // Keep ordinary peer quotas and the gate's pause, reset and blocked rules.
+        if outcome.kind == "ignore"
+            && gate.status != "blocked"
+            && request.session["jira_peer_reports"].is_array()
+        {
+            return Ok(Gate::Respond(Respond {
+                class: "peer".into(),
+                turn: gate.turns.max(gate.peer_turn).saturating_add(1),
+                verdict: "respond: tracked peer workload".into(),
+                unsolicited: false,
+            }));
+        }
         let mut verdict = format!("{}: {}", outcome.kind, outcome.reason);
         if matches!(outcome.kind.as_str(), "ignore" | "observe") {
             return Ok(Gate::Settle(verdict));

@@ -165,7 +165,7 @@ enabled = false
 # [jira.watch]
 # enabled = true
 # interval_minutes = 30
-# factor = 3.0           # stalled when idle > factor x points x hours per point
+# factor = 2.0           # stalled when idle > factor x points x hours per point
 # hours_per_point = 2.0
 # learn = false          # true: take hours per point from finished issues
 # min_hours = 12.0       # never stalled before this

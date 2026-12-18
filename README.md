@@ -328,6 +328,22 @@ includes approval waits and is reported separately. Missing telemetry leaves
 usage unknown. Only measured worker turns, including format repairs, count.
 Parent calls and independently running subagents are outside this measurement.
 
+**Share measured work in Slack.** Fridica appends the measured points and
+normalized token count to completion reports, including when Jira is disabled.
+An estimate appears only when a role forecast was available before the job
+started. It can differ from the Jira estimate. For example, a report might end
+with `Estimated 5 SP · Actual 8 SP · 76420 normalized tokens`. Jobs without
+usage data and Jira tracking receipts add no workload summary.
+
+In a thread already linked to a configured Jira issue or sprint, the starter’s
+Fridica can process a peer report without an @mention. Both instances need
+this version. Fridica checks the Slack sender, thread and report metadata
+against the visible summary. The parent matches the work to an existing issue
+before delegating an authorized update. The Jira worker checks the sender,
+job and attempt against prior evidence to avoid double counting. Plain text
+alone cannot trigger this workflow. If a batch exceeds the message or metadata
+budget, its measurements go in the details attachment for manual review.
+
 **Show bot work on a Jira dashboard.** Add four editable fields to the project's task layout: **Executing bot** (short text), **Pull request** (short text), **Latest progress** (short text) and **Last reported** (time stamp/date-time picker). Map their actual site-specific IDs in the thread starter's config. Example:
 
 ```toml

@@ -23,3 +23,4 @@ mod results;
 pub mod runtime;
 pub mod service;
 pub mod verdict;
+pub(crate) mod workload;
