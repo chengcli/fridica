@@ -376,10 +376,11 @@ mod tests {
         .iter()
         .map(issue)
         .collect();
-        // 5 points at 2 h a point and factor 3 allow 30 h; 3 default points 18 h.
-        let (none, record) = stalled(&issues, 2., &settings, &json!({}), at + 17. * HOUR);
+        // At 2 hours per point, the default 2× factor allows 20 hours for 5 points
+        // and 12 hours for an unestimated issue (3 points).
+        let (none, record) = stalled(&issues, 2., &settings, &json!({}), at + 12. * HOUR);
         assert!(none.is_empty() && record == json!({}));
-        let (found, record) = stalled(&issues, 2., &settings, &json!({}), at + 31. * HOUR);
+        let (found, record) = stalled(&issues, 2., &settings, &json!({}), at + 21. * HOUR);
         let keys: Vec<_> = found.iter().map(|f| f.key.as_str()).collect();
         assert_eq!(keys, ["PM-2", "PM-1"]);
         assert_eq!(
@@ -388,7 +389,7 @@ mod tests {
                 found[0].estimated,
                 found[0].allowance_hours
             ),
-            (3., false, 18.)
+            (3., false, 12.)
         );
         assert_eq!(
             (
@@ -396,20 +397,20 @@ mod tests {
                 found[1].allowance_hours,
                 found[1].report
             ),
-            (31., 30., 1)
+            (21., 20., 1)
         );
         // The same stretch is not reported again until a further allowance passes.
-        let (again, kept) = stalled(&issues, 2., &settings, &record, at + 35. * HOUR);
+        let (again, kept) = stalled(&issues, 2., &settings, &record, at + 24. * HOUR);
         assert!(again.is_empty());
         assert_eq!(kept, record);
-        let (later, record) = stalled(&issues, 2., &settings, &record, at + 37. * HOUR);
+        let (later, record) = stalled(&issues, 2., &settings, &record, at + 25. * HOUR);
         assert_eq!(later.len(), 1);
         assert_eq!((later[0].key.as_str(), later[0].report), ("PM-2", 2));
         // Activity starts a new stretch and drops the record.
         let mut moved = issues.clone();
         moved[1].updated += 30. * HOUR;
         moved[1].updated_text = "2026-12-14T22:14-0500".into();
-        let (found, record) = stalled(&moved, 2., &settings, &record, at + 40. * HOUR);
+        let (found, record) = stalled(&moved, 2., &settings, &record, at + 31. * HOUR);
         assert!(found.is_empty());
         assert_eq!(record["PM-1"]["reports"], 1);
         assert!(record.get("PM-2").is_none());
@@ -425,7 +426,7 @@ mod tests {
             Some(1.),
             "2026-12-13T16:14-0500",
         ));
-        // 1 point at 1 h a point would allow 3 h; the floor is 12 h.
+        // 1 point at 1 h a point would allow 2 h; the floor is 12 h.
         let (found, _) = stalled(
             std::slice::from_ref(&small),
             1.,

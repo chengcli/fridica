@@ -91,7 +91,7 @@ impl Harness {
         config.jira.enabled = true;
         change(&mut config);
         let store = Store::open(dir.path().join("db")).await.unwrap();
-        let clock = Arc::new(ReplayClock::new(UPDATED + 40. * HOUR));
+        let clock = Arc::new(ReplayClock::new(UPDATED + 21. * HOUR));
         let board = Arc::new(Fake::default());
         let watcher = Watcher {
             config: Arc::new(config),
@@ -178,8 +178,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         row("PM-1", "In Progress", Some(5.)),
         row("PM-2", "To Do", Some(1.)),
     ];
-    // 5 points at the configured 2 h a point and factor 3 allow 30 h; the
-    // issue has been idle for 40.
+    // At 2 hours per point and a 2× multiplier, 21 idle hours exceed the 20-hour allowance.
     let reports = h.pass().await;
     assert_eq!(reports.len(), 1, "only the owner's thread is watched");
     let (session, report) = &reports[0];
@@ -206,7 +205,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
     );
     let summary = h.scalar("SELECT summary FROM obligations").await;
     assert!(
-        summary.contains("PM-1 (In Progress, 5 pts, Sihe) idle 40 h, allowance 30 h"),
+        summary.contains("PM-1 (In Progress, 5 pts, Sihe) idle 21 h, allowance 20 h"),
         "{summary}"
     );
     let source: Value =
@@ -253,7 +252,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         "1"
     );
     // A further allowance later it is reported again.
-    h.later(21.);
+    h.later(20.);
     let reports = h.pass().await;
     assert_eq!(reports[0].1.stalled[0].report, 2);
     assert_eq!(
@@ -263,7 +262,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
     );
     // Activity on the issue withdraws the reports nobody acted on.
     let mut moved = row("PM-1", "In Progress", Some(5.));
-    moved["fields"]["updated"] = json!("2026-12-16T06:00-0500");
+    moved["fields"]["updated"] = json!("2026-12-15T10:00-0500");
     *h.board.sprint.lock().unwrap() = vec![moved];
     h.later(0.75);
     assert!(h.pass().await[0].1.stalled.is_empty());
@@ -355,7 +354,7 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
             done
         })
         .collect();
-    // At 10 h a point, 5 points allow 150 h: 40 h idle is not a stall.
+    // At 10 hours per point, 21 idle hours are well within the 100-hour allowance.
     let reports = h.pass().await;
     let report = &reports[0].1;
     assert_eq!((report.hours_per_point, report.samples), (10., 5));
