@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 pub(crate) const KEY: &str = "ai_workload";
 
-fn points(tokens: u64) -> u64 {
+pub(crate) fn points(tokens: u64) -> u64 {
     // Compare distances in token units so the midpoint rounds up.
     let (mut low, mut high) = (1_u128, 2_u128);
     while u128::from(tokens) * 2 >= (low + high) * 10_000 {

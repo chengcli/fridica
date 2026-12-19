@@ -157,6 +157,7 @@ fn queue_reply(
     session: &str,
     outcome: &Outcome,
     reply: &crate::core::parent::Reply,
+    workload: Option<String>,
     explicit_repeat: bool,
     rules: &Rules,
     progress: &mut Progress,
@@ -205,13 +206,16 @@ fn queue_reply(
             .collect();
         u.answer_for_handoff(from, &answers, post, rules.now)?;
     }
-    let meta = reply_meta(
+    let mut meta = reply_meta(
         request,
         session,
         &rules.owner,
         outcome.turn,
         reply.status.as_str(),
     );
+    if let Some(data) = workload {
+        meta["workload"] = data.into();
+    }
     let trigger_event = event_id(request)
         .or_else(|| request.trigger["origin"]["event_id"].as_str())
         .or_else(|| request.trigger["refused"]["trigger_event"].as_str())
@@ -385,9 +389,11 @@ pub(super) async fn commit(
                 progress.status = reply.status.as_str().into();
             }
             let files = super::results::Files::load(u, request, &session)?;
+            let mut workload = None;
             if let Some(reply) = outcome.decision.reply.as_mut().filter(|r| r.send) {
                 files.describe(reply);
-                super::replies::render(u, request, &rules.owner, reply, rules.reply_limit)?;
+                workload =
+                    super::replies::render(u, request, &rules.owner, reply, rules.reply_limit)?;
             }
             let decision = &outcome.decision;
             let mut posted = None;
@@ -399,6 +405,7 @@ pub(super) async fn commit(
                     &session,
                     &outcome,
                     reply,
+                    workload,
                     explicit,
                     &rules,
                     &mut progress,

@@ -101,7 +101,7 @@ whether `factor` suits a board before relying on the watch.
 [jira.watch]
 enabled = true
 interval_minutes = 30
-factor = 3.0           # stalled when idle > factor x points x hours per point
+factor = 2.0           # stalled when idle > factor x points x hours per point
 hours_per_point = 2.0
 learn = false          # true: take hours per point from finished issues
 min_hours = 12.0       # never stalled before this
@@ -110,8 +110,9 @@ calibration_days = 30  # with learn: how far back finished issues count
 min_samples = 5        # with learn: fewer than this, hours_per_point is used
 ```
 
-With the defaults an issue is reported after max(12, 6 × points) hours with
-no Jira activity: 12 hours for 1 or 2 points, 18 for 3, 30 for 5, 48 for 8.
+With the defaults, the watcher reports an issue after more than max(12, 4 × points)
+hours of inactivity in Jira. The thresholds are 12 hours for 1 to 3 points,
+20 for 5, and 32 for 8.
 
 ## Limits
 

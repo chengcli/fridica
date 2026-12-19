@@ -54,7 +54,7 @@ pub(super) fn render(
     owner: &str,
     reply: &mut crate::core::parent::Reply,
     limit: usize,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let session = request.session["id"].as_str().unwrap_or("");
     let messages = u.latest_messages(session)?;
     let people = crate::core::render::participants(owner, messages);
@@ -84,13 +84,15 @@ pub(super) fn render(
     } else {
         reply.text = super::verdict::hoist(&reply.text);
     }
+    let (footer, metadata) = super::workload::outgoing(request, limit, &mut reply.details);
     (reply.text, reply.details) = crate::core::render::reply(
         &reply.text,
         &reply.details,
         matches!(reply.status, crate::core::parent::ReplyStatus::Waiting),
         &requester,
         &people,
-        limit,
+        limit.saturating_sub(footer.chars().count()),
     );
-    Ok(())
+    reply.text.push_str(&footer);
+    Ok(metadata)
 }

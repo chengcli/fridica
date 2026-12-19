@@ -6945,3 +6945,108 @@ async fn check_tracking_receipt(field: &str, prefix: &str, url: &str) {
     assert_eq!((delivered.started, delivered.delivered), (0, 1));
     assert_eq!(h.parent.calls.lock().unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn jira_starter_receives_measured_slack_reports_from_peers_without_jira() {
+    let peer = Harness::new(vec![delegate()], false).await;
+    assert!(!peer.config.jira.enabled);
+    peer.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({
+            "status":"done","summary":"Checks passed","report":"CANOE-42 checks passed.",
+            "annotations":{"ai_workload":{"version":1,"attempt":1,"normalized_tokens":76420,
+                "actual_points":8,"tokens":{"input":1234},"model":"private-model"}}
+        }))
+        .unwrap(),
+        backend_session_id: "private-session".into(),
+    }));
+    peer.intake(false).await;
+    assert_eq!(peer.runtime.pass().await.unwrap().started, 1);
+    peer.finish(1, 1).await;
+    assert_eq!(peer.runtime.pass().await.unwrap().delivered, 1);
+    let post = peer.sink.calls.lock().unwrap().last().unwrap().post.clone();
+    assert_eq!(
+        post.text,
+        "CANOE-42 checks passed.\nActual 8 SP · 76420 normalized tokens"
+    );
+    let mut payload = fridica::slack::web::metadata(post.meta.as_ref().unwrap());
+    assert!(!payload.to_string().contains("private"));
+    assert!(!payload.to_string().contains("1234"));
+    // The second harness is the thread starter. Give the first its peer identity.
+    payload["event_payload"]["owner"] = json!("UPEER");
+    let mut message = fridica::slack::ingress::normalize(
+        &json!({"type":"event_callback", "event_id":"peer-work", "team_id":"TTEAM",
+            "event":{"type":"message","channel":"CROOM","user":"UPEER",
+                "ts":"101.1","thread_ts":"100.1","text":post.text,"metadata":payload}}),
+        "socket",
+    )
+    .unwrap();
+    let mut tracking = delegate();
+    tracking["delegations"][0]["brief"] = json!("Jira tracking: record peer evidence for CANOE-42");
+    let starter = Harness::with_machines(vec![tracking], false, Arc::new(NoJobIo),
+        "[jira]\nenabled=true\n[machines.local.policy]\nmode='write'\nnetwork=['mcp.atlassian.com']", None).await;
+    starter.intake_from("UOWNER", false).await;
+    starter.runtime.pass().await.unwrap();
+    starter.runtime.intake(message.clone()).await.unwrap();
+    starter.runtime.pass().await.unwrap();
+    assert!(
+        starter.parent.calls.lock().unwrap().is_empty(),
+        "untracked thread"
+    );
+    starter
+        .store
+        .call(|c| {
+            c.execute(
+                "UPDATE threads SET context_json=?1",
+                [
+                    json!({"jira_issue":"https://fridica.atlassian.net/browse/CANOE-42"})
+                        .to_string(),
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    message.event_id = "peer-tracked".into();
+    message.ts = "102.1".into();
+    assert!(starter
+        .runtime
+        .intake(message.clone())
+        .await
+        .unwrap()
+        .is_some());
+    assert!(starter.runtime.intake(message).await.unwrap().is_none());
+    assert_eq!(starter.runtime.pass().await.unwrap().started, 1);
+    let job = peer.scalar("SELECT id FROM jobs").await;
+    {
+        let calls = starter.parent.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        let reports = &calls[0].session["jira_peer_reports"];
+        assert_eq!(
+            reports,
+            &json!([{"sender":"UPEER","ts":"102.1","job_id":job,
+                "ai_workload":{"version":1,"attempt":1,"normalized_tokens":76420,"actual_points":8}}])
+        );
+    }
+    starter.worker.outcomes.lock().unwrap().push_back(Ok(Outcome {
+        result: serde_json::from_value(json!({
+            "status":"done","summary":"Recorded peer work","report":"Jira issue: https://fridica.atlassian.net/browse/CANOE-42",
+            "annotations":{"ai_workload":{"version":1,"attempt":1,"normalized_tokens":10000,"actual_points":1}}
+        })).unwrap(),
+        backend_session_id:"tracking-session".into(),
+    }));
+    starter.finish(1, 1).await;
+    assert_eq!(starter.runtime.pass().await.unwrap().delivered, 1);
+    let receipt = starter
+        .sink
+        .calls
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .post
+        .clone();
+    assert!(receipt.meta.unwrap()["workload"].is_null());
+    assert!(!receipt.text.contains("normalized tokens"));
+    assert_eq!(starter.parent.calls.lock().unwrap().len(), 1);
+    starter.runtime.close().await.unwrap();
+}

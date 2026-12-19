@@ -65,7 +65,10 @@ impl Service {
                  An unavailable actual field does not block setting a verified estimate.\n\
                  For a brief starting with 'Jira tracking:', include the thread permalink in the sprint goal. \
                  Match items by jira_thread_label and their PR or deliverable. Apply the thread label to new items. \
-                 Check the job ID before posting evidence comments. End a successful campaign report with a separate line: \
+                 Check the job ID before posting evidence comments. \
+                 For peer workload, verify the assignment and issue against existing thread evidence. \
+                 Deduplicate by Slack sender, job ID and attempt before recording measured points. \
+                 Preserve existing estimates and never count a re-posted measurement twice. End a successful campaign report with a separate line: \
                  Jira sprint: https://SITE.atlassian.net/issues/?jql=sprint%20%3D%20ID (use the verified numeric ID). \
                  For a standalone task end with: Jira issue: https://SITE.atlassian.net/browse/KEY-123.",
                 fridica_agent::jira::INSTRUCTIONS
