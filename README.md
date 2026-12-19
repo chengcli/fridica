@@ -250,6 +250,10 @@ The parent reads thread history, selected text attachments and worker summaries.
 
 Customize the owner's voice and delegation rules in `contract.md` beside the configuration. Keep the required `## Participation` and `## Replies` headings. Use `## Delegation` for parent instructions and `## Worker reports` for instructions given to workers. [Default contract](assets/contract.md)
 
+The default **Scheduled follow-ups** policy lives under `## Replies`. It guides the parent to review due commitments together, send one reminder after 24 hours without an answer and escalate once after 48 hours from the initial request. Agreed dates, holds and working hours take priority. These are instructions for handling wake-ups. Timing depends on the deadlines the parent records and when the daemon runs.
+
+Upgrading preserves your local contract. To adopt the policy, copy the **Scheduled follow-ups** block into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
+
 ### Track a project in Jira
 
 Use **one Jira API token** for Fridica's MCP tools, read-only checks and story point setup. Set `JIRA_API_TOKEN` in the daemon environment or run `fridica secret set jira/token`. A nonempty environment variable takes precedence over the keyring. When upgrading, rename your `ATLASSIAN_MCP_TOKEN` export to `JIRA_API_TOKEN`. An existing `jira/token` keyring entry works unchanged.

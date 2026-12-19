@@ -220,3 +220,24 @@ fn retired_contract_sections_are_ignored_instead_of_becoming_shared_rules() {
     assert!(rules.parent().contains("Keep this rule."));
     assert!(!contract::DEFAULT.contains("## Debriefs"));
 }
+
+#[test]
+fn scheduled_follow_ups_are_parent_only_and_respect_owner_overrides() {
+    let defaults = contract::load(None).unwrap();
+    for marker in ["obligation_due", "24 hours", "48 hours"] {
+        assert!(defaults.parent().contains(marker));
+        assert!(!defaults.participation.contains(marker));
+        assert!(!defaults.worker().contains(marker));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("contract.md");
+    std::fs::write(
+        &path,
+        "## Participation\nObserve.\n## Replies\nWait for the owner.",
+    )
+    .unwrap();
+    let custom = contract::load(Some(&path)).unwrap();
+    assert!(!custom.parent().contains("obligation_due"));
+    assert_eq!(custom.delegation, defaults.delegation);
+    assert_eq!(custom.workers, defaults.workers);
+}
