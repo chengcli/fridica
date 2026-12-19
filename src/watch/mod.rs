@@ -279,13 +279,11 @@ fn ask(session: &str, target: &Target, report: &Report, now: f64) -> NewAsk {
         .iter()
         .map(|f| {
             format!(
-                "{} ({}{}, {}{} pts, {}) idle {}, allowance {}",
+                "{} ({}, {} ×{}, {}{} pts, {}) idle {}, allowance {}",
                 f.key,
                 f.status,
-                f.priority
-                    .as_ref()
-                    .map(|p| format!(", {p} ×{}", f.priority_weight))
-                    .unwrap_or_default(),
+                f.priority,
+                f.priority_weight,
                 if f.estimated {
                     ""
                 } else {

@@ -19,7 +19,7 @@ pub struct Issue {
     /// Jira's status category: `To Do`, `In Progress` or `Done`.
     pub category: String,
     pub assignee: Option<String>,
-    pub priority: Option<String>,
+    pub priority: String,
     pub points: Option<f64>,
     /// Jira's `updated`, as it wrote it and in seconds since the epoch.
     pub updated_text: String,
@@ -88,7 +88,8 @@ impl Issue {
                 .or_else(|| fields["priority"].as_str())
                 .map(str::trim)
                 .filter(|name| !name.is_empty())
-                .map(str::to_owned),
+                .unwrap_or("Medium")
+                .to_owned(),
             points: custom(fields, estimate)
                 .and_then(Value::as_f64)
                 .filter(|p| p.is_finite() && *p > 0.),
@@ -103,13 +104,13 @@ impl Issue {
     }
 
     fn priority_weight(&self) -> f64 {
-        match self.priority.as_deref() {
-            Some(name) if name.eq_ignore_ascii_case("Highest") => 0.1,
-            Some(name) if name.eq_ignore_ascii_case("High") => 0.2,
-            Some(name) if name.eq_ignore_ascii_case("Medium") => 0.5,
-            Some(name) if name.eq_ignore_ascii_case("Low") => 0.8,
-            // Lowest, absent priorities and custom levels keep the regular cadence.
-            _ => 1.0,
+        match self.priority.as_str() {
+            name if name.eq_ignore_ascii_case("Highest") => 0.1,
+            name if name.eq_ignore_ascii_case("High") => 0.2,
+            name if name.eq_ignore_ascii_case("Low") => 0.8,
+            name if name.eq_ignore_ascii_case("Lowest") => 1.0,
+            // Medium and unrecognized levels use the default cadence.
+            _ => 0.5,
         }
     }
 
@@ -161,7 +162,7 @@ pub struct Finding {
     pub summary: String,
     pub status: String,
     pub assignee: Option<String>,
-    pub priority: Option<String>,
+    pub priority: String,
     pub priority_weight: f64,
     pub points: f64,
     /// Whether `points` is the issue's own estimate or the default.
@@ -216,7 +217,7 @@ pub struct Standing {
     pub key: String,
     pub status: String,
     pub assignee: Option<String>,
-    pub priority: Option<String>,
+    pub priority: String,
     pub priority_weight: f64,
     pub points: f64,
     /// False when the issue has no estimate and the default was used.
@@ -360,6 +361,7 @@ mod tests {
             "2026-12-13T16:14-0500",
         ));
         assert_eq!(parsed.points, Some(5.));
+        assert_eq!(parsed.priority, "Medium");
         assert_eq!(parsed.assignee.as_deref(), Some("Sihe"));
         // 16:14 at UTC-5 is 21:14 UTC.
         assert_eq!(parsed.updated, 1_797_196_440.);
@@ -417,8 +419,9 @@ mod tests {
             (json!({"name":"Medium"}), 0.5, 10.),
             (json!(" low "), 0.8, 16.),
             (json!({"name":"Lowest"}), 1., 20.),
-            (json!({"name":"Custom"}), 1., 20.),
-            (Value::Null, 1., 20.),
+            (json!({"name":"Custom"}), 0.5, 10.),
+            (json!({"name":"  "}), 0.5, 10.),
+            (Value::Null, 0.5, 10.),
         ] {
             let mut raw = row("PM-1", "In Progress", Some(5.), "2026-12-13T16:14-0500");
             raw["fields"]["priority"] = priority;
@@ -472,7 +475,10 @@ mod tests {
             row("PM-4", "Done", Some(1.), updated),
         ]
         .iter()
-        .map(issue)
+        .map(|raw| Issue {
+            priority: "Lowest".into(),
+            ..issue(raw)
+        })
         .collect();
         // At 2 hours per point, the default 2× factor allows 20 hours for 5 points
         // and 12 hours for an unestimated issue (3 points).
@@ -524,13 +530,13 @@ mod tests {
             Some(1.),
             "2026-12-13T16:14-0500",
         ));
-        // 1 point at 1 h a point would allow 2 h; the floor is 12 h.
+        // The regular 12-hour floor becomes 6 hours at the default Medium priority.
         let (found, _) = stalled(
             std::slice::from_ref(&small),
             1.,
             &settings,
             &json!({}),
-            at + 11. * HOUR,
+            at + 5. * HOUR,
         );
         assert!(found.is_empty());
         let (found, _) = stalled(
@@ -538,9 +544,9 @@ mod tests {
             1.,
             &settings,
             &json!({}),
-            at + 13. * HOUR,
+            at + 7. * HOUR,
         );
-        assert_eq!(found[0].allowance_hours, 12.);
+        assert_eq!(found[0].allowance_hours, 6.);
         small.kind = "Epic".into();
         let (found, _) = stalled(&[small], 1., &settings, &json!({}), at + 500. * HOUR);
         assert!(found.is_empty());

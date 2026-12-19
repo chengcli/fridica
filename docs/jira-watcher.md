@@ -113,7 +113,7 @@ min_samples = 5        # with learn: fewer than this, hours_per_point is used
 
 The regular allowance defaults to max(12, 4 × points) hours. The watcher reads
 Jira’s priority name on each poll and scales the entire allowance, including
-the minimum. Missing and unrecognized priorities use the regular interval.
+the minimum. Missing and unrecognized priorities use the Medium weight (0.5).
 
 | Jira priority | Weight | 3 points | 5 points | Parent reminder | Escalation |
 | --- | ---: | ---: | ---: | ---: | ---: |
