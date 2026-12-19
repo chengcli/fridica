@@ -923,7 +923,7 @@ async fn a_board_watcher_report_gives_the_parent_a_turn_with_the_finding() {
                             return vec![];
                         }
                         vec![json!({"key":"PM-1","fields":{"summary":"Port the solver",
-                            "issuetype":{"name":"Task"},
+                            "issuetype":{"name":"Task"},"priority":{"name":"High"},
                             "status":{"name":"In Progress","statusCategory":{"name":"In Progress"}},
                             "assignee":{"displayName":"Alice"},
                             "created":"2026-12-01T09:00-0500","updated":"2026-12-13T16:14-0500",
@@ -973,8 +973,8 @@ async fn a_board_watcher_report_gives_the_parent_a_turn_with_the_finding() {
             .await
             .unwrap();
     }
-    // 40 hours after the issue last changed; 5 points allow 30.
-    let now = 1_797_196_440. + 40. * 3600.;
+    // High priority reduces the regular 20-hour allowance to 4 hours.
+    let now = 1_797_196_440. + 5. * 3600.;
     f.clock.set(now);
     let watcher = fridica::watch::Watcher {
         config: f.config.clone(),
@@ -1000,7 +1000,11 @@ async fn a_board_watcher_report_gives_the_parent_a_turn_with_the_finding() {
             .find(|o| o["id"] == call.trigger["ref"])
             .unwrap();
         assert_eq!(ask["source"]["kind"], "jira_watch");
-        assert_eq!(ask["source"]["issues"][0]["key"], "PM-1");
+        let issue = &ask["source"]["issues"][0];
+        assert_eq!(issue["key"], "PM-1");
+        assert_eq!(issue["priority"], "High");
+        assert_eq!(issue["priority_weight"], 0.2);
+        assert_eq!(issue["allowance_hours"], 4.);
         assert_eq!(
             ask["source"]["issues"][0]["url"],
             "https://fridica.atlassian.net/browse/PM-1"

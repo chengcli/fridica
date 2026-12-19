@@ -20,6 +20,8 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Watch {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rulings: Option<Rulings>,
     pub enabled: bool,
     pub interval_minutes: u32,
     /// An issue is stalled when idle longer than this multiple of
@@ -30,7 +32,7 @@ pub struct Watch {
     /// Take the rate from the project's finished issues instead, once it
     /// has `min_samples` of them in the last `calibration_days`.
     pub learn: bool,
-    /// No issue is stalled before it has been idle this long.
+    /// Minimum regular idle allowance, before applying the priority weight.
     pub min_hours: f64,
     /// For an issue without an estimate.
     pub default_points: f64,
@@ -38,9 +40,18 @@ pub struct Watch {
     pub min_samples: usize,
 }
 
+/// Jira Cloud account IDs, scoped to the configured story-points site and project.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rulings {
+    pub pi_account_id: String,
+    pub suggestion_account_id: String,
+}
+
 impl Default for Watch {
     fn default() -> Self {
         Self {
+            rulings: None,
             enabled: true,
             interval_minutes: 30,
             factor: 2.,
@@ -60,6 +71,18 @@ impl Watch {
     }
 
     pub(super) fn validate(&self) -> Result<()> {
+        if let Some(ids) = &self.rulings {
+            for id in [&ids.pi_account_id, &ids.suggestion_account_id] {
+                ensure!(
+                    !id.is_empty()
+                        && id.len() <= 128
+                        && id
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b":_-.".contains(&b)),
+                    "jira.watch.rulings requires the PI and suggestion author's Jira account IDs"
+                );
+            }
+        }
         let within =
             |value: f64, low: f64, high: f64| value.is_finite() && (low..=high).contains(&value);
         ensure!(

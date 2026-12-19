@@ -33,6 +33,7 @@ fn row(key: &str, category: &str, points: Option<f64>) -> Value {
 struct Fake {
     sprint: Mutex<Vec<Value>>,
     finished: Mutex<Vec<Value>>,
+    rulings: Mutex<Vec<Value>>,
     fail: AtomicBool,
     calls: Mutex<Vec<(String, Vec<Query>)>>,
 }
@@ -51,7 +52,9 @@ impl Board for Fake {
             Ok(queries
                 .iter()
                 .map(|q| {
-                    if q.jql.starts_with("sprint = ") {
+                    if q.jql.contains("labels = ruling") {
+                        self.rulings.lock().unwrap().clone()
+                    } else if q.jql.starts_with("sprint = ") {
                         self.sprint.lock().unwrap().clone()
                     } else {
                         self.finished.lock().unwrap().clone()
@@ -178,7 +181,8 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         row("PM-1", "In Progress", Some(5.)),
         row("PM-2", "To Do", Some(1.)),
     ];
-    // At 2 hours per point and a 2× multiplier, 21 idle hours exceed the 20-hour allowance.
+    // Missing priority defaults to Medium, halving the 20-hour allowance.
+    h.clock.set(UPDATED + 11. * HOUR);
     let reports = h.pass().await;
     assert_eq!(reports.len(), 1, "only the owner's thread is watched");
     let (session, report) = &reports[0];
@@ -205,7 +209,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
     );
     let summary = h.scalar("SELECT summary FROM obligations").await;
     assert!(
-        summary.contains("PM-1 (In Progress, 5 pts, Sihe) idle 21 h, allowance 20 h"),
+        summary.contains("PM-1 (In Progress, Medium ×0.5, 5 pts, Sihe) idle 11 h, allowance 10 h"),
         "{summary}"
     );
     let source: Value =
@@ -252,7 +256,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         "1"
     );
     // A further allowance later it is reported again.
-    h.later(20.);
+    h.later(10.);
     let reports = h.pass().await;
     assert_eq!(reports[0].1.stalled[0].report, 2);
     assert_eq!(
@@ -262,7 +266,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
     );
     // Activity on the issue withdraws the reports nobody acted on.
     let mut moved = row("PM-1", "In Progress", Some(5.));
-    moved["fields"]["updated"] = json!("2026-12-15T10:00-0500");
+    moved["fields"]["updated"] = json!("2026-12-14T14:00-0500");
     *h.board.sprint.lock().unwrap() = vec![moved];
     h.later(0.75);
     assert!(h.pass().await[0].1.stalled.is_empty());
@@ -354,7 +358,7 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
             done
         })
         .collect();
-    // At 10 hours per point, 21 idle hours are well within the 100-hour allowance.
+    // At 10 hours per point, 21 idle hours are well within the 50-hour Medium allowance.
     let reports = h.pass().await;
     let report = &reports[0].1;
     assert_eq!((report.hours_per_point, report.samples), (10., 5));
@@ -375,4 +379,209 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
     h.later(24.);
     h.pass().await;
     assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 2);
+}
+
+#[tokio::test]
+async fn priority_reaches_parent_and_missed_intervals_do_not_cause_a_burst() {
+    let mut h = Harness::new().await;
+    let mut issue = row("PM-1", "In Progress", Some(5.));
+    issue["fields"]["priority"] = json!({"name":"Highest"});
+    *h.board.sprint.lock().unwrap() = vec![issue];
+    // First poll at 21 hours, ten weighted intervals into the idle stretch.
+    let reports = h.pass().await;
+    assert!(h.board.calls.lock().unwrap()[0].1[0]
+        .fields
+        .iter()
+        .any(|f| f == "priority"));
+    assert_eq!(reports[0].1.stalled[0].report, 1);
+    let source: Value =
+        serde_json::from_str(&h.scalar("SELECT source_json FROM obligations").await).unwrap();
+    let finding = &source["issues"][0];
+    assert_eq!(finding["priority"], "Highest");
+    assert_eq!(finding["priority_weight"], 0.1);
+    assert_eq!(finding["allowance_hours"], 2.);
+    h.later(0.75);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    h.later(0.75);
+    assert_eq!(h.pass().await[0].1.stalled[0].report, 2);
+}
+
+fn ruling_ids() -> fridica::config::jira::Rulings {
+    fridica::config::jira::Rulings {
+        pi_account_id: "pi".into(),
+        suggestion_account_id: "writer".into(),
+    }
+}
+
+fn comment(id: u64, author: &str, body: &str) -> Value {
+    json!({"id":id.to_string(),"author":{"accountId":author,"displayName":"PI"},"body":body})
+}
+
+fn decision(comments: Vec<Value>) -> Value {
+    json!({"key":"CANOE-147","fields":{"labels":["ruling"],
+        "comment":{"total":comments.len(),"comments":comments}}})
+}
+
+const SUGGESTION: &str = "Suggested ruling [CANOE-147]\nUse the reference floor.";
+
+#[tokio::test]
+async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
+    let mut h = Harness::with(|c| c.jira.watch.rulings = Some(ruling_ids())).await;
+    *h.board.sprint.lock().unwrap() = vec![row("CANOE-147", "To Do", None)];
+    *h.board.rulings.lock().unwrap() = vec![decision(vec![])];
+    h.pass().await;
+    {
+        let calls = h.board.calls.lock().unwrap();
+        let query = &calls[0].1[1];
+        assert_eq!(
+            query.jql,
+            "sprint = 7 AND project = CANOE AND labels = ruling AND statusCategory != Done"
+        );
+        assert_eq!(query.view, Some("full"));
+    }
+    let action = "SELECT json_extract(source_json,'$.action') FROM obligations ORDER BY created DESC LIMIT 1";
+    let count = "SELECT CAST(count(*) AS TEXT) FROM obligations";
+    assert_eq!(h.scalar(action).await, "suggest");
+    let mut comments = vec![
+        comment(1, "pi", "Agree"),
+        comment(2, "writer", SUGGESTION),
+        comment(3, "other", "Agree"),
+    ];
+    *h.board.rulings.lock().unwrap() = vec![decision(comments.clone())];
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "1");
+    comments.push(comment(4, "pi", "  aGrEe "));
+    *h.board.rulings.lock().unwrap() = vec![decision(comments.clone())];
+    h.later(1.);
+    h.pass().await;
+    let source: Value = serde_json::from_str(
+        &h.scalar("SELECT source_json FROM obligations ORDER BY created DESC LIMIT 1")
+            .await,
+    )
+    .unwrap();
+    assert_eq!(source["kind"], "jira_ruling");
+    assert_eq!(source["proposal"], 2);
+    assert_eq!(source["reply"], 4);
+    assert_eq!(source["action"], "agree");
+    assert!(!source.to_string().contains("reference floor"));
+    h.schedule = Schedule::default();
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "2");
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM obligations WHERE state='open'")
+            .await,
+        "2"
+    );
+    use fridica::core::time::Clock;
+    let now = h.clock.now();
+    assert_eq!(
+        h.store.transact(move |u| u.queue_due(now)).await.unwrap(),
+        2
+    );
+    comments.push(comment(5, "writer", SUGGESTION));
+    *h.board.rulings.lock().unwrap() = vec![decision(comments.clone())];
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(
+        h.scalar(count).await,
+        "2",
+        "old reply cannot accept new proposal"
+    );
+    comments.push(comment(6, "pi", "Use a different floor."));
+    *h.board.rulings.lock().unwrap() = vec![decision(comments.clone())];
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.scalar(action).await, "reply");
+    comments[5]["body"] = json!("Agree");
+    *h.board.rulings.lock().unwrap() = vec![decision(comments)];
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.scalar(action).await, "review");
+}
+
+#[test]
+fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
+    use watch::ruling::{inspect, Action};
+    let ids = ruling_ids();
+    let check = |row: &Value| inspect(row, &ids, "CANOE").unwrap().action;
+    let proposal = comment(10, "writer", SUGGESTION);
+    let vote = comment(11, "pi", "Agree");
+    let mut item = decision(vec![vote.clone(), proposal.clone()]);
+    assert_eq!(check(&item), Action::Agree);
+    assert!(inspect(&item, &ids, "OTHER").is_none());
+    item["fields"]["comment"]["truncated"] = json!(true);
+    assert_eq!(check(&item), Action::Review);
+    let mut shared = ids.clone();
+    shared.pi_account_id = "writer".into();
+    assert_eq!(
+        inspect(
+            &decision(vec![proposal.clone(), comment(12, "writer", "Agree")]),
+            &shared,
+            "CANOE"
+        )
+        .unwrap()
+        .action,
+        Action::Review
+    );
+    assert_eq!(
+        check(&decision(vec![
+            comment(9, "other", SUGGESTION),
+            vote.clone()
+        ])),
+        Action::Suggest
+    );
+    assert_eq!(
+        check(&decision(vec![
+            proposal.clone(),
+            comment(12, "pi", "Agree if validated")
+        ])),
+        Action::Reply
+    );
+    assert_eq!(
+        check(&decision(vec![
+            proposal.clone(),
+            vote.clone(),
+            comment(12, "pi", "Wait")
+        ])),
+        Action::Review
+    );
+    let mut truncated = vote;
+    truncated["bodyTruncated"] = json!(true);
+    assert_eq!(check(&decision(vec![proposal, truncated])), Action::Review);
+}
+
+#[test]
+fn edited_proposals_need_review_until_replaced_by_a_new_comment() {
+    use watch::ruling::{enqueue, inspect};
+    let target = watch::Target::parse(SPRINT).unwrap();
+    let mut state = json!({});
+    let mut observe = |items| {
+        let found = inspect(&decision(items), &ruling_ids(), "CANOE").unwrap();
+        let (saved, asks) = enqueue(OWNED, &target, &state, &[found], UPDATED);
+        state["rulings"] = saved;
+        asks.first()
+            .map(|ask| serde_json::from_str::<Value>(&ask.source).unwrap()["action"].clone())
+    };
+    let original = comment(1, "writer", SUGGESTION);
+    assert_eq!(observe(vec![original]), None);
+    let edit = comment(
+        1,
+        "writer",
+        "Suggested ruling [CANOE-147]\nChange the floor.",
+    );
+    assert_eq!(observe(vec![edit.clone()]), Some(json!("review")));
+    assert_eq!(observe(vec![edit.clone()]), None);
+    let vote = comment(2, "pi", "Agree");
+    assert_eq!(
+        observe(vec![edit.clone(), vote.clone()]),
+        Some(json!("review"))
+    );
+    assert_eq!(observe(vec![edit, vote]), None);
+    let revised = comment(3, "writer", SUGGESTION);
+    assert_eq!(observe(vec![revised.clone()]), None);
+    assert_eq!(
+        observe(vec![revised, comment(4, "pi", "Agree")]),
+        Some(json!("agree"))
+    );
 }

@@ -65,6 +65,7 @@ impl Service {
                  An unavailable actual field does not block setting a verified estimate.\n\
                  For a brief starting with 'Jira tracking:', include the thread permalink in the sprint goal. \
                  Match items by jira_thread_label and their PR or deliverable. Apply the thread label to new items. \
+                 Default new Jira tasks to Medium priority unless another priority is specified. Preserve existing priorities. \
                  Check the job ID before posting evidence comments. \
                  For peer workload, verify the assignment and issue against existing thread evidence. \
                  Deduplicate by Slack sender, job ID and attempt before recording measured points. \

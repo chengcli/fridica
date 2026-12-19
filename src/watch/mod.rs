@@ -6,6 +6,7 @@
 //! A watch is derived from thread state, never created: binding a sprint
 //! starts one, and closing the thread, finishing the sprint or pausing stops
 //! it. All it keeps is `jira_watch` in the thread's context.
+pub mod ruling;
 pub mod stall;
 
 use crate::{
@@ -123,6 +124,8 @@ pub struct Report {
     /// the configured one; below the configured minimum it is too.
     pub samples: usize,
     pub stalled: Vec<Finding>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rulings: Vec<ruling::Decision>,
     /// Every issue of the sprint is done.
     pub done: bool,
 }
@@ -143,10 +146,11 @@ fn record_from(state: &Value, target: &Target) -> Value {
     let mut record = serde_json::Map::new();
     for row in state["alerted"].as_array().into_iter().flatten() {
         if let Some(key) = row["key"].as_str() {
-            record.insert(
-                key.to_owned(),
-                json!({"updated":row["updated"],"reports":row["reports"]}),
-            );
+            let mut entry = json!({"updated":row["updated"],"reports":row["reports"]});
+            if let Some(interval) = row["interval"].as_u64() {
+                entry["interval"] = json!(interval);
+            }
+            record.insert(key.to_owned(), entry);
         }
     }
     Value::Object(record)
@@ -158,7 +162,11 @@ fn record_rows(record: &Value) -> Value {
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(key, row)| json!({"key":key,"updated":row["updated"],"reports":row["reports"]}))
+        .map(|(key, row)| {
+            let mut entry = row.clone();
+            entry["key"] = json!(key);
+            entry
+        })
         .collect()
 }
 
@@ -177,6 +185,7 @@ pub async fn check(
     let fields: Vec<String> = [
         "summary",
         "status",
+        "priority",
         "assignee",
         "issuetype",
         "updated",
@@ -215,6 +224,21 @@ pub async fn check(
             limit: DONE_LIMIT,
         });
     }
+    let ruling_ids = settings
+        .rulings
+        .as_ref()
+        .filter(|_| target.site == points.site);
+    if ruling_ids.is_some() {
+        queries.push(Query {
+            jql: format!(
+                "sprint = {} AND project = {} AND labels = ruling AND statusCategory != Done",
+                target.sprint, points.project
+            ),
+            fields: vec!["labels".into(), "comment".into(), "updated".into()],
+            view: Some("full"),
+            limit: SPRINT_LIMIT,
+        });
+    }
     let mut pages = board.search(&target.site, &queries).await?.into_iter();
     let read = |rows: Vec<Value>| -> Vec<Issue> {
         rows.iter()
@@ -234,6 +258,15 @@ pub async fn check(
             }
         }
     };
+    let rulings = match ruling_ids {
+        Some(ids) => pages
+            .next()
+            .context("the board returned no ruling page")?
+            .iter()
+            .filter_map(|row| ruling::inspect(row, ids, &points.project))
+            .collect(),
+        None => vec![],
+    };
     let (stalled, record) = stall::stalled(
         &issues,
         rate.hours_per_point,
@@ -249,16 +282,21 @@ pub async fn check(
         hours_per_point: rate.hours_per_point,
         samples: rate.samples,
         stalled,
+        rulings,
         done: !issues.is_empty() && open == 0,
     };
     Ok((report, record, rate, issues))
 }
 
 fn hours(value: f64) -> String {
-    if value >= 48. {
+    if value >= 48. && value % 24. == 0. {
         format!("{:.0} d", value / 24.)
-    } else {
+    } else if value.fract() == 0. {
         format!("{value:.0} h")
+    } else if value.abs() < 0.1 {
+        format!("{:.0} s", value * 3600.)
+    } else {
+        format!("{value:.1} h")
     }
 }
 
@@ -269,9 +307,11 @@ fn ask(session: &str, target: &Target, report: &Report, now: f64) -> NewAsk {
         .iter()
         .map(|f| {
             format!(
-                "{} ({}, {}{} pts, {}) idle {}, allowance {}",
+                "{} ({}, {} ×{}, {}{} pts, {}) idle {}, allowance {}",
                 f.key,
                 f.status,
+                f.priority,
+                f.priority_weight,
                 if f.estimated {
                     ""
                 } else {
@@ -491,6 +531,13 @@ impl<B: Board> Watcher<B> {
             if tracked.as_ref() != Some(&target) || state["paused"] == true {
                 return Ok(false);
             }
+            // Ruling asks are independent of inactivity and its withdrawal.
+            // Save their checkpoints and due asks in the same transaction.
+            let (rulings, pending) =
+                ruling::enqueue(&session, &target, &state, &report.rulings, now);
+            if !pending.is_empty() {
+                u.open_asks(&session, &pending, now)?;
+            }
             let mut asks: Vec<String> = if state["sprint"] == target.url.as_str() {
                 serde_json::from_value(state["asks"].clone()).unwrap_or_default()
             } else {
@@ -525,7 +572,7 @@ impl<B: Board> Watcher<B> {
                 "open":report.open, "in_progress":report.in_progress,
                 "stalled":record.as_object().map_or(0, serde_json::Map::len),
                 "alerted":record_rows(&record),
-                "asks":asks,
+                "asks":asks, "rulings":rulings,
                 "done":report.done.then_some(true),
             }});
             u.patch_context(&session, &state.to_string())?;

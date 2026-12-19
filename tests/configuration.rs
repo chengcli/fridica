@@ -111,6 +111,29 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
 }
 
 #[test]
+fn ruling_account_ids_are_optional_as_a_pair_and_validated() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("project")).unwrap();
+    let parse = |extra: &str| {
+        let source = format!("{}\n[jira]\nenabled = true\n{extra}", basic(root));
+        loader::parse(&source, &root.join("config.toml"), &context(root))
+            .map(|config| config.jira.watch.rulings)
+    };
+    assert!(parse("").unwrap().is_none());
+    let section = "[jira.watch.rulings]\npi_account_id='123:abcd-22'";
+    assert!(parse(section).is_err());
+    assert!(parse(&format!("{section}\nsuggestion_account_id='Display Name'")).is_err());
+    assert_eq!(
+        parse(&format!("{section}\nsuggestion_account_id='bot'"))
+            .unwrap()
+            .unwrap()
+            .pi_account_id,
+        "123:abcd-22"
+    );
+}
+
+#[test]
 fn jira_bot_table_requires_distinct_site_scoped_custom_fields() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
