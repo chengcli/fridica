@@ -106,7 +106,8 @@ impl Issue {
         match self.priority.as_deref() {
             Some(name) if name.eq_ignore_ascii_case("Highest") => 0.1,
             Some(name) if name.eq_ignore_ascii_case("High") => 0.2,
-            Some(name) if name.eq_ignore_ascii_case("Low") => 0.5,
+            Some(name) if name.eq_ignore_ascii_case("Medium") => 0.5,
+            Some(name) if name.eq_ignore_ascii_case("Low") => 0.8,
             // Lowest, absent priorities and custom levels keep the regular cadence.
             _ => 1.0,
         }
@@ -413,9 +414,9 @@ mod tests {
         for (priority, weight, hours) in [
             (json!({"name":"Highest"}), 0.1, 2.),
             (json!({"name":"High"}), 0.2, 4.),
-            (json!(" low "), 0.5, 10.),
+            (json!({"name":"Medium"}), 0.5, 10.),
+            (json!(" low "), 0.8, 16.),
             (json!({"name":"Lowest"}), 1., 20.),
-            (json!({"name":"Medium"}), 1., 20.),
             (json!({"name":"Custom"}), 1., 20.),
             (Value::Null, 1., 20.),
         ] {
