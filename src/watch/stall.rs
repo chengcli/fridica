@@ -19,6 +19,7 @@ pub struct Issue {
     /// Jira's status category: `To Do`, `In Progress` or `Done`.
     pub category: String,
     pub assignee: Option<String>,
+    pub priority: Option<String>,
     pub points: Option<f64>,
     /// Jira's `updated`, as it wrote it and in seconds since the epoch.
     pub updated_text: String,
@@ -82,6 +83,12 @@ impl Issue {
             assignee: fields["assignee"]["displayName"]
                 .as_str()
                 .map(str::to_owned),
+            priority: fields["priority"]["name"]
+                .as_str()
+                .or_else(|| fields["priority"].as_str())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
             points: custom(fields, estimate)
                 .and_then(Value::as_f64)
                 .filter(|p| p.is_finite() && *p > 0.),
@@ -93,6 +100,16 @@ impl Issue {
                 .and_then(seconds),
             resolved: time("resolutiondate"),
         })
+    }
+
+    fn priority_weight(&self) -> f64 {
+        match self.priority.as_deref() {
+            Some(name) if name.eq_ignore_ascii_case("Highest") => 0.1,
+            Some(name) if name.eq_ignore_ascii_case("High") => 0.2,
+            Some(name) if name.eq_ignore_ascii_case("Low") => 0.5,
+            // Lowest, absent priorities and custom levels keep the regular cadence.
+            _ => 1.0,
+        }
     }
 
     fn umbrella(&self) -> bool {
@@ -143,6 +160,8 @@ pub struct Finding {
     pub summary: String,
     pub status: String,
     pub assignee: Option<String>,
+    pub priority: Option<String>,
+    pub priority_weight: f64,
     pub points: f64,
     /// Whether `points` is the issue's own estimate or the default.
     pub estimated: bool,
@@ -155,7 +174,12 @@ pub struct Finding {
 }
 
 fn round(hours: f64) -> f64 {
-    (hours * 10.).round() / 10.
+    // Keep very short allowances nonzero for display and ordering.
+    if hours.abs() < 0.1 {
+        hours
+    } else {
+        (hours * 10.).round() / 10.
+    }
 }
 
 /// A watched issue's points, allowance and idle time, the last two in
@@ -170,7 +194,8 @@ fn measure(
         return None;
     }
     let points = issue.points.unwrap_or(settings.default_points);
-    let allowance = (settings.factor * points * hours_per_point).max(settings.min_hours);
+    let regular = (settings.factor * points * hours_per_point).max(settings.min_hours);
+    let allowance = regular * issue.priority_weight();
     Some((points, allowance, (now - issue.updated) / 3600.))
 }
 
@@ -190,6 +215,8 @@ pub struct Standing {
     pub key: String,
     pub status: String,
     pub assignee: Option<String>,
+    pub priority: Option<String>,
+    pub priority_weight: f64,
     pub points: f64,
     /// False when the issue has no estimate and the default was used.
     pub estimated: bool,
@@ -213,6 +240,8 @@ pub fn standing(
                 key: issue.key.clone(),
                 status: issue.status.clone(),
                 assignee: issue.assignee.clone(),
+                priority: issue.priority.clone(),
+                priority_weight: issue.priority_weight(),
                 points,
                 estimated: issue.points.is_some(),
                 idle_hours: round(idle),
@@ -254,18 +283,34 @@ pub fn stalled(
         } else {
             0
         };
-        let due = idle > allowance * (reports as f64 + 1.);
+        // A late first poll can cross several short priority intervals. Send
+        // one current alert, then wait for the next boundary instead of replaying
+        // the missed intervals on consecutive polls.
+        let last = if reports == 0 {
+            0
+        } else {
+            before["interval"].as_u64().unwrap_or(reports)
+        };
+        let due = idle > allowance * (last as f64 + 1.);
         let reports = reports + u64::from(due);
-        record.insert(
-            issue.key.clone(),
-            json!({"updated":issue.updated_text,"reports":reports}),
-        );
+        let mut entry = json!({"updated":issue.updated_text,"reports":reports});
+        let interval = if due {
+            ((idle / allowance).ceil() as u64).saturating_sub(1)
+        } else {
+            last
+        };
+        if interval > reports {
+            entry["interval"] = json!(interval);
+        }
+        record.insert(issue.key.clone(), entry);
         if due {
             findings.push(Finding {
                 key: issue.key.clone(),
                 summary: issue.summary.chars().take(160).collect(),
                 status: issue.status.clone(),
                 assignee: issue.assignee.clone(),
+                priority: issue.priority.clone(),
+                priority_weight: issue.priority_weight(),
                 points,
                 estimated: issue.points.is_some(),
                 idle_hours: round(idle),
@@ -360,6 +405,58 @@ mod tests {
         // A wild median is held inside the range.
         let fast: Vec<_> = (0..5).map(|_| done(100., 1.)).collect();
         assert_eq!(rate(&fast, &settings), (0.25, 5));
+    }
+
+    #[test]
+    fn priority_scales_the_whole_allowance_and_repeat_interval() {
+        let settings = Watch::default();
+        for (priority, weight, hours) in [
+            (json!({"name":"Highest"}), 0.1, 2.),
+            (json!({"name":"High"}), 0.2, 4.),
+            (json!(" low "), 0.5, 10.),
+            (json!({"name":"Lowest"}), 1., 20.),
+            (json!({"name":"Medium"}), 1., 20.),
+            (json!({"name":"Custom"}), 1., 20.),
+            (Value::Null, 1., 20.),
+        ] {
+            let mut raw = row("PM-1", "In Progress", Some(5.), "2026-12-13T16:14-0500");
+            raw["fields"]["priority"] = priority;
+            let issues = [issue(&raw)];
+            let at = issues[0].updated;
+            let view = standing(&issues, 2., &settings, at);
+            assert_eq!(
+                (view[0].priority_weight, view[0].allowance_hours),
+                (weight, hours)
+            );
+            let check = |time, prev: &Value| stalled(&issues, 2., &settings, prev, time);
+            let boundary = at + hours * HOUR;
+            assert!(check(boundary, &json!({})).0.is_empty());
+            let (first, state) = check(boundary + 1., &json!({}));
+            assert_eq!(first[0].priority_weight, weight);
+            assert_eq!(first[0].allowance_hours, hours);
+            assert!(check(boundary + hours * HOUR, &state).0.is_empty());
+            assert_eq!(check(boundary + hours * HOUR + 1., &state).0[0].report, 2);
+        }
+    }
+
+    #[test]
+    fn priority_applies_after_the_floor_and_to_learned_rates() {
+        let settings = Watch::default();
+        let mut raw = row("PM-1", "In Progress", None, "2026-12-13T16:14-0500");
+        raw["fields"]["priority"] = json!({"name":"Highest"});
+        let issues = [issue(&raw)];
+        let at = issues[0].updated;
+        assert_eq!(standing(&issues, 2., &settings, at)[0].allowance_hours, 1.2);
+        assert_eq!(standing(&issues, 5., &settings, at)[0].allowance_hours, 3.);
+        assert!(stalled(&issues, 2., &settings, &json!({}), at + 4320.)
+            .0
+            .is_empty());
+        assert_eq!(
+            stalled(&issues, 2., &settings, &json!({}), at + 4321.)
+                .0
+                .len(),
+            1
+        );
     }
 
     #[test]

@@ -143,10 +143,11 @@ fn record_from(state: &Value, target: &Target) -> Value {
     let mut record = serde_json::Map::new();
     for row in state["alerted"].as_array().into_iter().flatten() {
         if let Some(key) = row["key"].as_str() {
-            record.insert(
-                key.to_owned(),
-                json!({"updated":row["updated"],"reports":row["reports"]}),
-            );
+            let mut entry = json!({"updated":row["updated"],"reports":row["reports"]});
+            if let Some(interval) = row["interval"].as_u64() {
+                entry["interval"] = json!(interval);
+            }
+            record.insert(key.to_owned(), entry);
         }
     }
     Value::Object(record)
@@ -158,7 +159,11 @@ fn record_rows(record: &Value) -> Value {
         .as_object()
         .into_iter()
         .flatten()
-        .map(|(key, row)| json!({"key":key,"updated":row["updated"],"reports":row["reports"]}))
+        .map(|(key, row)| {
+            let mut entry = row.clone();
+            entry["key"] = json!(key);
+            entry
+        })
         .collect()
 }
 
@@ -177,6 +182,7 @@ pub async fn check(
     let fields: Vec<String> = [
         "summary",
         "status",
+        "priority",
         "assignee",
         "issuetype",
         "updated",
@@ -255,10 +261,14 @@ pub async fn check(
 }
 
 fn hours(value: f64) -> String {
-    if value >= 48. {
+    if value >= 48. && value % 24. == 0. {
         format!("{:.0} d", value / 24.)
-    } else {
+    } else if value.fract() == 0. {
         format!("{value:.0} h")
+    } else if value.abs() < 0.1 {
+        format!("{:.0} s", value * 3600.)
+    } else {
+        format!("{value:.1} h")
     }
 }
 
@@ -269,9 +279,13 @@ fn ask(session: &str, target: &Target, report: &Report, now: f64) -> NewAsk {
         .iter()
         .map(|f| {
             format!(
-                "{} ({}, {}{} pts, {}) idle {}, allowance {}",
+                "{} ({}{}, {}{} pts, {}) idle {}, allowance {}",
                 f.key,
                 f.status,
+                f.priority
+                    .as_ref()
+                    .map(|p| format!(", {p} ×{}", f.priority_weight))
+                    .unwrap_or_default(),
                 if f.estimated {
                     ""
                 } else {

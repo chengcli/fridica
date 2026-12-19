@@ -30,7 +30,7 @@ pub struct Watch {
     /// Take the rate from the project's finished issues instead, once it
     /// has `min_samples` of them in the last `calibration_days`.
     pub learn: bool,
-    /// No issue is stalled before it has been idle this long.
+    /// Minimum regular idle allowance, before applying the priority weight.
     pub min_hours: f64,
     /// For an issue without an estimate.
     pub default_points: f64,

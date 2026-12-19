@@ -376,3 +376,28 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
     h.pass().await;
     assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 2);
 }
+
+#[tokio::test]
+async fn priority_reaches_parent_and_missed_intervals_do_not_cause_a_burst() {
+    let mut h = Harness::new().await;
+    let mut issue = row("PM-1", "In Progress", Some(5.));
+    issue["fields"]["priority"] = json!({"name":"Highest"});
+    *h.board.sprint.lock().unwrap() = vec![issue];
+    // First poll at 21 hours, ten weighted intervals into the idle stretch.
+    let reports = h.pass().await;
+    assert!(h.board.calls.lock().unwrap()[0].1[0]
+        .fields
+        .iter()
+        .any(|f| f == "priority"));
+    assert_eq!(reports[0].1.stalled[0].report, 1);
+    let source: Value =
+        serde_json::from_str(&h.scalar("SELECT source_json FROM obligations").await).unwrap();
+    let finding = &source["issues"][0];
+    assert_eq!(finding["priority"], "Highest");
+    assert_eq!(finding["priority_weight"], 0.1);
+    assert_eq!(finding["allowance_hours"], 2.);
+    h.later(0.75);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    h.later(0.75);
+    assert_eq!(h.pass().await[0].1.stalled[0].report, 2);
+}

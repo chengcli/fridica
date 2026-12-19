@@ -37,15 +37,16 @@ watch once.
    rate is kept between 0.25 and 48 hours a point.
 3. **Judge** each issue whose status category is In Progress. Epics are
    skipped: their activity is their children's.
-   - allowance = max(`min_hours`, `factor` × points × rate). An issue with no
+   - allowance = priority weight × max(`min_hours`, `factor` × points × rate). An issue with no
      estimate counts as `default_points`.
    - idle = now − Jira's `updated` time. A comment, transition or edit all
      count as activity.
    - It is stalled when idle exceeds the allowance. It is reported once, and
-     again each time a further full allowance passes with no activity.
+     again each time a further full allowance passes with no activity. A late
+     poll reports only once even if several intervals have passed.
 4. **Tell the parent**: one ask in the thread per poll that found something,
    due at once, with `source.kind = "jira_watch"` and, for each issue, its
-   key, link, status, assignee, points, idle hours and allowance. It shows in
+   key, link, status, priority, weight, assignee, points, idle hours and allowance. It shows in
    `fridica obligations` like any other ask.
 5. **Withdraw** reports nobody acted on once no issue is stalled any more:
    they are declined with the reason that the issues have moved.
@@ -72,7 +73,7 @@ Everything the watcher keeps is `jira_watch` in the thread's context:
 | `last_poll`, `last_error` | When it last read the board, and the failure if it failed |
 | `hours_per_point`, `samples` | The rate in use and how many finished issues it came from |
 | `open`, `in_progress`, `stalled` | Counts at the last poll |
-| `alerted` | For each stalled issue: the `updated` time reported and how many reports |
+| `alerted` | For each stalled issue: the `updated` time, report count and last interval if some were skipped |
 | `asks` | The reports it opened that may still be waiting |
 | `paused`, `done` | Set by `--pause`, and when the sprint finished |
 
@@ -101,26 +102,40 @@ whether `factor` suits a board before relying on the watch.
 [jira.watch]
 enabled = true
 interval_minutes = 30
-factor = 2.0           # stalled when idle > factor x points x hours per point
+factor = 2.0           # regular hours = factor x points x hours per point
 hours_per_point = 2.0
 learn = false          # true: take hours per point from finished issues
-min_hours = 12.0       # never stalled before this
+min_hours = 12.0       # minimum before priority weighting
 default_points = 3.0   # for an issue without an estimate
 calibration_days = 30  # with learn: how far back finished issues count
 min_samples = 5        # with learn: fewer than this, hours_per_point is used
 ```
 
-With the defaults, the watcher reports an issue after more than max(12, 4 × points)
-hours of inactivity in Jira. The thresholds are 12 hours for 1 to 3 points,
-20 for 5, and 32 for 8.
+The regular allowance defaults to max(12, 4 × points) hours. The watcher reads
+Jira’s priority name on each poll and scales the entire allowance, including
+the minimum. Medium, missing and unrecognized priorities use the regular interval.
+
+| Jira priority | Weight | 3 points | 5 points | Parent reminder | Escalation |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Highest | 0.1 | 1 h 12 min | 2 h | 2 h 24 min | 4 h 48 min |
+| High | 0.2 | 2 h 24 min | 4 h | 4 h 48 min | 9 h 36 min |
+| Low | 0.5 | 6 h | 10 h | 12 h | 24 h |
+| Lowest | 1.0 | 12 h | 20 h | 24 h | 48 h |
+
+The watcher wakes the parent on the first poll after a threshold passes.
+Priority does not change the board polling interval. The last two columns
+describe the default parent contract, measured from the initial unanswered
+status request. The parent schedules those checkpoints separately and respects
+holds, working hours and agreed dates. The watcher already applied the weight
+to `allowance_hours`.
 
 ## Limits
 
 - Progress means Jira activity. Work that shows only on GitHub looks idle,
   which is why the parent checks before it asks anyone.
 - Fridica's own tracking comments reset an issue's idle clock.
-- Idle time is wall-clock: nights and weekends count. `min_hours` keeps a
-  small issue from being reported overnight.
+- Idle time includes nights and weekends. A high-priority issue may wake
+  the parent overnight.
 - Story points in a Fridica project measure agent workload (one point is
   10,000 normalized tokens), not hours. `hours_per_point` is what turns them
   into a time allowance. A learned rate reflects how long issues stay open
