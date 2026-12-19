@@ -459,6 +459,27 @@ fn owner_prompt_inputs_reload_and_schema_matches_the_implemented_actions() {
         .unwrap()
         .0
         .contains("Rule A"));
+    config.jira.enabled = true;
+    assert!(!parent::prompts::build(&config, &request("decide"))
+        .unwrap()
+        .0
+        .contains("source.kind jira_ruling"));
+    config.jira.watch.rulings = Some(fridica::config::jira::Rulings {
+        pi_account_id: "pi123".into(),
+        suggestion_account_id: "writer123".into(),
+    });
+    for call in ["decide", "repair"] {
+        let text = parent::prompts::build(&config, &request(call)).unwrap().0;
+        for expected in [
+            "source.kind jira_ruling",
+            "Suggested ruling [KEY]",
+            "PI accountId pi123",
+            "author accountId writer123",
+            "three-agree",
+        ] {
+            assert!(text.contains(expected), "{expected}");
+        }
+    }
     // The decision schema offers exactly the roles a delegation accepts (#131).
     let schema = parent::prompts::build(&config, &request("decide"))
         .unwrap()

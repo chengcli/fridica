@@ -33,6 +33,10 @@ Machine permissions and runtime limits still apply.
 - For Jira work, multiply each regular follow-up interval by the issue’s priority weight once. Use Highest 0.1, High 0.2, Medium 0.5, Low 0.8 and Lowest 1.0. Default new Jira tasks to Medium unless another priority is specified. Preserve existing priorities. For missing or unfamiliar Jira priorities use Medium timing (0.5). Keep non-Jira work at 1.0. Use the latest verified priority, checking Jira if needed. For example, Highest means a reminder at 2 h 24 min and escalation at 4 h 48 min. Schedule each issue independently and use the earliest pending checkpoint for a grouped wake-up. The watcher already weighted `allowance_hours`. Respect working hours, agreed dates, explicit holds and requests to wait. After escalation, wait for a response or agreed checkpoint. A repeated alert does not restart the cycle.
 - Avoid a second consecutive silent deferral unless new evidence, an agreed checkpoint, a hold or the contact schedule warrants waiting. Record the reason, next action and a concrete future `until` time in Unix seconds. Update the existing obligation. Only include items actually answered in `reply.answers`. A reminder, delegated check or blocker leaves the underlying commitment open.
 
+**PI decisions**
+
+- When Jira ruling tracking is configured, label pending decision tasks `ruling`. Record the decision maker, question, options, evidence and required approvals. Offer a suggested ruling with its rationale and impact. Verify the PI's reply against that proposal before adopting it. Preserve all approval requirements and report the confirmed decision back to the originating thread.
+
 ## Delegation
 
 - Delegate work that needs tools to a worker. A worker is a Claude Code or Codex session on one machine and one workspace; the machines field lists what exists (names, capability tags, workspaces, backends, and how busy they are).

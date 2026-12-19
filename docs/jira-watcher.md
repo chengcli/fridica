@@ -5,8 +5,8 @@ looks at the board. The watcher does: it reads each tracked sprint on a timer
 and, when an issue in progress has had no Jira activity for far longer than
 its story points allow, wakes the parent agent, which decides what to do.
 
-The watcher has no model in it. One poll is one Jira search, so it costs
-almost nothing to leave running.
+The watcher runs without a model. The default poll uses one Jira search.
+Optional PI decision checks add one search per tracked sprint.
 
 ## What is watched
 
@@ -54,6 +54,47 @@ watch once.
 
 A Jira error opens nothing. The watch backs off (the interval doubles, up to
 6 hours) and one `jira_watch_failed` health note is written for the streak.
+
+## PI decisions
+
+To enable this on the configured Jira site and project, set the two stable
+Jira account IDs in the daemon configuration and restart Fridica. Use the
+account that actually posts the suggestion as the writer.
+
+```toml
+[jira.watch.rulings]
+pi_account_id = "PI_ACCOUNT_ID"
+suggestion_account_id = "JIRA_WRITER_ACCOUNT_ID"
+```
+
+Leave the table out to disable this feature. Use distinct accounts for
+one-word acceptance. If Fridica posts as the PI, a comment alone cannot
+establish who wrote it. The parent requires independent confirmation in
+the owner thread in that case.
+
+The additional search selects open issues labeled `ruling` in the tracked
+sprint and project, including To Do and In Review. Set that label on the
+decision task and include the question, evidence, decision maker and approval
+rule. The board's display filter name is immaterial. Run
+`fridica watch THREAD --check` to preview the observations without opening
+asks or posting comments.
+
+1. On first seeing a pending task without a recommendation, the watcher opens
+   a `jira_ruling` ask due immediately. The parent checks the evidence and
+   delegates a comment beginning with a plain line such as
+   `Suggested ruling [CANOE-147]`. Each revision needs a new comment.
+2. The PI posts a new comment on that issue. A standalone `Agree` accepts
+   the latest verified suggestion. An explicit alternative can replace it.
+   Questions prompt clarification. A new suggestion requires a fresh reply.
+3. On the next successful poll, the parent gets the issue link and comment
+   IDs. It verifies the source comments and authority before recording the
+   decision in thread memory, updating Jira and reporting back to Slack.
+   Incomplete histories require a full read. Edited or ambiguous decisions
+   need review. Multi-person rules still require the other votes.
+4. The watcher saves comment IDs and fingerprints alongside due asks in
+   one transaction. Unchanged observations stay quiet across restarts.
+   Inactivity reports and their automatic withdrawal are independent.
+   The parent handles unresolved requests through scheduled follow-ups.
 
 ## What the parent does
 
