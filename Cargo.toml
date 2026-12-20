@@ -16,9 +16,9 @@ name = "fridica"
 path = "src/bin/fridica.rs"
 
 [dependencies]
-fridica-core = { path = "../fridica-core", version = "0.7.1", features = ["native-secrets"] }
+fridica-core = { version = "0.7.1", features = ["native-secrets"] }
 fridica-store-sqlite = { path = "../fridica-store-sqlite", version = "0.5.1" }
-fridica-agent = { path = "../fridica-agent-watch", version = "0.8.2", features = ["github", "alphaxiv", "scix", "overleaf", "jira"] }
+fridica-agent = { version = "0.8.2", features = ["github", "alphaxiv", "scix", "overleaf", "jira"] }
 fridica-slack = "0.2.3"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
