@@ -163,6 +163,8 @@ enabled = false
 # parent when an issue in progress has been idle far longer than its story
 # points allow. Hours per point is learned from the project's finished issues.
 # [jira.watch]
+# board_threads = []    # exact workspace:channel:root_ts IDs for optional Slack board posts
+# shadow = false        # compare decisions locally, without extra messages or writes to Jira
 # enabled = true
 # interval_minutes = 30
 # factor = 2.0           # regular hours = factor x points x hours per point

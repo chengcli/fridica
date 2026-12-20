@@ -474,6 +474,7 @@ impl<P: Parent> Actor<P> {
                 now: self.clock.now(),
                 signal: self.limits.streak_signal,
                 reply_limit,
+                recheck_after: self.limits.mention_grace,
             },
         )
         .await
@@ -490,7 +491,15 @@ impl<P: Parent> Actor<P> {
                 } else {
                     "observe: thread is paused or closed"
                 },
-                until: worker_result.then_some(now + 60.),
+                // A pause may land between claiming a due item and loading
+                // its thread. Return that wake unchanged. Inactive control
+                // parks it in the store until resume. On an active thread
+                // observe-only needs a delay to avoid claiming it in a loop.
+                until: if kind == "obligation_due" && !self.observe_only {
+                    Some(now)
+                } else {
+                    (worker_result || kind == "obligation_due").then_some(now + 60.)
+                },
             };
         }
         if kind == "handoff" && request.trigger["payload"]["role_version"].is_u64() {

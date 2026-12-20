@@ -143,6 +143,9 @@ pub fn get(
                 "started_at":runtime.started_at,
                 "observe_only":observe_only,
                 "slack":runtime.slack_status,
+                "slack_catchup_gaps":crate::slack::catchup::gap_status(
+                    u, &config.slack.workspace, &config.slack.channels
+                )?,
                 "pending_approvals":status.pending_approvals,
                 "running_jobs":status.running_jobs,
                 "queued_jobs":status.queued_jobs,

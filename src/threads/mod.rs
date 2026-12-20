@@ -2,6 +2,7 @@ pub mod actor;
 mod commit;
 pub mod configuration;
 pub mod controls;
+pub mod coordination;
 pub mod dispatcher;
 pub mod manager;
 

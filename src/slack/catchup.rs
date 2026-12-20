@@ -5,9 +5,10 @@ use super::{
     ingress::{normalize, timestamp, ENVELOPE_LIMIT},
     receiver::Receiver,
 };
-use crate::attention;
-use anyhow::{bail, Context, Result};
-use fridica_core::store::{Store as _, Watermark};
+use crate::{attention, threads::coordination::digest};
+use anyhow::{bail, ensure, Context, Result};
+use fridica_core::store::{CoordinationRecord, Store as _, Unit, Watermark};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +25,136 @@ const DAY: f64 = 86400.;
 const PAGES: usize = 10;
 const KNOWN_MARGIN: i64 = 50;
 const CORPUS_LIMIT: usize = 32 * 1024 * 1024;
+
+// Keep the channel and the first 200 missing reply scopes individually.
+// A larger outage still leaves a visible, conservative manual-review marker.
+const MAX_ROOT_GAPS: usize = 200;
+const HISTORY: &str = "history";
+const OVERFLOW: &str = "additional_roots";
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    Truncated,
+    Refused,
+    OutsideWindow,
+    ManualReview,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Gap {
+    since: f64,
+    reason: Reason,
+}
+
+/// Each scope is either channel history or a thread root timestamp. Store
+/// the oldest uncertain boundary, never a cursor or message content.
+struct Gaps {
+    stream: String,
+    revision: i64,
+    unresolved: BTreeMap<String, Gap>,
+    changed: bool,
+}
+
+impl Gaps {
+    fn load(u: &mut dyn Unit, workspace: &str, channel: &str) -> Result<Self> {
+        let stream = format!("slack-gaps/v1/{workspace}/{channel}");
+        let record = u.latest_decision(&stream)?;
+        let unresolved = record
+            .as_ref()
+            .map(|r| serde_json::from_str(&r.projection))
+            .transpose()?
+            .unwrap_or_default();
+        Ok(Self {
+            stream,
+            revision: record.map_or(0, |r| r.revision),
+            unresolved,
+            changed: false,
+        })
+    }
+
+    /// A normal overlapping pass can backfill a gap at no extra API cost.
+    /// A complete *newer* window or a skipped root cannot close an older one.
+    fn observe(&mut self, scope: &str, oldest: f64, missing: Option<Reason>) {
+        if self
+            .unresolved
+            .get(scope)
+            .is_some_and(|gap| oldest > gap.since)
+        {
+            return;
+        }
+        let Some(reason) = missing else {
+            self.changed |= self.unresolved.remove(scope).is_some();
+            return;
+        };
+        let tracked_roots = self.unresolved.len()
+            - usize::from(self.unresolved.contains_key(HISTORY))
+            - usize::from(self.unresolved.contains_key(OVERFLOW));
+        let (scope, reason) = if scope != HISTORY
+            && !self.unresolved.contains_key(scope)
+            && (scope.len() > 32 || tracked_roots >= MAX_ROOT_GAPS)
+        {
+            (OVERFLOW, Reason::ManualReview)
+        } else {
+            (scope, reason)
+        };
+        if self
+            .unresolved
+            .get(scope)
+            .is_none_or(|gap| oldest < gap.since)
+        {
+            self.unresolved.insert(
+                scope.to_owned(),
+                Gap {
+                    since: oldest,
+                    reason,
+                },
+            );
+            self.changed = true;
+        }
+    }
+
+    fn commit(self, u: &mut dyn Unit, now: f64) -> Result<()> {
+        // A pinned mark can stay identical across two different passes.
+        let current = u.latest_decision(&self.stream)?.map_or(0, |r| r.revision);
+        ensure!(
+            self.revision == current,
+            "catch-up gaps changed during pass"
+        );
+        if self.changed {
+            let revision = current.checked_add(1).context("gap revision exhausted")?;
+            let record = CoordinationRecord {
+                stream: self.stream,
+                revision,
+                origin: "local-catchup".into(),
+                command_id: revision.to_string(),
+                digest: digest(&self.unresolved)?,
+                projection: serde_json::to_string(&self.unresolved)?,
+                created: now,
+            };
+            ensure!(u.append_decision(&record)?, "catch-up gap conflict");
+        }
+        Ok(())
+    }
+}
+
+/// Read-only status for configured channels. Root samples are bounded.
+pub(crate) fn gap_status(u: &mut dyn Unit, workspace: &str, channels: &[String]) -> Result<Value> {
+    let mut status = json!({});
+    for channel in channels {
+        let mut gaps = Gaps::load(u, workspace, channel)?.unresolved;
+        if gaps.is_empty() {
+            continue;
+        }
+        let history = gaps.remove(HISTORY);
+        let overflow = gaps.remove(OVERFLOW);
+        let count = gaps.len();
+        let roots: BTreeMap<_, _> = gaps.into_iter().take(10).collect();
+        status[channel] = json!({"history":history,"tracked_roots":count,
+            "root_sample":roots,"additional_roots":overflow});
+    }
+    Ok(status)
+}
 
 pub use fridica_slack::history::{History, HistoryFailure, Method, PageRequest};
 #[derive(Debug, Default, PartialEq)]
@@ -51,6 +182,7 @@ struct Start {
     oldest: f64,
     roots: Vec<String>,
     mark: Option<f64>,
+    gaps: Gaps,
 }
 impl<H: History> Catchup<H> {
     pub fn new(receiver: Receiver, history: Arc<H>, timeout: Duration) -> Result<Self> {
@@ -109,8 +241,8 @@ impl<H: History> Catchup<H> {
         }
         let mut progress = Progress::default();
         for channel in &self.receiver.config.slack.channels {
-            let start = self.start(channel, window, now, started_at).await?;
-            let (payloads, complete, gaps) = self.recent(channel, &start).await?;
+            let mut start = self.start(channel, window, now, started_at).await?;
+            let (payloads, complete, gaps) = self.recent(channel, &mut start).await?;
             let known = self.known(&payloads).await?;
             let mut prepared = vec![];
             let mut dropped = vec![];
@@ -170,6 +302,7 @@ impl<H: History> Catchup<H> {
                 // Fencing a separately constructed service prevents an older pass
                 // from overwriting another pass's committed watermark.
                 if current!=start.mark { bail!("catch-up watermark changed during pass"); }
+                start.gaps.commit(u, now)?;
                 let runs = u.truncated_passes(workspace,&channel)?;
                 let runs = runs.map(|s|s.parse::<u32>()).transpose()?.unwrap_or(0).saturating_add(1);
                 let mark = if complete || runs>=2 { now } else { current.unwrap_or(start.oldest+OVERLAP) };
@@ -210,10 +343,15 @@ impl<H: History> Catchup<H> {
                 }
                 // Match Python's updated-order limit before filtering by age.
                 let roots = u.recent_thread_roots(&workspace, &channel, oldest - DAY)?;
+                let mut gaps = Gaps::load(u, &workspace, &channel)?;
+                if let Some(last) = mark.filter(|&last| last < oldest) {
+                    gaps.observe(HISTORY, last, Some(Reason::OutsideWindow));
+                }
                 Ok(Start {
                     oldest,
                     roots,
                     mark,
+                    gaps,
                 })
             })
             .await
@@ -223,11 +361,16 @@ impl<H: History> Catchup<H> {
     async fn recent(
         &self,
         channel: &str,
-        start: &Start,
+        start: &mut Start,
     ) -> Result<(Vec<Value>, bool, Vec<(String, String)>)> {
         let mut size = 0;
         let mut gaps = vec![];
         let (items, mut complete, _) = self.pages(channel, start.oldest, None, &mut size).await?;
+        start.gaps.observe(
+            HISTORY,
+            start.oldest,
+            (!complete).then_some(Reason::Truncated),
+        );
         let mut found: BTreeMap<String, Value> = items
             .into_iter()
             .filter_map(|v| Some((v["ts"].as_str()?.into(), v)))
@@ -247,6 +390,16 @@ impl<H: History> Catchup<H> {
                 .pages(channel, start.oldest, Some(root.clone()), &mut size)
                 .await?;
             complete &= whole;
+            let missing = if refused.is_some() {
+                Some(Reason::Refused)
+            } else {
+                (!whole).then_some(Reason::Truncated)
+            };
+            // No reply can predate its root. A narrower retry that still
+            // reaches the root covers the whole of this thread's gap.
+            start
+                .gaps
+                .observe(&root, start.oldest.max(root.parse()?), missing);
             if let Some(code) = refused {
                 gaps.push((root.clone(), code));
             }
@@ -280,6 +433,7 @@ impl<H: History> Catchup<H> {
     ) -> Result<(Vec<Value>, bool, Option<String>)> {
         let mut items = vec![];
         let mut cursor = None;
+        let mut valid = true;
         for _ in 0..PAGES {
             let request = PageRequest {
                 method: if root.is_some() {
@@ -308,12 +462,18 @@ impl<H: History> Catchup<H> {
             let messages = response["messages"]
                 .as_array()
                 .context("history response lacks messages")?;
-            items.extend(
-                messages
-                    .iter()
-                    .filter(|v| v.is_object() && v["ts"].is_string())
-                    .cloned(),
-            );
+            valid &= matches!(response["has_more"], Value::Null | Value::Bool(_))
+                && matches!(
+                    response["response_metadata"],
+                    Value::Null | Value::Object(_)
+                );
+            for message in messages {
+                if message["ts"].as_str().is_some_and(timestamp) {
+                    items.push(message.clone());
+                } else {
+                    valid = false;
+                }
+            }
             cursor = match &response["response_metadata"]["next_cursor"] {
                 Value::Null => None,
                 Value::String(s) if s.is_empty() => None,
@@ -322,7 +482,7 @@ impl<H: History> Catchup<H> {
             };
             if cursor.is_none() {
                 // A has_more response without its cursor cannot certify a full pass.
-                return Ok((items, response["has_more"] != true, None));
+                return Ok((items, valid && response["has_more"] != true, None));
             }
         }
         Ok((items, false, None))

@@ -232,6 +232,9 @@ fn apply_tx(
         now,
         reset_streak,
     )?;
+    if state != control {
+        crate::watch::invalidate(u, &session)?;
+    }
     if matches!(action, Control::Resume) {
         u.restart_turns(&session)?;
     } else if matches!(action, Control::Retry) && u.retry_failed_turn(&session)?.is_none() {

@@ -6,8 +6,10 @@
 //! A watch is derived from thread state, never created: binding a sprint
 //! starts one, and closing the thread, finishing the sprint or pausing stops
 //! it. All it keeps is `jira_watch` in the thread's context.
+mod board;
 pub mod progress;
 pub mod ruling;
+mod shadow;
 pub mod stall;
 
 use crate::{
@@ -15,12 +17,18 @@ use crate::{
     core::{delivery::AdapterFuture, time::Clock},
     store::Shared,
 };
-use anyhow::{anyhow, Context as _, Result};
+use anyhow::{anyhow, ensure, Context as _, Result};
+pub use fridica_agent::jira::{Coverage as PageCoverage, SearchResult};
+use fridica_core::coordination::{observe, Coverage, Observation, WatchCursor};
 use fridica_core::store::{transact, NewAsk, ObligationChange, Unit};
 use serde::Serialize;
 use serde_json::{json, Value};
 use stall::{Finding, Issue};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Duration,
+};
 use tokio::sync::watch;
 
 /// Jira Cloud's "Start date" on team-managed projects.
@@ -48,12 +56,12 @@ pub struct Query {
 
 /// Read access to Jira. Errors must not carry upstream text or credentials.
 pub trait Board: Send + Sync + 'static {
-    /// The issues of each query, in order, read over one connection.
+    /// The issues and pagination evidence for each query, in order.
     fn search<'a>(
         &'a self,
         site: &'a str,
         queries: &'a [Query],
-    ) -> AdapterFuture<'a, Result<Vec<Vec<Value>>>>;
+    ) -> AdapterFuture<'a, Result<Vec<SearchResult>>>;
 }
 
 /// Atlassian's hosted MCP service, with the daemon's Jira credential.
@@ -67,7 +75,7 @@ impl Board for Atlassian {
         &'a self,
         site: &'a str,
         queries: &'a [Query],
-    ) -> AdapterFuture<'a, Result<Vec<Vec<Value>>>> {
+    ) -> AdapterFuture<'a, Result<Vec<SearchResult>>> {
         Box::pin(async move {
             let board = fridica_agent::jira::Board::connect(&self.token, &self.email).await?;
             let mut pages = Vec::new();
@@ -75,7 +83,7 @@ impl Board for Atlassian {
             for query in queries {
                 let fields: Vec<&str> = query.fields.iter().map(String::as_str).collect();
                 match board
-                    .search(site, &query.jql, &fields, query.view, query.limit)
+                    .search_with_coverage(site, &query.jql, &fields, query.view, query.limit)
                     .await
                 {
                     Ok(issues) => pages.push(issues),
@@ -247,18 +255,39 @@ pub async fn check(
             limit: SPRINT_LIMIT,
         });
     }
-    let mut pages = board.search(&target.site, &queries).await?.into_iter();
-    let read = |rows: Vec<Value>| -> Vec<Issue> {
-        rows.iter()
-            .filter_map(|row| Issue::parse(row, &points.estimate, START_FIELD))
-            .collect()
+    let pages = board.search(&target.site, &queries).await?;
+    ensure!(pages.len() == queries.len(), "incomplete Jira query batch");
+    let mut pages = pages.into_iter();
+    let sprint = pages.next().context("missing Jira sprint")?;
+    let mut coverage = match sprint.coverage {
+        PageCoverage::Complete => Coverage::Complete,
+        PageCoverage::Truncated => Coverage::Truncated,
+        PageCoverage::Uncertain => Coverage::Uncertain,
     };
-    let issues = read(pages.next().context("the board returned no sprint page")?);
+    let parse = |row: &Value| Issue::parse(row, &points.estimate, START_FIELD);
+    let issues = sprint.issues.iter().filter_map(parse).collect::<Vec<_>>();
+    let mut keys = HashSet::new();
+    if issues.len() != sprint.issues.len()
+        || issues.iter().any(|i| {
+            i.key.trim().is_empty() || i.category.trim().is_empty() || !keys.insert(&i.key)
+        })
+    {
+        coverage = Coverage::Invalid;
+    }
+    let open = issues.iter().filter(|i| i.open()).count();
+    let done = match observe(coverage, issues.len(), open) {
+        Observation::Retry(reason) => anyhow::bail!("incomplete Jira sprint ({reason:?})"),
+        Observation::Continue => false,
+        Observation::Retire => true,
+    };
     let rate = match fresh {
         Some(rate) => rate,
         None => {
-            let done = read(pages.next().context("the board returned no history page")?);
-            let (hours_per_point, samples) = stall::rate(&done, settings);
+            // Calibration is explicitly a sample. Its limit never establishes
+            // membership, closure or absence of work.
+            let history = pages.next().context("missing Jira history sample")?;
+            let sample = history.issues.iter().filter_map(parse).collect::<Vec<_>>();
+            let (hours_per_point, samples) = stall::rate(&sample, settings);
             Rate {
                 hours_per_point,
                 samples,
@@ -266,16 +295,35 @@ pub async fn check(
             }
         }
     };
-    let rulings = if check_rulings {
-        pages
-            .next()
-            .context("the board returned no ruling page")?
-            .iter()
-            .filter_map(|row| ruling::inspect(row, settings.rulings.as_ref(), &points.project))
-            .collect()
-    } else {
-        vec![]
-    };
+    let mut rulings = vec![];
+    if check_rulings {
+        let page = pages.next().context("missing Jira rulings")?;
+        ensure!(
+            page.coverage == PageCoverage::Complete,
+            "incomplete Jira ruling search"
+        );
+        let mut seen = HashSet::new();
+        for row in &page.issues {
+            let decision = ruling::inspect(row, settings.rulings.as_ref(), &points.project)
+                .context("invalid Jira ruling row")?;
+            ensure!(
+                seen.insert(decision.key.clone())
+                    && issues.iter().any(|i| i.key == decision.key && i.open()),
+                "inconsistent Jira sprint and ruling searches"
+            );
+            rulings.push(decision);
+        }
+        ensure!(
+            issues
+                .iter()
+                .filter(|i| i.ruling
+                    && i.open()
+                    && i.key.starts_with(&format!("{}-", points.project)))
+                .all(|issue| rulings.iter().any(|r| r.key == issue.key)),
+            "missing open Jira ruling"
+        );
+        ruling::reconcile(state, target, &mut rulings);
+    }
     let (stalled, record) = stall::stalled(
         &issues,
         rate.hours_per_point,
@@ -283,7 +331,6 @@ pub async fn check(
         &record_from(state, target),
         now,
     );
-    let open = issues.iter().filter(|i| i.open()).count();
     let report = Report {
         sprint: target.url.clone(),
         open,
@@ -293,7 +340,7 @@ pub async fn check(
         stalled,
         progress: progress::scan(&issues, &rulings, now),
         rulings,
-        done: !issues.is_empty() && open == 0,
+        done,
     };
     Ok((report, record, rate, issues))
 }
@@ -374,9 +421,13 @@ pub struct Watched {
 /// The watches that are up: active threads the owner started that track a
 /// sprint on the configured Jira site, neither paused nor finished.
 pub fn watches(u: &mut dyn Unit, config: &Config) -> Result<Vec<Watched>> {
+    due_watches(u, config, f64::MAX)
+}
+
+fn due_watches(u: &mut dyn Unit, config: &Config, now: f64) -> Result<Vec<Watched>> {
     let site = &config.jira.story_points.site;
     let mut found = Vec::new();
-    for thread in u.threads(&["active".to_owned()], 1000)? {
+    for thread in u.due_watches(now)? {
         let context: Value = serde_json::from_str(&thread.context_json).unwrap_or_default();
         let Some(target) = context["jira_sprint"].as_str().and_then(Target::parse) else {
             continue;
@@ -386,6 +437,7 @@ pub fn watches(u: &mut dyn Unit, config: &Config) -> Result<Vec<Watched>> {
         if &target.site != site
             || state["paused"] == true
             || (same && state["done"] == true)
+            || !config.slack.channels.contains(&thread.channel)
             || thread.workspace != config.slack.workspace
         {
             continue;
@@ -422,8 +474,49 @@ pub fn state(u: &mut dyn Unit, session: &str) -> Result<(Option<Target>, Value)>
     ))
 }
 
+fn cursor(state: &Value) -> Result<WatchCursor> {
+    match &state["cursor"] {
+        Value::Null => Ok(WatchCursor::default()), // schema 13
+        value => Ok(serde_json::from_value(value.clone())?),
+    }
+}
+
+/// Invalidate the outstanding claim and retry timer in the same transaction
+/// as a watch control, thread control or sprint rebind.
+pub(crate) fn invalidate(u: &mut dyn Unit, session: &str) -> Result<()> {
+    let (target, current) = state(u, session)?;
+    if target.is_some() {
+        let next = cursor(&current)?.invalidate()?;
+        u.patch_context(
+            session,
+            &json!({"jira_watch":{"cursor":next,
+            "next_due":null, "failures":null, "last_error":null}})
+            .to_string(),
+        )?;
+    }
+    Ok(())
+}
+
+pub fn bind_sprint(u: &mut dyn Unit, session: &str, url: &str) -> Result<()> {
+    let (_, current) = state(u, session)?;
+    let next = cursor(&current)?.invalidate()?;
+    // Preserve an explicit watch pause across rebinding, but never the
+    // previous sprint's alerts or terminal state.
+    if current["sprint"] != url {
+        u.patch_context(session, r#"{"jira_watch":null}"#)?;
+    }
+    u.patch_context(
+        session,
+        &json!({"jira_sprint":url,"jira_issue":null,
+        "jira_watch":{"cursor":next, "next_due":null, "done":null, "failures":null,
+        "last_error":null,"paused":(current["paused"]==true).then_some(true)}})
+        .to_string(),
+    )
+}
+
 /// Pause or resume a thread's watch. Resuming also reopens a finished one.
 pub fn set_paused(u: &mut dyn Unit, session: &str, paused: bool) -> Result<()> {
+    invalidate(u, session)?;
     let patch = if paused {
         json!({"jira_watch":{"paused":true}})
     } else {
@@ -432,16 +525,45 @@ pub fn set_paused(u: &mut dyn Unit, session: &str, paused: bool) -> Result<()> {
     u.patch_context(session, &patch.to_string())
 }
 
-struct Plan {
-    next: f64,
-    failures: u32,
+impl Watched {
+    fn current(&self, u: &mut dyn Unit) -> Result<Option<Value>> {
+        let Some(thread) = u.thread(&self.session)? else {
+            return Ok(None);
+        };
+        let context: Value = serde_json::from_str(&thread.context_json)?;
+        let current = &context["jira_watch"];
+        Ok((thread.control == "active"
+            && context["jira_sprint"] == self.target.url
+            && current["paused"] != true
+            && !(current["sprint"] == self.target.url && current["done"] == true))
+            .then(|| current.clone()))
+    }
+    fn claim(&self, u: &mut dyn Unit) -> Result<Option<WatchCursor>> {
+        let Some(current) = self.current(u)? else {
+            return Ok(None);
+        };
+        if current != self.state {
+            return Ok(None);
+        }
+        let next = cursor(&current)?.claim()?;
+        u.patch_context(
+            &self.session,
+            &json!({"jira_watch":{"cursor":next}}).to_string(),
+        )?;
+        Ok(Some(next))
+    }
+    fn validate(&self, u: &mut dyn Unit, claim: WatchCursor) -> Result<Option<Value>> {
+        let Some(current) = self.current(u)? else {
+            return Ok(None);
+        };
+        Ok(cursor(&current)?.accepts(claim, true).then_some(current))
+    }
 }
 
-/// What the supervisor remembers between passes. Losing it costs one early
-/// poll of each sprint and one more read of the finished issues.
+/// A process-local calibration cache. Retry times, claims and poll cadence
+/// survive process restarts in the same database as the binding.
 #[derive(Default)]
 pub struct Schedule {
-    plans: HashMap<String, Plan>,
     rates: HashMap<String, Rate>,
 }
 
@@ -470,58 +592,60 @@ impl<B: Board> Watcher<B> {
     pub async fn pass(&self, schedule: &mut Schedule) -> Result<Vec<(String, Report)>> {
         let now = self.clock.now();
         let config = self.config.clone();
-        let up = transact(&*self.store, move |u| watches(u, &config)).await?;
-        schedule
-            .plans
-            .retain(|session, _| up.iter().any(|w| &w.session == session));
-        let interval = f64::from(self.config.jira.watch.interval_minutes) * 60.;
+        let up = transact(&*self.store, move |u| due_watches(u, &config, now)).await?;
         let mut reports = Vec::new();
         for watched in up {
-            let plan = schedule
-                .plans
-                .entry(watched.session.clone())
-                .or_insert(Plan {
-                    next: now,
-                    failures: 0,
-                });
-            if plan.next > now {
-                continue;
-            }
-            let project = format!(
-                "{}|{}",
-                watched.target.site, self.config.jira.story_points.project
-            );
-            let known = schedule.rates.get(&project).copied();
-            let outcome = check(
-                &*self.board,
-                &self.config,
-                &watched.target,
-                &watched.state,
-                known,
-                now,
-            )
-            .await;
-            match outcome {
-                Ok((report, record, rate, _)) => {
-                    schedule.rates.insert(project, rate);
-                    plan.failures = 0;
-                    plan.next = now + interval;
-                    if let Some(report) = self.keep(&watched, report, record, now).await? {
-                        reports.push((watched.session, report));
-                    }
-                }
-                Err(error) => {
-                    plan.failures += 1;
-                    let wait = interval * 2f64.powi(plan.failures.min(10) as i32);
-                    plan.next = now + wait.min(LONGEST_WAIT);
-                    // One note for a failure streak, not one for each retry.
-                    if plan.failures == 1 {
-                        self.failed(&watched, &error, now).await?;
-                    }
+            match self.poll(&watched, schedule).await {
+                Ok(Some(report)) => reports.push((watched.session, report)),
+                Ok(None) => (),
+                Err(_) => {
+                    // One corrupt binding must not block every other watch.
+                    // A persistent store outage still fails the pass.
+                    let detail = json!({"session":watched.session}).to_string();
+                    transact(&*self.store, move |u| {
+                        u.note_unless_noted("jira_watch_state_failed", &detail, now, &["session"])?;
+                        Ok(())
+                    })
+                    .await?;
                 }
             }
         }
         Ok(reports)
+    }
+
+    async fn poll(&self, watched: &Watched, schedule: &mut Schedule) -> Result<Option<Report>> {
+        let candidate = watched.clone();
+        let Some(claim) = transact(&*self.store, move |u| candidate.claim(u)).await? else {
+            return Ok(None);
+        };
+        let now = self.clock.now();
+        let project = format!(
+            "{}|{}",
+            watched.target.site, self.config.jira.story_points.project
+        );
+        let known = schedule.rates.get(&project).copied();
+        let outcome = check(
+            &*self.board,
+            &self.config,
+            &watched.target,
+            &watched.state,
+            known,
+            now,
+        )
+        .await;
+        match outcome {
+            Ok((report, record, rate, issues)) => {
+                if let Some(report) = self
+                    .keep(watched, claim, report, record, issues, now)
+                    .await?
+                {
+                    schedule.rates.insert(project, rate);
+                    return Ok(Some(report));
+                }
+            }
+            Err(error) => self.failed(watched, claim, &error, now).await?,
+        }
+        Ok(None)
     }
 
     /// Save a poll: the ask if anything is stalled, the watch's state, and
@@ -530,16 +654,24 @@ impl<B: Board> Watcher<B> {
     async fn keep(
         &self,
         watched: &Watched,
+        claim: WatchCursor,
         mut report: Report,
         mut record: Value,
+        issues: Vec<Issue>,
         now: f64,
     ) -> Result<Option<Report>> {
-        let (session, target) = (watched.session.clone(), watched.target.clone());
+        let watched = watched.clone();
+        let shadow = self.config.jira.watch.shadow;
+        let board = self
+            .config
+            .jira
+            .watch
+            .board_threads
+            .contains(&watched.session);
+        let next_due = self.clock.now() + f64::from(self.config.jira.watch.interval_minutes) * 60.;
         transact(&*self.store, move |u| {
-            let (tracked, state) = state(u, &session)?;
-            if tracked.as_ref() != Some(&target) || state["paused"] == true {
-                return Ok(None);
-            }
+            let Some(state) = watched.validate(u, claim)? else { return Ok(None) };
+            let Watched {session, target, ..} = watched;
             // An acknowledged wait belongs to this exact Jira revision.
             // A deferral already owns its next wake-up. Keep the original
             // report count while the parent is handling or declining it.
@@ -556,7 +688,7 @@ impl<B: Board> Watcher<B> {
                     }
                     entry["ask"] = json!(id);
                     if report.stalled.iter().any(|f| f.key == key)
-                        && matches!(u.obligation_state(id)?.as_str(), "declined" | "deferred")
+                        && matches!(u.obligation_state(id)?.as_str(), "open" | "awaiting_delivery" | "declined" | "deferred")
                     {
                         report.stalled.retain(|f| f.key != key);
                         *entry = old.clone();
@@ -564,9 +696,14 @@ impl<B: Board> Watcher<B> {
                     }
                 }
             }
-            if let Some(ask) = progress::ask(&session, &target, &state, &report.progress, now) {
+            let progress = progress::ask(&session, &target, &state, &report.progress, now);
+            let new_progress = if let Some(ask) = progress {
+                let n = if shadow {
+                    serde_json::from_str::<Value>(&ask.source)?["signals"].as_array().map_or(0, Vec::len)
+                } else { 0 };
                 u.open_asks(&session, &[ask], now)?;
-            }
+                n
+            } else { 0 };
             // Ruling asks are independent of inactivity and its withdrawal.
             // Save their checkpoints and due asks in the same transaction.
             let previous = if state["sprint"] == target.url.as_str() {
@@ -575,7 +712,14 @@ impl<B: Board> Watcher<B> {
                 &Value::Null
             };
             let (rulings, pending) =
-                ruling::enqueue(&session, &target, previous, &report.rulings, now);
+                ruling::enqueue_with_sprint(&session, &target, previous, &report.rulings, &issues, now);
+            if shadow {
+                let count = new_progress + pending.len() + report.stalled.len();
+                if shadow::compare(u, &session, claim, &report, &record, count, now).is_err() {
+                    // Diagnostic gaps are visible, but cannot veto live work.
+                    u.note("watch_shadow_gap",&json!({"claim":claim}).to_string(),now)?;
+                }
+            }
             if !pending.is_empty() {
                 u.open_asks(&session, &pending, now)?;
             }
@@ -610,8 +754,11 @@ impl<B: Board> Watcher<B> {
             }
             let extra = asks.len().saturating_sub(OPEN_REPORTS);
             asks.drain(..extra);
-            let state = json!({"jira_watch":{
-                "sprint":target.url, "last_poll":now, "last_error":null,
+            let board_state = if board {
+                Some(board::update(u,&session,&state,claim,&report,&issues,now)?)
+            } else { None };
+            let mut state = json!({"jira_watch":{
+                "sprint":target.url, "last_poll":now, "last_error":null, "next_due":next_due, "failures":null,
                 "hours_per_point":report.hours_per_point, "samples":report.samples,
                 "open":report.open, "in_progress":report.in_progress,
                 "stalled":record.as_object().map_or(0, serde_json::Map::len),
@@ -619,11 +766,14 @@ impl<B: Board> Watcher<B> {
                 "asks":asks, "rulings":rulings, "progress":report.progress,
                 "done":report.done.then_some(true),
             }});
+            if let Some(board) = board_state {
+                state["jira_watch"]["board"] = board;
+            }
             u.patch_context(&session, &state.to_string())?;
             u.record(
                 "jira_watch",
                 now,
-                &json!({"session":session,"report":report,"ask":asked,"withdrawn":withdrawn})
+                &json!({"session":session,"claim":claim,"report":report,"ask":asked,"withdrawn":withdrawn})
                     .to_string(),
                 true,
             )?;
@@ -632,23 +782,29 @@ impl<B: Board> Watcher<B> {
         .await
     }
 
-    async fn failed(&self, watched: &Watched, error: &anyhow::Error, now: f64) -> Result<()> {
-        let session = watched.session.clone();
-        let sprint = watched.target.url.clone();
-        // Board errors are written to be shown; see `Board`.
+    async fn failed(
+        &self,
+        watched: &Watched,
+        claim: WatchCursor,
+        error: &anyhow::Error,
+        now: f64,
+    ) -> Result<()> {
+        let watched = watched.clone();
+        let interval = f64::from(self.config.jira.watch.interval_minutes) * 60.;
+        let finished = self.clock.now();
         let reason: String = error.to_string().chars().take(200).collect();
         transact(&*self.store, move |u| {
-            u.note(
-                "jira_watch_failed",
-                &json!({"session":session,"sprint":sprint,"error":reason}).to_string(),
-                now,
-            )?;
-            u.patch_context(
-                &session,
-                &json!({"jira_watch":{"last_error":reason,"last_poll":now}}).to_string(),
-            )
-        })
-        .await
+            let Some(state) = watched.validate(u, claim)? else { return Ok(()) };
+            let failures = state["failures"].as_u64().unwrap_or(0).min(9) + 1;
+            let next_due = finished + (interval * 2f64.powi(failures as i32)).min(LONGEST_WAIT);
+            if failures == 1 {
+                u.note("jira_watch_failed",
+                    &json!({"session":watched.session,"sprint":watched.target.url,"error":reason,"claim":claim}).to_string(), now)?;
+            }
+            u.patch_context(&watched.session,
+                &json!({"jira_watch":{"last_error":reason,"last_poll":now,
+                    "failures":failures,"next_due":next_due}}).to_string())
+        }).await
     }
 }
 

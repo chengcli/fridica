@@ -24,7 +24,7 @@ use std::{
     sync::{Arc, RwLock},
     time::Duration,
 };
-use tokio::sync::Mutex;
+use tokio::sync::RwLock as PassGate;
 
 pub struct Adapters<P: Parent, D: Delivery> {
     pub parent: Arc<P>,
@@ -66,7 +66,9 @@ pub struct Runtime<P: Parent, D: Delivery> {
     machine_load: Option<Arc<Monitor>>,
     /// Owner-side reads of Slack text files (`fridica files get`).
     files: Option<Arc<dyn crate::slack::files::Downloader>>,
-    pass: Mutex<()>,
+    // The service has one driver per queue. Configuration replacement,
+    // explicit passes and shutdown still require exclusive access.
+    pass: PassGate<()>,
     /// When the last archive round ran (#114).
     archived: std::sync::Mutex<f64>,
 }
@@ -167,7 +169,7 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
             approvals,
             machine_load: adapters.machine_load,
             files: None,
-            pass: Mutex::new(()),
+            pass: PassGate::new(()),
             archived: std::sync::Mutex::new(f64::NEG_INFINITY),
         })
     }
@@ -268,7 +270,7 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
                 "configuration editing requires owner authentication"
             ));
         }
-        let _pass = self.pass.lock().await;
+        let _pass = self.pass.write().await;
         self.reconcile_configuration().await?;
         let current = self.config();
         let (_, context) = self
@@ -455,25 +457,89 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
     ) -> Result<()> {
         controls::apply(&self.store, session, control, authority, self.clock.now()).await
     }
-    pub async fn pass(&self) -> Result<Progress> {
-        let _pass = self.pass.lock().await;
-        self.reconcile_configuration().await?;
+    async fn prepare(&self) -> Result<()> {
         self.supervisor.settle().await?;
         self.stop_closed_workers().await?;
         self.supervisor.reconcile_parent_controls().await?;
         attention::sweep(&self.store, self.clock.now()).await?;
+        Ok(())
+    }
+    async fn plan(&self) -> Result<usize> {
         let manager = self.snapshot.read().unwrap().manager.clone();
-        let turns = manager.sweep().await?;
-        self.supervisor.reconcile_parent_controls().await?;
+        manager.sweep().await
+    }
+    async fn deliver(&self) -> Result<usize> {
         let deny = self.config().egress.deny_list.clone();
-        let delivered = self.dispatcher.drain_checked(100, deny.as_deref()).await?;
+        self.dispatcher.drain_checked(100, deny.as_deref()).await
+    }
+    async fn schedule(&self) -> Result<usize> {
         let started = self.supervisor.schedule().await?.len();
         self.archive().await?;
+        Ok(started)
+    }
+    /// Explicit passes preserve the ordered adapter contract for callers
+    /// and deterministic replay.
+    pub async fn pass(&self) -> Result<Progress> {
+        let _pass = self.pass.write().await;
+        self.reconcile_configuration().await?;
+        self.prepare().await?;
+        let turns = self.plan().await?;
+        self.supervisor.reconcile_parent_controls().await?;
+        let delivered = self.deliver().await?;
+        let started = self.schedule().await?;
         Ok(Progress {
             turns,
             started,
             delivered,
         })
+    }
+
+    /// Authenticated service only. The three borrowed loops end together
+    /// on error or cancellation. No detached dispatcher or second planner
+    /// can outlive the service. Each only sees committed queue entries.
+    pub(super) async fn run_queues(&self, interval: Duration) -> Result<()> {
+        {
+            // Finish startup recovery before any queue can dispatch.
+            let _pass = self.pass.write().await;
+            self.reconcile_configuration().await?;
+            self.prepare().await?;
+        }
+        tokio::try_join!(
+            self.drive(interval, || self.plan()),
+            self.drive(interval, || self.deliver()),
+            self.drive(interval, || async {
+                self.prepare().await?;
+                self.schedule().await
+            }),
+        )?;
+        Ok(())
+    }
+
+    async fn drive<T, F: std::future::Future<Output = Result<T>>>(
+        &self,
+        interval: Duration,
+        step: impl Fn() -> F,
+    ) -> Result<()> {
+        loop {
+            let mut pass = self.pass.read().await;
+            // An interrupted edit can leave the file ahead of the runtime.
+            // Recheck under the exclusive gate before starting new work.
+            if self
+                .store
+                .transact(|u| u.pending_configuration_edit())
+                .await?
+                .is_some()
+            {
+                drop(pass);
+                let exclusive = self.pass.write().await;
+                self.reconcile_configuration().await?;
+                pass = exclusive.downgrade();
+            }
+            step().await?;
+            drop(pass);
+            // No catch-up burst after a slow adapter.
+            tokio::time::sleep(interval).await;
+        }
     }
     /// Move quiet threads and old completed events to their weekly archives
     /// (#114), at most once a minute and in small rounds, so the live database
@@ -514,7 +580,7 @@ impl<P: Parent + 'static, D: Delivery> Runtime<P, D> {
         })
     }
     pub async fn close(&self) -> Result<()> {
-        let _pass = self.pass.lock().await;
+        let _pass = self.pass.write().await;
         self.supervisor.close().await
     }
 }

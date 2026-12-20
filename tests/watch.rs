@@ -35,6 +35,7 @@ struct Fake {
     finished: Mutex<Vec<Value>>,
     rulings: Mutex<Vec<Value>>,
     fail: AtomicBool,
+    coverage: Mutex<Option<watch::PageCoverage>>,
     calls: Mutex<Vec<(String, Vec<Query>)>>,
 }
 impl Board for Fake {
@@ -42,7 +43,7 @@ impl Board for Fake {
         &'a self,
         site: &'a str,
         queries: &'a [Query],
-    ) -> AdapterFuture<'a, anyhow::Result<Vec<Vec<Value>>>> {
+    ) -> AdapterFuture<'a, anyhow::Result<Vec<watch::SearchResult>>> {
         Box::pin(async move {
             self.calls
                 .lock()
@@ -52,13 +53,22 @@ impl Board for Fake {
             Ok(queries
                 .iter()
                 .map(|q| {
-                    if q.jql.contains("labels = ruling") {
+                    let issues = if q.jql.contains("labels = ruling") {
                         self.rulings.lock().unwrap().clone()
                     } else if q.jql.starts_with("sprint = ") {
                         self.sprint.lock().unwrap().clone()
                     } else {
                         self.finished.lock().unwrap().clone()
-                    }
+                    };
+                    let coverage = if q.jql == "sprint = 7" {
+                        self.coverage
+                            .lock()
+                            .unwrap()
+                            .unwrap_or(watch::PageCoverage::Complete)
+                    } else {
+                        watch::PageCoverage::Complete
+                    };
+                    watch::SearchResult { issues, coverage }
                 })
                 .collect())
         })
@@ -256,14 +266,14 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
             .await,
         "1"
     );
-    // A further allowance later it is reported again.
+    // The original open ask still owns this condition across intervals.
     h.later(10.);
     let reports = h.pass().await;
-    assert_eq!(reports[0].1.stalled[0].report, 2);
+    assert!(reports[0].1.stalled.is_empty());
     assert_eq!(
         h.scalar("SELECT group_concat(state) FROM obligations")
             .await,
-        "open,open"
+        "open"
     );
     // Activity on the issue withdraws the reports nobody acted on.
     let mut moved = row("PM-1", "In Progress", Some(5.));
@@ -274,7 +284,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
     assert_eq!(
         h.scalar("SELECT group_concat(state) FROM obligations")
             .await,
-        "declined,declined"
+        "declined"
     );
     let state = h.state().await;
     assert_eq!(
@@ -404,7 +414,11 @@ async fn priority_reaches_parent_and_missed_intervals_do_not_cause_a_burst() {
     h.later(0.75);
     assert!(h.pass().await[0].1.stalled.is_empty());
     h.later(0.75);
-    assert_eq!(h.pass().await[0].1.stalled[0].report, 2);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT count(*) || '' FROM obligations").await,
+        "1"
+    );
 }
 
 fn ruling_ids() -> fridica::config::jira::Rulings {
@@ -812,4 +826,282 @@ fn vacant_implementation_seats_wake_once_until_filled() {
     work["fields"]["assignee"] = Value::Null;
     work["fields"]["labels"] = json!(["ruling"]);
     assert!(scan(&[parse(&work)], &[], UPDATED).is_empty());
+}
+
+#[tokio::test]
+async fn incomplete_reads_preserve_last_good_checkpoint_and_recover() {
+    for coverage in [
+        watch::PageCoverage::Complete,
+        watch::PageCoverage::Truncated,
+        watch::PageCoverage::Uncertain,
+    ] {
+        let mut h = Harness::new().await;
+        *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", Some(5.))];
+        h.pass().await;
+        let alerts = h.state().await["alerted"].clone();
+        let rows = match coverage {
+            watch::PageCoverage::Complete => {
+                let mut invalid = row("PM-2", "In Progress", None);
+                invalid["fields"]["created"] = Value::Null;
+                vec![row("PM-1", "Done", None), invalid]
+            }
+            watch::PageCoverage::Truncated => (1..=500)
+                .map(|i| row(&format!("PM-{i}"), "Done", None))
+                .collect(),
+            watch::PageCoverage::Uncertain => vec![],
+        };
+        *h.board.sprint.lock().unwrap() = rows;
+        *h.board.coverage.lock().unwrap() = Some(coverage);
+        h.later(1.);
+        assert!(h.pass().await.is_empty());
+        let state = h.state().await;
+        assert!(state["last_error"].as_str().unwrap().contains("incomplete"));
+        assert_ne!(state["done"], true);
+        assert_eq!(state["alerted"], alerts);
+        assert_eq!(
+            h.scalar("SELECT group_concat(state) FROM obligations")
+                .await,
+            "open"
+        );
+        h.schedule = Schedule::default();
+        h.later(0.6);
+        assert!(h.pass().await.is_empty(), "backoff must survive restart");
+        *h.board.sprint.lock().unwrap() = vec![row("PM-2", "In Progress", None)];
+        *h.board.coverage.lock().unwrap() = None;
+        h.later(0.5);
+        assert_eq!(h.pass().await[0].1.open, 1);
+        assert_eq!(h.polls(), 3);
+        assert!(h.state().await["last_error"].is_null());
+    }
+}
+
+struct Interleave {
+    store: Store,
+    rebind: bool,
+    fail: bool,
+}
+impl Board for Interleave {
+    fn search<'a>(
+        &'a self,
+        _: &'a str,
+        queries: &'a [Query],
+    ) -> AdapterFuture<'a, anyhow::Result<Vec<watch::SearchResult>>> {
+        Box::pin(async move {
+            // Two committed controls between starting and finishing the I/O.
+            if self.rebind {
+                self.store
+                    .transact(|u| watch::bind_sprint(u, OWNED, &SPRINT.replace("%207", "%208")))
+                    .await?;
+                self.store
+                    .transact(|u| watch::bind_sprint(u, OWNED, SPRINT))
+                    .await?;
+            } else {
+                self.store
+                    .transact(|u| watch::set_paused(u, OWNED, true))
+                    .await?;
+                self.store
+                    .transact(|u| watch::set_paused(u, OWNED, false))
+                    .await?;
+            }
+            anyhow::ensure!(!self.fail, "stale error");
+            let mut pages = vec![
+                watch::SearchResult {
+                    issues: vec![],
+                    coverage: watch::PageCoverage::Complete
+                };
+                queries.len()
+            ];
+            pages[0].issues = vec![row("PM-1", "Done", None)];
+            Ok(pages)
+        })
+    }
+}
+
+#[tokio::test]
+async fn obsolete_polls_cannot_commit_success_error_or_backoff() {
+    for (rebind, fail) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut h = Harness::new().await;
+        let watcher = Watcher {
+            config: h.watcher.config.clone(),
+            store: h.watcher.store.clone(),
+            clock: h.watcher.clock.clone(),
+            board: Arc::new(Interleave {
+                store: h.store.clone(),
+                rebind,
+                fail,
+            }),
+        };
+        assert!(watcher.pass(&mut h.schedule).await.unwrap().is_empty());
+        let state = h.state().await;
+        assert_eq!(state["cursor"]["generation"], 2);
+        assert!(state["last_poll"].is_null() && state["next_due"].is_null());
+        assert_ne!(state["done"], true);
+        assert_eq!(
+            h.scalar("SELECT count(*) || '' FROM health_events WHERE kind='jira_watch_failed'")
+                .await,
+            "0"
+        );
+        assert_eq!(
+            h.scalar("SELECT count(*) || '' FROM obligations").await,
+            "0"
+        );
+        *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", None)];
+        assert_eq!(
+            h.pass().await[0].1.open,
+            1,
+            "new binding must be due immediately"
+        );
+    }
+}
+
+#[tokio::test]
+async fn confirmed_reopening_wakes_once_and_invalidates_old_agreement() {
+    let mut h = Harness::new().await;
+    let vote = decision(vec![
+        comment(1, "writer", SUGGESTION),
+        comment(2, "pi", "Agree"),
+    ]);
+    let open = row("CANOE-147", "To Do", None);
+    let active = row("PM-1", "In Progress", Some(100.));
+    *h.board.sprint.lock().unwrap() = vec![open.clone(), active.clone()];
+    *h.board.rulings.lock().unwrap() = vec![vote.clone()];
+    assert_eq!(
+        h.pass().await[0].1.rulings[0].action,
+        watch::ruling::Action::Agree
+    );
+    *h.board.rulings.lock().unwrap() = vec![];
+    // A missing row alone cannot prove closure.
+    *h.board.sprint.lock().unwrap() = vec![active.clone()];
+    h.later(1.);
+    h.pass().await;
+    assert_ne!(h.state().await["rulings"][0]["closed"], true);
+    *h.board.sprint.lock().unwrap() = vec![row("CANOE-147", "Done", None), active.clone()];
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.state().await["rulings"][0]["closed"], true);
+    *h.board.sprint.lock().unwrap() = vec![open, active];
+    *h.board.rulings.lock().unwrap() = vec![vote];
+    for _ in 0..2 {
+        h.later(1.);
+        let current = h.pass().await;
+        assert_eq!(
+            current[0].1.rulings[0].action,
+            watch::ruling::Action::Review
+        );
+        assert_eq!(h.state().await["rulings"][0]["open_generation"], 2);
+    }
+    assert_eq!(h.scalar("SELECT count(*) || '' FROM obligations WHERE json_extract(source_json,'$.kind')='jira_ruling'").await,"2");
+}
+
+#[tokio::test]
+async fn watch_discovery_does_not_drop_a_quiet_thread_after_a_thousand_others() {
+    let mut h = Harness::new().await;
+    h.store
+        .transact(|u| {
+            for n in 1..=1001 {
+                u.open_thread(
+                    &format!("TTEAM:COTHER:{n}"),
+                    "TTEAM",
+                    "COTHER",
+                    &n.to_string(),
+                    500.,
+                )?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(h.pass().await.len(), 1);
+    h.schedule = Schedule::default();
+    assert!(h.pass().await.is_empty());
+}
+
+#[tokio::test]
+async fn shadow_compares_conditions_without_creating_another_ask_or_copying_text() {
+    let mut h = Harness::with(|config| config.jira.watch.shadow = true).await;
+    let mut task = row("PM-1", "In Progress", Some(5.));
+    task["fields"]["summary"] = json!("Private example");
+    *h.board.sprint.lock().unwrap() = vec![task];
+    for _ in 0..2 {
+        h.pass().await;
+        h.later(13.);
+    }
+    let rows: Value = serde_json::from_str(&h.scalar(
+        "SELECT json_group_array(json(projection_json)) FROM (SELECT projection_json FROM coordination_decisions ORDER BY revision)"
+    ).await).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert!(!rows.to_string().contains("Private example"));
+    assert!(!rows.to_string().contains("PM-1"));
+    assert_eq!(rows[0]["proposed"], 1);
+    assert_eq!(rows[0]["observed"], 1);
+    assert_eq!(rows[1]["proposed"], 0);
+    assert_eq!(rows[1]["observed"], 0);
+    assert_eq!(
+        h.scalar("SELECT count(*) || '' FROM obligations").await,
+        "1"
+    );
+    assert_eq!(h.scalar("SELECT count(*) || '' FROM outbox").await, "0");
+}
+
+#[tokio::test]
+async fn optional_board_deltas_are_owned_unchanged_safe_and_ordered() {
+    let mut h =
+        Harness::with(|c| c.jira.watch.board_threads = vec![OWNED.into(), OTHERS.into()]).await;
+    let mut task = row("PM-1", "In Progress", Some(100.));
+    task["fields"]["summary"] = json!("<!channel> arbitrary Jira text");
+    *h.board.sprint.lock().unwrap() = vec![task];
+    h.pass().await;
+    let first = h.scalar("SELECT idem_key FROM outbox").await;
+    let text = h.scalar("SELECT text FROM outbox").await;
+    assert!(text.contains("1 open") && !text.contains("<!channel>"));
+    assert_eq!(h.scalar("SELECT session_id FROM outbox").await, OWNED);
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.scalar("SELECT count(*) || '' FROM outbox").await, "1");
+    h.store
+        .call(|c| {
+            c.execute("UPDATE outbox SET state='ambiguous'", [])?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "Done", None)];
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(
+        h.scalar("SELECT after FROM outbox WHERE state='blocked'")
+            .await,
+        first
+    );
+}
+
+#[tokio::test]
+async fn a_bad_cursor_does_not_starve_another_watch() {
+    let mut h = Harness::new().await;
+    h.store.call(|c| {
+        c.execute("UPDATE messages SET sender='UOWNER' WHERE ts='100.2'",[])?;
+        c.execute("UPDATE threads SET context_json=json_set(context_json,'$.jira_watch.cursor','broken') WHERE id=?",[OWNED])?;
+        Ok(())
+    }).await.unwrap();
+    let reports = h.pass().await;
+    assert_eq!(reports.len(), 1);
+    assert_eq!(reports[0].0, OTHERS);
+    h.pass().await;
+    assert_eq!(
+        h.scalar("SELECT count(*) || '' FROM health_events WHERE kind='jira_watch_state_failed'")
+            .await,
+        "1"
+    );
+}
+
+#[tokio::test]
+async fn removing_channel_scope_disables_even_an_explicit_board() {
+    let mut h = Harness::with(|c| {
+        c.slack.channels = vec!["COTHER".into()];
+        c.jira.watch.board_threads = vec![OWNED.into()];
+    })
+    .await;
+    assert!(h.pass().await.is_empty());
+    assert_eq!(h.polls(), 0);
+    assert_eq!(h.scalar("SELECT count(*) || '' FROM outbox").await, "0");
 }

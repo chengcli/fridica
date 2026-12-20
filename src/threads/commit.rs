@@ -8,8 +8,8 @@ use crate::{
 };
 use anyhow::{bail, Context, Result};
 use fridica_core::store::{
-    Arrival, Fence, NewAsk, ObligationChange, ParentTurn, QueuedHandoff, Store as Backend,
-    TurnClose, Unit,
+    Arrival, Disposal, Fence, NewAsk, ObligationChange, ParentTurn, QueuedHandoff,
+    Store as Backend, TurnClose, Unit,
 };
 use serde_json::{json, Value};
 
@@ -32,6 +32,8 @@ pub(super) struct Rules {
     /// The wait or no-progress streak that opens a signal.
     pub(super) signal: usize,
     pub(super) reply_limit: usize,
+    /// The configured attention grace period for an unresolved due turn.
+    pub(super) recheck_after: f64,
 }
 /// The thread's streak counters and status, as this turn leaves them.
 struct Progress {
@@ -62,6 +64,22 @@ fn superseded(
     owner: &str,
 ) -> Result<bool> {
     let Fence { version, active } = u.fence_turn(session, id)?;
+    if !active || Some(version) != request.session["version"].as_i64() {
+        return Ok(true);
+    }
+    // An owner disposition or Jira withdrawal can change the due item
+    // during the call without changing the thread version. Recheck it
+    // inside this transaction before any reply, delegation or deferral.
+    if let Some(due) = trigger_obligation(request) {
+        let current = u.turn_input(session, id)?;
+        if !current
+            .obligations
+            .iter()
+            .any(|s| serde_json::from_str::<Value>(s).is_ok_and(|o| o == *due))
+        {
+            return Ok(true);
+        }
+    }
     let result_stale = if is_result(request) {
         super::results::load(u, session, request.trigger["ref"].as_str().unwrap_or(""))?["results"]
             != request.trigger["results"]
@@ -81,12 +99,61 @@ fn superseded(
         .fold(f64::NEG_INFINITY, f64::max);
     let Arrival { arrived, reread } =
         u.arrival(session, id, seen.is_finite().then_some(seen), owner)?;
-    Ok(Some(version) != request.session["version"].as_i64()
-        || !active
-        || result_stale
-        || notes_changed
-        || !controls_current
-        || (arrived && !reread))
+    Ok(result_stale || notes_changed || !controls_current || (arrived && !reread))
+}
+
+fn trigger_obligation(request: &ParentRequest) -> Option<&Value> {
+    if request.trigger["kind"] != "obligation_due" {
+        return None;
+    }
+    request
+        .obligations
+        .iter()
+        .find(|o| o["id"] == request.trigger["ref"])
+}
+
+/// A successful turn can ask a question, delegate work, or remain silent
+/// without disposing of the obligation. Finishing its inbox row spends the
+/// key for this due time, so first give the unresolved work a fresh timer.
+fn recheck_unresolved(u: &mut dyn Unit, outcome: &Outcome, rules: &Rules) -> Result<()> {
+    let Some(due) = trigger_obligation(&outcome.request) else {
+        return Ok(());
+    };
+    let id = due["id"].as_str().context("missing due obligation id")?;
+    // Parent failure leaves an explicit owner-review hold. Keep the
+    // failed item's due time intact for the owner's retry.
+    if outcome.calls.iter().any(|c| c.settlement_error.is_some())
+        || outcome.decision.dispositions.iter().any(|d| d.id() == id)
+        || !matches!(u.obligation_state(id)?.as_str(), "open" | "deferred")
+    {
+        return Ok(());
+    }
+    // Give an omitted checkpoint at least a minute. Repeated omissions
+    // back off to a daily internal review without posting any reminder.
+    let wait = if due["disposition"]["automatic_recheck"] == true {
+        86400.
+    } else {
+        rules.recheck_after.clamp(60., 86400.)
+    };
+    let until = rules
+        .now
+        .max(due["due"].as_f64().context("missing due time")?)
+        + wait;
+    let details = json!({
+        "kind":"deferred", "until":until, "automatic_recheck":true,
+        "reason":"The last due turn left this obligation unresolved without a checkpoint."
+    });
+    if !u.dispose(&Disposal {
+        id: id.into(),
+        state: "deferred".into(),
+        details: details.to_string(),
+        due: Some(until),
+        actor: serde_json::to_string(&crate::core::Authority::System)?,
+        time: rules.now,
+    })? {
+        bail!("obligation changed before scheduling its recheck");
+    }
+    Ok(())
 }
 
 /// The worker(s) a report is about, failed ones first, each named once.
@@ -354,11 +421,12 @@ pub(super) async fn commit(
                 }
             }
             match &outcome.jira_target {
-                Some(super::jira::Target::Sprint(url)) => {
-                    u.patch_context(
-                        &session,
-                        &json!({"jira_sprint":url,"jira_issue":null}).to_string(),
-                    )?;
+                // Routine tracking receipts often repeat the existing URL.
+                // They are not new bindings and must preserve the retry timer.
+                Some(super::jira::Target::Sprint(url))
+                    if request.session["context"]["jira_sprint"].as_str() != Some(url.as_str()) =>
+                {
+                    crate::watch::bind_sprint(u, &session, url)?;
                 }
                 Some(super::jira::Target::Issue(url))
                     if !request.session["context"]["jira_sprint"].is_string() =>
@@ -472,6 +540,7 @@ pub(super) async fn commit(
             if !u.change_obligations(&session, &changes, now)? {
                 bail!("obligation changed before actor commit");
             }
+            recheck_unresolved(u, &outcome, &rules)?;
             let asks: Vec<NewAsk> = decision
                 .asks
                 .iter()

@@ -29,6 +29,7 @@ struct Script {
 enum Hook {
     Pause(Store),
     Channel(Store),
+    CloseDue(Store),
 }
 impl Parent for Script {
     fn decide(&self, r: ParentRequest) -> AdapterFuture<'_, Result<Value, ParentFailure>> {
@@ -36,6 +37,13 @@ impl Parent for Script {
             self.calls.lock().unwrap().push(r);
             let hook = self.hook.lock().unwrap().take();
             match hook {
+                Some(Hook::CloseDue(store)) => attention::disposition(
+                    &store,
+                    "a".into(),
+                    attention::Disposition::OwnerClosed { reason: "Handled already".into() },
+                    Authority::Owner,
+                    21.,
+                ).await.unwrap(),
                 Some(Hook::Pause(store)) => controls::apply(&store,SESSION.into(),Control::Pause{reason:"Owner paused during call".into()},Authority::Owner,21.).await.unwrap(),
                 Some(Hook::Channel(store)) => store.call(|c| {c.execute("INSERT INTO messages(event_id,workspace,channel,ts,root_ts,sender,text,source,received_at) VALUES('late','TTEAM','CROOM','99.5','99.5','UBOB','arrived during parent call','socket',0)",[])?;Ok(())}).await.unwrap(),
                 None => {},
@@ -148,6 +156,27 @@ impl Fixture {
             .call(move |c| Ok(c.query_row(sql, [], |r| r.get(0))?))
             .await
             .unwrap()
+    }
+
+    /// No new message will rescue this thread if its timer goes missing.
+    async fn open_timer(&self) {
+        use fridica::core::store::{NewAsk, Store as _};
+        self.store
+            .transact(|u| {
+                u.open_thread(SESSION, "TTEAM", "CROOM", "100.1", 10.)?;
+                u.open_asks(
+                    SESSION,
+                    &[NewAsk {
+                        id: "a".into(),
+                        due: 20.,
+                        summary: "recheck".into(),
+                        source: "{}".into(),
+                    }],
+                    11.,
+                )
+            })
+            .await
+            .unwrap();
     }
 }
 struct Sink(Mutex<VecDeque<DeliveryOutcome>>);
@@ -628,6 +657,127 @@ async fn infrastructure_failure_signals_do_not_spawn_recursive_signals() {
 }
 
 #[tokio::test]
+async fn paused_due_work_reaches_the_parent_once_after_resume_and_restart() {
+    let f = Fixture::new(vec![Ok(json!({
+        "dispositions":[{"id":"a","state":"declined","reason":"Resolved in Jira"}]
+    }))])
+    .await;
+    f.open_timer().await;
+    controls::apply(
+        &f.store,
+        SESSION.into(),
+        Control::Pause {
+            reason: "hold".into(),
+        },
+        Authority::Owner,
+        12.,
+    )
+    .await
+    .unwrap();
+    assert_eq!(attention::sweep(&f.store, 20.).await.unwrap(), 1);
+    assert_eq!(f.actor().step(SESSION.into()).await.unwrap(), Step::Idle);
+    assert!(f.parent.calls.lock().unwrap().is_empty());
+    assert_eq!(f.scalar("SELECT state FROM thread_inbox").await, "pending");
+    controls::apply(
+        &f.store,
+        SESSION.into(),
+        Control::Resume,
+        Authority::Owner,
+        21.,
+    )
+    .await
+    .unwrap();
+    let f = f.reopen().await;
+    f.clock.set(21.);
+    assert_eq!(attention::sweep(&f.store, 21.).await.unwrap(), 0);
+    assert_eq!(
+        f.actor().step(SESSION.into()).await.unwrap(),
+        Step::Committed
+    );
+    assert_eq!(f.scalar("SELECT state FROM obligations").await, "declined");
+    assert_eq!(attention::sweep(&f.store, 1000.).await.unwrap(), 0);
+    assert_eq!(f.actor().step(SESSION.into()).await.unwrap(), Step::Idle);
+    assert_eq!(f.parent.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn observation_keeps_the_due_wake_until_an_active_turn_can_run() {
+    let f = Fixture::new(vec![Ok(json!({
+        "dispositions":[{"id":"a","state":"deferred","until":200.,"reason":"Wait for review"}]
+    }))])
+    .await;
+    f.open_timer().await;
+    attention::sweep(&f.store, 20.).await.unwrap();
+    let mut actor = f.actor();
+    actor.observe_only = true;
+    assert_eq!(actor.step(SESSION.into()).await.unwrap(), Step::Observed);
+    assert_eq!(actor.step(SESSION.into()).await.unwrap(), Step::Idle);
+    assert!(f.parent.calls.lock().unwrap().is_empty());
+    actor.observe_only = false;
+    f.clock.set(81.);
+    assert_eq!(actor.step(SESSION.into()).await.unwrap(), Step::Committed);
+    assert_eq!(attention::sweep(&f.store, 199.).await.unwrap(), 0);
+    assert_eq!(attention::sweep(&f.store, 200.).await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn an_unresolved_due_turn_has_one_future_checkpoint_and_backs_off() {
+    let f = Fixture::new(vec![
+        Ok(json!({})),
+        Ok(json!({"reply":{"text":"How did the review go?","status":"waiting"}})),
+        Ok(json!({"reply":{"text":"Reviewed","status":"complete","answers":["a"]}})),
+    ])
+    .await;
+    f.open_timer().await;
+    assert_eq!(attention::sweep(&f.store, 20.).await.unwrap(), 1);
+    assert_eq!(
+        f.actor().step(SESSION.into()).await.unwrap(),
+        Step::Committed
+    );
+    let f = f.reopen().await;
+    assert_eq!(f.scalar("SELECT state FROM obligations").await, "deferred");
+    assert_eq!(attention::sweep(&f.store, 919.).await.unwrap(), 0);
+    for time in [920., 920. + 86400.] {
+        f.clock.set(time);
+        assert_eq!(attention::sweep(&f.store, time - 1.).await.unwrap(), 0);
+        assert_eq!(attention::sweep(&f.store, time).await.unwrap(), 1);
+        assert_eq!(attention::sweep(&f.store, time).await.unwrap(), 0);
+        assert_eq!(
+            f.actor().step(SESSION.into()).await.unwrap(),
+            Step::Committed
+        );
+    }
+    assert_eq!(
+        f.scalar("SELECT state FROM obligations").await,
+        "awaiting_delivery"
+    );
+    assert_eq!(attention::sweep(&f.store, 200000.).await.unwrap(), 0);
+    assert_eq!(f.parent.calls.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn owner_closure_during_a_due_call_fences_its_reply_and_timer() {
+    let f = Fixture::new(vec![Ok(
+        json!({"reply":{"text":"Still waiting","status":"waiting"}}),
+    )])
+    .await;
+    f.open_timer().await;
+    attention::sweep(&f.store, 20.).await.unwrap();
+    *f.parent.hook.lock().unwrap() = Some(Hook::CloseDue(f.store.clone()));
+    assert_eq!(f.actor().step(SESSION.into()).await.unwrap(), Step::Stale);
+    assert_eq!(
+        f.actor().step(SESSION.into()).await.unwrap(),
+        Step::Observed
+    );
+    assert_eq!(
+        f.scalar("SELECT state FROM obligations").await,
+        "owner_closed"
+    );
+    assert_eq!(f.scalar("SELECT count(*) || '' FROM outbox").await, "0");
+    assert_eq!(attention::sweep(&f.store, 200000.).await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn held_due_work_survives_failure_and_runs_after_successful_owner_reopening() {
     let f=Fixture::new(vec![Err(ParentFailure{code:"parent_exit_7".into()}),Ok(json!({"reopen_blocked":true,"reply":{"text":"Ready to review outstanding asks","status":"complete"}})),Ok(json!({"reply":{"text":"Answer","status":"complete","answers":["o1"]}}))]).await;
     f.intake(1).await;
@@ -914,12 +1064,12 @@ async fn a_board_watcher_report_gives_the_parent_a_turn_with_the_finding() {
             &'a self,
             _: &'a str,
             queries: &'a [fridica::watch::Query],
-        ) -> AdapterFuture<'a, anyhow::Result<Vec<Vec<Value>>>> {
+        ) -> AdapterFuture<'a, anyhow::Result<Vec<fridica::watch::SearchResult>>> {
             Box::pin(async move {
                 Ok(queries
                     .iter()
                     .map(|q| {
-                        if !q.jql.starts_with("sprint = 7") {
+                        if q.jql != "sprint = 7" {
                             return vec![];
                         }
                         vec![json!({"key":"PM-1","fields":{"summary":"Port the solver",
@@ -928,6 +1078,9 @@ async fn a_board_watcher_report_gives_the_parent_a_turn_with_the_finding() {
                             "assignee":{"displayName":"Alice"},
                             "created":"2026-12-01T09:00-0500","updated":"2026-12-13T16:14-0500",
                             "customFields":{"Story point estimate":{"id":"customfield_10016","value":5}}}})]
+                    })
+                    .map(|issues| fridica::watch::SearchResult {
+                        issues, coverage: fridica::watch::PageCoverage::Complete,
                     })
                     .collect())
             })
