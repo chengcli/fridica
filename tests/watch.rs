@@ -198,7 +198,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         let calls = h.board.calls.lock().unwrap();
         let (site, queries) = &calls[0];
         assert_eq!(site, "https://fridica.atlassian.net");
-        assert_eq!(queries.len(), 1, "the configured rate needs no history");
+        assert_eq!(queries.len(), 2, "sprint and rulings without history");
         assert_eq!(queries[0].jql, "sprint = 7");
     }
     // One ask in the owner's thread, due now, so the parent gets a turn.
@@ -366,7 +366,7 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
     {
         let calls = h.board.calls.lock().unwrap();
         let queries = &calls[0].1;
-        assert_eq!(queries.len(), 2, "the sprint and the finished issues");
+        assert_eq!(queries.len(), 3, "sprint, history and rulings");
         assert!(queries[1]
             .jql
             .starts_with("project = CANOE AND statusCategory = Done AND resolved >= -30d"));
@@ -375,10 +375,10 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
     // The rate is kept for a day.
     h.later(0.75);
     h.pass().await;
-    assert_eq!(h.board.calls.lock().unwrap()[1].1.len(), 1);
+    assert_eq!(h.board.calls.lock().unwrap()[1].1.len(), 2);
     h.later(24.);
     h.pass().await;
-    assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 2);
+    assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 3);
 }
 
 #[tokio::test]
@@ -414,11 +414,11 @@ fn ruling_ids() -> fridica::config::jira::Rulings {
 }
 
 fn comment(id: u64, author: &str, body: &str) -> Value {
-    json!({"id":id.to_string(),"author":{"accountId":author,"displayName":"PI"},"body":body})
+    json!({"id":id.to_string(),"author":{"accountId":author,"displayName":if author == "pi" { "  Lin  Chen " } else { author }},"body":body})
 }
 
 fn decision(comments: Vec<Value>) -> Value {
-    json!({"key":"CANOE-147","fields":{"labels":["ruling"],
+    json!({"key":"CANOE-147","fields":{"labels":["ruling"],"assignee":{"displayName":"lin chen","accountId":"pi"},
         "comment":{"total":comments.len(),"comments":comments}}})
 }
 
@@ -426,7 +426,7 @@ const SUGGESTION: &str = "Suggested ruling [CANOE-147]\nUse the reference floor.
 
 #[tokio::test]
 async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
-    let mut h = Harness::with(|c| c.jira.watch.rulings = Some(ruling_ids())).await;
+    let mut h = Harness::new().await;
     *h.board.sprint.lock().unwrap() = vec![row("CANOE-147", "To Do", None)];
     *h.board.rulings.lock().unwrap() = vec![decision(vec![])];
     h.pass().await;
@@ -438,6 +438,7 @@ async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
             "sprint = 7 AND project = CANOE AND labels = ruling AND statusCategory != Done"
         );
         assert_eq!(query.view, Some("full"));
+        assert!(query.fields.iter().any(|field| field == "assignee"));
     }
     let action = "SELECT json_extract(source_json,'$.action') FROM obligations ORDER BY created DESC LIMIT 1";
     let count = "SELECT CAST(count(*) AS TEXT) FROM obligations";
@@ -504,12 +505,12 @@ async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
 fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
     use watch::ruling::{inspect, Action};
     let ids = ruling_ids();
-    let check = |row: &Value| inspect(row, &ids, "CANOE").unwrap().action;
+    let check = |row: &Value| inspect(row, Some(&ids), "CANOE").unwrap().action;
     let proposal = comment(10, "writer", SUGGESTION);
     let vote = comment(11, "pi", "Agree");
     let mut item = decision(vec![vote.clone(), proposal.clone()]);
     assert_eq!(check(&item), Action::Agree);
-    assert!(inspect(&item, &ids, "OTHER").is_none());
+    assert!(inspect(&item, Some(&ids), "OTHER").is_none());
     item["fields"]["comment"]["truncated"] = json!(true);
     assert_eq!(check(&item), Action::Review);
     let mut shared = ids.clone();
@@ -517,7 +518,7 @@ fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
     assert_eq!(
         inspect(
             &decision(vec![proposal.clone(), comment(12, "writer", "Agree")]),
-            &shared,
+            Some(&shared),
             "CANOE"
         )
         .unwrap()
@@ -529,7 +530,7 @@ fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
             comment(9, "other", SUGGESTION),
             vote.clone()
         ])),
-        Action::Suggest
+        Action::Review
     );
     assert_eq!(
         check(&decision(vec![
@@ -557,7 +558,7 @@ fn edited_proposals_need_review_until_replaced_by_a_new_comment() {
     let target = watch::Target::parse(SPRINT).unwrap();
     let mut state = json!({});
     let mut observe = |items| {
-        let found = inspect(&decision(items), &ruling_ids(), "CANOE").unwrap();
+        let found = inspect(&decision(items), Some(&ruling_ids()), "CANOE").unwrap();
         let (saved, asks) = enqueue(OWNED, &target, &state, &[found], UPDATED);
         state["rulings"] = saved;
         asks.first()
@@ -584,4 +585,53 @@ fn edited_proposals_need_review_until_replaced_by_a_new_comment() {
         observe(vec![revised, comment(4, "pi", "Agree")]),
         Some(json!("agree"))
     );
+}
+
+#[test]
+fn automatic_rulings_match_the_assignee_and_require_a_real_proposal_for_agree() {
+    use watch::ruling::{inspect, Action};
+    let check = |row: &Value| inspect(row, None, "CANOE").unwrap().action;
+    let proposal = comment(10, "pi", SUGGESTION);
+    let vote = comment(11, "pi", "Agree");
+    assert_eq!(check(&decision(vec![proposal.clone()])), Action::Waiting);
+    assert_eq!(check(&decision(vec![vote.clone()])), Action::Review);
+    assert_eq!(
+        check(&decision(vec![comment(1, "pi", "Use option B")])),
+        Action::Reply
+    );
+    let mut item = decision(vec![proposal, vote]);
+    assert_eq!(check(&item), Action::Agree);
+    let author = &mut item["fields"]["comment"]["comments"][1]["author"];
+    author["accountId"] = json!("another-account");
+    assert_eq!(check(&item), Action::Review);
+    item["fields"]["comment"]["comments"][1]["author"] = json!({"displayName":"Lin Chen"});
+    assert_eq!(check(&item), Action::Agree);
+    item["fields"]["assignee"] = json!({"displayName":"Lin"});
+    assert_eq!(check(&item), Action::Waiting);
+    item["fields"]["assignee"] = Value::Null;
+    assert_eq!(check(&item), Action::Unassigned);
+}
+
+#[test]
+fn assignment_after_an_unassigned_poll_rechecks_the_reply_once() {
+    use watch::ruling::{enqueue, inspect};
+    let target = watch::Target::parse(SPRINT).unwrap();
+    let mut state = json!({});
+    let mut check = |row: &Value| {
+        let found = inspect(row, None, "CANOE").unwrap();
+        let (saved, asks) = enqueue(OWNED, &target, &state, &[found], UPDATED);
+        state["rulings"] = saved;
+        asks.first()
+            .map(|ask| serde_json::from_str::<Value>(&ask.source).unwrap()["action"].clone())
+    };
+    let mut item = decision(vec![
+        comment(10, "writer", SUGGESTION),
+        comment(11, "pi", "Agree"),
+    ]);
+    let assignee = item["fields"]["assignee"].take();
+    assert_eq!(check(&item), Some(json!("unassigned")));
+    assert_eq!(check(&item), None);
+    item["fields"]["assignee"] = assignee;
+    assert_eq!(check(&item), Some(json!("agree")));
+    assert_eq!(check(&item), None);
 }

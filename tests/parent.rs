@@ -466,10 +466,11 @@ fn owner_prompt_inputs_reload_and_schema_matches_the_implemented_actions() {
         let text = parent::prompts::build(&config, &request(call)).unwrap().0;
         assert_eq!(text.contains(lifecycle), call != "triage", "{call}");
     }
-    assert!(!parent::prompts::build(&config, &request("decide"))
-        .unwrap()
-        .0
-        .contains("source.kind jira_ruling"));
+    for call in ["triage", "decide", "repair"] {
+        let text = parent::prompts::build(&config, &request(call)).unwrap().0;
+        assert_eq!(text.contains("source.kind jira_ruling"), call != "triage");
+        assert_eq!(text.contains("PI display name"), call != "triage");
+    }
     config.jira.watch.rulings = Some(fridica::config::jira::Rulings {
         pi_account_id: "pi123".into(),
         suggestion_account_id: "writer123".into(),

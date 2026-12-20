@@ -5,8 +5,8 @@ looks at the board. The watcher does: it reads each tracked sprint on a timer
 and, when an issue in progress has had no Jira activity for far longer than
 its story points allow, wakes the parent agent, which decides what to do.
 
-The watcher runs without a model. The default poll uses one Jira search.
-Optional PI decision checks add one search per tracked sprint.
+The watcher runs without a model. Each default poll uses two searches per tracked sprint, one for the sprint
+and one for open rulings in the configured project.
 
 ## What is watched
 
@@ -57,20 +57,16 @@ A Jira error opens nothing. The watch backs off (the interval doubles, up to
 
 ## PI decisions
 
-To enable this on the configured Jira site and project, set the two stable
-Jira account IDs in the daemon configuration and restart Fridica. Use the
-account that actually posts the suggestion as the writer.
+Ruling checks run automatically with the board watcher. Assign each ruling
+to its PI in Jira. No additional account settings are needed. An unassigned
+issue stays pending until a later poll finds an assignee.
 
-```toml
-[jira.watch.rulings]
-pi_account_id = "PI_ACCOUNT_ID"
-suggestion_account_id = "JIRA_WRITER_ACCOUNT_ID"
-```
-
-Leave the table out to disable this feature. Use distinct accounts for
-one-word acceptance. If Fridica posts as the PI, a comment alone cannot
-establish who wrote it. The parent requires independent confirmation in
-the owner thread in that case.
+The watcher compares the full Jira display names of the current assignee
+and comment author, ignoring case and extra whitespace. A different name
+doesn't count. Conflicting account IDs, missing author names and ambiguous
+votes require review. Existing `[jira.watch.rulings]` account IDs remain
+optional additional restrictions on the PI and suggestion author. Remove
+the entire table to use per-issue assignees alone.
 
 The additional search selects open issues labeled `ruling` in the tracked
 sprint and project, including To Do and In Review. Set that label on the
@@ -84,7 +80,9 @@ asks or posting comments.
    delegates a comment beginning with a plain line such as
    `Suggested ruling [CANOE-147]`. Each revision needs a new comment.
 2. The PI posts a new comment on that issue. A standalone `Agree` accepts
-   the latest verified suggestion. An explicit alternative can replace it.
+   the latest verified suggestion, even if Fridica posted it through the
+   same account. The parent checks the proposal against the recorded job
+   or ledger entry. An explicit ruling can also stand on its own.
    Questions prompt clarification. A new suggestion requires a fresh reply.
 3. On the next successful poll, the parent gets the issue link and comment
    IDs. It verifies the source comments and authority before recording the

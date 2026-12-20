@@ -224,17 +224,19 @@ pub async fn check(
             limit: DONE_LIMIT,
         });
     }
-    let ruling_ids = settings
-        .rulings
-        .as_ref()
-        .filter(|_| target.site == points.site);
-    if ruling_ids.is_some() {
+    let check_rulings = target.site == points.site;
+    if check_rulings {
         queries.push(Query {
             jql: format!(
                 "sprint = {} AND project = {} AND labels = ruling AND statusCategory != Done",
                 target.sprint, points.project
             ),
-            fields: vec!["labels".into(), "comment".into(), "updated".into()],
+            fields: vec![
+                "labels".into(),
+                "assignee".into(),
+                "comment".into(),
+                "updated".into(),
+            ],
             view: Some("full"),
             limit: SPRINT_LIMIT,
         });
@@ -258,14 +260,15 @@ pub async fn check(
             }
         }
     };
-    let rulings = match ruling_ids {
-        Some(ids) => pages
+    let rulings = if check_rulings {
+        pages
             .next()
             .context("the board returned no ruling page")?
             .iter()
-            .filter_map(|row| ruling::inspect(row, ids, &points.project))
-            .collect(),
-        None => vec![],
+            .filter_map(|row| ruling::inspect(row, settings.rulings.as_ref(), &points.project))
+            .collect()
+    } else {
+        vec![]
     };
     let (stalled, record) = stall::stalled(
         &issues,

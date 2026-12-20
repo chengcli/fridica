@@ -39,12 +39,16 @@ pub fn build(
         instructions.push('\n');
         instructions.push_str(fridica_agent::jira::INSTRUCTIONS);
         instructions.push_str(include_str!("../../assets/prompts/jira.md"));
+        instructions.push_str(include_str!("../../assets/prompts/jira-rulings.md"));
+        let points = &config.jira.story_points;
+        instructions.push_str(&format!(
+            "\nPI decisions for {} project {}.\n",
+            points.site, points.project
+        ));
         if let Some(ids) = &config.jira.watch.rulings {
-            instructions.push_str(include_str!("../../assets/prompts/jira-rulings.md"));
-            let points = &config.jira.story_points;
             instructions.push_str(&format!(
-                "\nPI decisions for {} project {}. PI accountId {}. Suggestion author accountId {}.\n",
-                points.site, points.project, ids.pi_account_id, ids.suggestion_account_id
+                "Additional identity checks: PI accountId {}. Suggestion author accountId {}.\n",
+                ids.pi_account_id, ids.suggestion_account_id
             ));
         }
         if config.jira.bot_table.is_some() {
