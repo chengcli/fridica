@@ -1,18 +1,18 @@
 # Fridica coordination roadmap
 
-**Proposed · 20 December 2026** · [Architecture RFC](coordination-rfc.md) · [Verification suite](../verification/coordination/README.md) · [Operational evidence](coordination-rfc.md#evidence-and-scope)
+**20 December 2026** · [Implementation status and rollout](coordination-implementation.md) · [Architecture RFC](coordination-rfc.md) · [Verification suite](../verification/coordination/README.md) · [Operational evidence](coordination-rfc.md#evidence-and-scope)
 
 Make a campaign the unit of coordination across Slack threads, Jira issues, code reviews and Fridica installations. When a prerequisite clears, the parent should discover the next action, check who can take it and follow it through to a verified outcome. A pause, restart or delayed response must preserve that responsibility.
 
-**Start with [recoverable wake-ups](#stage-0--repair-the-watcher-and-wake-ups).** The live v1.1.4 database contained three overdue obligations with no runnable inbox work. A [Rust reproduction](../verification/coordination/witnesses.rs) on v1.1.5 shows one way a pause can leave that state. The historical cause remains unknown.
+**First milestone — [recoverable wake-ups](#stage-0--repair-the-watcher-and-wake-ups).** The live v1.1.4 database contained three overdue obligations with no runnable inbox work. A [Rust reproduction](../verification/coordination/witnesses.rs) on v1.1.5 shows one way a pause can leave that state. The historical cause remains unknown.
 
 ## Delivery sequence
 
 | Stage | Outcome | Primary repositories | Status |
 | --- | --- | --- | --- |
-| [0. Repair](#stage-0--repair-the-watcher-and-wake-ups) | Open work survives interruption and incomplete Jira reads | `fridica`, `fridica-core`, `fridica-store-sqlite`, `fridica-agent` | Next |
-| [1. Observe](#stage-1--compare-campaign-decisions-in-shadow-mode) | Explain what the new coordinator would do and why | `fridica-core`, `fridica-store-sqlite`, `fridica` | Planned |
-| [2. Enforce locally](#stage-2--run-one-campaign-under-the-new-rules) | Run one proactive campaign with authorized Jira writes and a Slack board | `fridica`, `fridica-agent`, `fridica-slack`, core and store | Planned |
+| [0. Repair](#stage-0--repair-the-watcher-and-wake-ups) | Open work survives interruption and incomplete Jira reads | `fridica`, `fridica-core`, `fridica-store-sqlite`, `fridica-agent` | Implemented locally |
+| [1. Observe](#stage-1--compare-campaign-decisions-in-shadow-mode) | Explain what the new coordinator would do and why | `fridica-core`, `fridica-store-sqlite`, `fridica` | In progress |
+| [2. Enforce locally](#stage-2--run-one-campaign-under-the-new-rules) | Run one proactive campaign with authorized Jira writes and a Slack board | `fridica`, `fridica-agent`, `fridica-slack`, core and store | In progress |
 | [3. Coordinate installations](#stage-3--coordinate-multiple-installations) | Transfer responsibility safely across machines and accounts | Core, store, daemon and adapters | Planned |
 | [4. Evaluate shared storage](#stage-4--decide-whether-to-add-shared-storage) | Decide whether multi-host availability justifies another store | Core and store maintainers | Conditional |
 
@@ -22,10 +22,10 @@ The [repository boundaries](coordination-rfc.md#repository-boundaries) define wh
 
 Turn each of the [four reproduced failures](coordination-rfc.md#four-failures-reproduced-on-the-merged-source) into a regression test in its fix PR. The [current reproductions](../verification/coordination/README.md#reproduce-the-source-findings) pass when the defect occurs. Keep their event order and reverse the assertions.
 
-- [ ] **0.1 · Recover due work.** In the [thread actor](../src/threads/actor.rs) and SQLite store, park a due wake while paused and rearm it exactly once on resume or recovery. Extend the [parent tests](../tests/parent_compatibility.rs) through database reopen without new chat. Use the [aggregate queries](../verification/coordination/evidence.sql) to assess historical cases before any repair. Never replay an old external action automatically.
-- [ ] **0.2 · Reject obsolete polls.** Capture the binding generation when a [poll](../src/watch/mod.rs) starts. Reject both late successes and late failures after pause, resume or rebinding, including reuse of the same URL.
-- [ ] **0.3 · Preserve incomplete watches.** Have `fridica-agent` report query coverage. Carry invalid rows through [issue parsing](../src/watch/stall.rs) as incomplete coverage. Retry a capped, malformed or partial empty result before declaring completion.
-- [ ] **0.4 · Recognize reopened rulings.** Update [ruling checkpoints](../src/watch/ruling.rs) to distinguish a confirmed closure and reopen from temporary disappearance. Request one fresh decision even when comments are unchanged.
+- [x] **0.1 · Recover due work.** In the [thread actor](../src/threads/actor.rs) and SQLite store, park a due wake while paused and rearm it exactly once on resume or recovery. Extend the [parent tests](../tests/parent_compatibility.rs) through database reopen without new chat. Use the [aggregate queries](../verification/coordination/evidence.sql) to assess historical cases before any repair. Never replay an old external action automatically.
+- [x] **0.2 · Reject obsolete polls.** Capture the binding generation when a [poll](../src/watch/mod.rs) starts. Reject both late successes and late failures after pause, resume or rebinding, including reuse of the same URL.
+- [x] **0.3 · Preserve incomplete watches.** Have `fridica-agent` report query coverage. Carry invalid rows through [issue parsing](../src/watch/stall.rs) as incomplete coverage. Retry a capped, malformed or partial empty result before declaring completion.
+- [x] **0.4 · Recognize reopened rulings.** Update [ruling checkpoints](../src/watch/ruling.rs) to distinguish a confirmed closure and reopen from temporary disappearance. Request one fresh decision even when comments are unchanged.
 
 **Exit check.** The four corrected regressions pass in the [watcher](../tests/watch.rs) and parent suites. A repaired page reveals the missing issue, an obsolete poll has no effect and a resumed obligation reaches one disposition or a scheduled recheck. Run [WatchWake](../verification/coordination/WatchWake.tla) alongside the tests.
 
@@ -62,11 +62,11 @@ Keep one SQLite writer per installation through Stage 3. Measure queue age, reco
 
 ## Verification and release gates
 
-The [bounded model runs](../verification/coordination/README.md#run-the-models) passed, and all eight deliberate guard changes produced their expected counterexamples. These results cover separate models. Production conformance remains an implementation milestone.
+The [bounded model runs](../verification/coordination/README.md#run-the-models) passed, and all thirteen deliberate guard changes produced their expected counterexamples. These results cover separate models. Production conformance remains an implementation milestone.
 
 | Check | What to run | When |
 | --- | --- | --- |
-| Protocol safety and progress | [WatchWake](../verification/coordination/WatchWake.tla), [Campaign](../verification/coordination/Campaign.tla), [Dispatch](../verification/coordination/Dispatch.tla) and negative controls via [check.py](../verification/coordination/check.py) | Add to [CI](../.github/workflows/ci.yml) for protocol changes starting in Stage 0 |
+| Protocol safety and progress | [WatchWake](../verification/coordination/WatchWake.tla), [Campaign](../verification/coordination/Campaign.tla), [Dispatch](../verification/coordination/Dispatch.tla), [Handover](../verification/coordination/Handover.tla) and negative controls via [check.py](../verification/coordination/check.py) | Add to [CI](../.github/workflows/ci.yml) for protocol changes starting in Stage 0 |
 | Rust behavior | Corrected regressions, [recovery fixtures](v0.4-recovery-verification.md), store conformance and replay of model counterexamples | Each implementation PR |
 | Operational safety | Track stranded obligations, poll coverage, oldest eligible work, stale authorizations and unknown writes | Before expanding a pilot or transferring ownership |
 

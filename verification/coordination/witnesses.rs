@@ -1,5 +1,6 @@
 // Historical fixture ONLY for v1.1.5 (1929f58). A passing test here means
 // the old failure occurred. See README.md for isolated replay instructions.
+// The current regression suite lives in tests/watch.rs and tests/parent_compatibility.rs.
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/watch.rs"));
 
 #[tokio::test]

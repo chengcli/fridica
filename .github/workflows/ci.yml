@@ -15,6 +15,31 @@ permissions:
   contents: read
 
 jobs:
+  coordination:
+    name: TLA+ coordination checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Check protocol models and negative controls
+        run: |
+          jar="$RUNNER_TEMP/tla2tools.jar"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
+            --output "$jar"
+          # check.py verifies the pinned SHA-256 before invoking Java.
+          python3 -u verification/coordination/check.py "$jar"
+
   rust:
     name: Rust foundation (${{ matrix.os }})
     runs-on: ${{ matrix.os }}

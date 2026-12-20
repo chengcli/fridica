@@ -24,6 +24,13 @@ CASES = {
         "Revalidate": "FreshReservation",
         "BlindRetry": "AtMostOneApplication",
     },
+    "Handover": {
+        "CheckGrant": "AuthorizedAtCommit",
+        "CheckVacancy": "SingleAssignment",
+        "ReuseReceipt": "StableReceipts",
+        "RetainPending": "RequestsRecoverable",
+        "CheckVersion": "MonotoneProjection",
+    },
 }
 
 

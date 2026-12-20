@@ -20,8 +20,8 @@ A thread is watched when all of these hold:
 
 Binding a sprint brings a watch up at the next tick (within a minute).
 Closing or archiving the thread, pausing, or finishing the sprint takes it
-down. Restarting the daemon needs no recovery: the first tick polls every
-watch once.
+down. The next poll and any retry delay survive a daemon restart. Only
+threads in the configured Slack workspace and channels qualify.
 
 ## One poll
 
@@ -40,12 +40,9 @@ watch once.
      estimate counts as `default_points`.
    - idle = now − Jira's `updated` time. A comment, transition or edit all
      count as activity.
-   - It is stalled when idle exceeds the allowance. It is reported once, and
-     again each time a further full allowance passes with no activity. A late
-     poll reports only once even if several intervals have passed. After
-   the parent declines or defers a report, the same issue revision stops
-   generating reminders. A deferral keeps its scheduled wake-up. A new
-   Jira update starts a new idle stretch.
+   - A stall begins when idle time exceeds the allowance. An open,
+     deferred, declined or awaiting-delivery ask suppresses another report
+     for that revision. A later Jira update starts a new stretch.
 4. **Tell the parent**: one ask in the thread per poll that found something,
    due at once, with `source.kind = "jira_watch"` and, for each issue, its
    key, link, status, priority, weight, assignee, points, idle hours and allowance. It shows in
@@ -54,6 +51,12 @@ watch once.
    they are declined with the reason that the issues have moved.
 6. **End** after reporting that all observed issues are Done. The parent
    verifies the goal and Jira sprint state separately.
+
+For sprint membership and open rulings, the provider must report complete
+pagination with distinct issues and usable rows. A clipped page, missing
+required timestamp, or contradiction between searches preserves the last
+good checkpoint. The watcher discards results from before a control change,
+including errors. Calibration uses a bounded sample independently.
 
 A Jira error opens nothing. The watch backs off (the interval doubles, up to
 6 hours) and one `jira_watch_failed` health note is written for the streak.
@@ -123,6 +126,14 @@ asks or posting comments.
    Inactivity reports and their automatic withdrawal are independent.
    The parent handles unresolved requests through scheduled follow-ups.
 
+When the sprint shows a ruling as Done and a later poll finds it open again,
+the watcher advances `open_generation` and wakes the parent once even if the
+comments are unchanged. Disappearance alone leaves the checkpoint intact.
+Reopening or changing the PI invalidates prior approval. The parent checks
+the current assignment and requests a fresh decision. If `review_through`
+is present, it identifies the last ineligible proposal comment ID. A
+replacement suggestion must be a new comment with a later ID.
+
 ## What the parent does
 
 On a campaign wake-up the parent checks for vacant seats. The campaign
@@ -139,11 +150,13 @@ never changes a Jira status on the report alone.
 
 ## State
 
-Everything the watcher keeps is `jira_watch` in the thread's context:
+The current `jira_watch` checkpoint lives in the thread context.
 
 | Field | Meaning |
 | --- | --- |
 | `sprint` | The sprint this state belongs to |
+| `cursor` | Binding generation and most recent claimed sequence |
+| `next_due`, `failures` | Earliest poll time and consecutive failures |
 | `last_poll`, `last_error` | When it last read the board, and the failure if it failed |
 | `hours_per_point`, `samples` | The rate in use and how many finished issues it came from |
 | `open`, `in_progress`, `stalled` | Counts at the last poll |
@@ -152,7 +165,7 @@ Everything the watcher keeps is `jira_watch` in the thread's context:
 | `asks` | The reports it opened that may still be waiting |
 | `paused`, `done` | Set by `--pause`, and when the sprint finished |
 
-Losing it costs at most one repeated report.
+See [coordination rollout](coordination-implementation.md) for the optional decision journal and Slack board posts.
 
 ## Controls
 
@@ -176,6 +189,8 @@ whether `factor` suits a board before relying on the watch.
 ```toml
 [jira.watch]
 enabled = true
+shadow = false
+board_threads = []
 interval_minutes = 30
 factor = 2.0           # regular hours = factor x points x hours per point
 hours_per_point = 2.0
