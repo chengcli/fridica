@@ -4,9 +4,11 @@
 
 ## Branch and compatibility
 
-The implementation is staged on `feat/verified-coordination` in four local Git checkouts. The [daemon manifest](../Cargo.toml) uses versioned path dependencies while these changes are unpublished. The sibling directories next to `fridica/` must be named `fridica-core/` (0.7.1), `fridica-store-sqlite/` (0.5.1) and `fridica-agent-watch/` (the 0.8.2 worktree of `fridica-agent`). The existing Slack transport stays at 0.2.3.
+The [daemon](https://github.com/chengcli/fridica/pull/210) and [SQLite store](https://github.com/chengcli/fridica-store-sqlite/pull/4) both use [fridica-core 0.7.1 from crates.io](https://crates.io/crates/fridica-core/0.7.1). Using the same source keeps their shared Rust types compatible. No local core checkout is required. The Slack transport stays at 0.2.3.
 
-Before distributing a standalone build, publish core, switch the store to the published core, publish the store and agent, then replace the daemon's path dependencies with the released versions and refresh the lockfiles. Verify a clean standalone build and packaging in CI. The development versions above have no release tags yet.
+The [daemon manifest](../Cargo.toml) uses [fridica-agent 0.8.2 from crates.io](https://crates.io/crates/fridica-agent/0.8.2). Until SQLite 0.5.1 ships, the only required sibling checkout is [fridica-store-sqlite](https://github.com/chengcli/fridica-store-sqlite/pull/4) on `feat/verified-coordination` in `../fridica-store-sqlite/`. Run `cargo tree --locked -i fridica-core` in the daemon checkout to verify that both consumers resolve the published crate.
+
+Publish SQLite 0.5.1, switch the daemon's regular and test dependencies to that release and refresh its lockfile. Merge [the roadmap](https://github.com/chengcli/fridica/pull/211) into `fridica-implementation`. Verify standalone tests and packaging in CI before merging the combined daemon PR into `main` last.
 
 SQLite schema 14 adds an index for due watches and a decision journal. Use the [migration and recovery workflow](v0.4-recovery-verification.md) with a stopped daemon and a backup. A v13 binary cannot write a v14 store. Test recovery on a disposable copy and account for any external writes before rollback. No migration of the running instance is part of this branch.
 

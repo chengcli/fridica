@@ -20,7 +20,7 @@ The [repository boundaries](coordination-rfc.md#repository-boundaries) define wh
 
 ## Stage 0 — Repair the watcher and wake-ups
 
-Turn each of the [four reproduced failures](coordination-rfc.md#four-failures-reproduced-on-the-merged-source) into a regression test in its fix PR. The [current reproductions](../verification/coordination/README.md#reproduce-the-source-findings) pass when the defect occurs. Keep their event order and reverse the assertions.
+Each of the [four reproduced failures](coordination-rfc.md#four-failures-reproduced-on-the-merged-source) has two checks. The [v1.1.5 witnesses](../verification/coordination/README.md#historical-v115-comparison) pass when the defect occurs. The [current regressions](../verification/coordination/README.md#reproduce-the-source-findings) replay the same event order and require the corrected behavior.
 
 - [x] **0.1 · Recover due work.** In the [thread actor](../src/threads/actor.rs) and SQLite store, park a due wake while paused and rearm it exactly once on resume or recovery. Extend the [parent tests](../tests/parent_compatibility.rs) through database reopen without new chat. Use the [aggregate queries](../verification/coordination/evidence.sql) to assess historical cases before any repair. Never replay an old external action automatically.
 - [x] **0.2 · Reject obsolete polls.** Capture the binding generation when a [poll](../src/watch/mod.rs) starts. Reject both late successes and late failures after pause, resume or rebinding, including reuse of the same URL.

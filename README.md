@@ -484,7 +484,7 @@ A parent rate limit pauses model calls across the daemon’s threads until the p
 
 ## Development
 
-This development branch requires [matching sibling checkouts](docs/coordination-implementation.md#branch-and-compatibility). See the [coordination roadmap](docs/coordination-roadmap.md) for the proposed campaign protocol, TLA+ checks and staged rollout.
+See [build dependencies](docs/coordination-implementation.md#branch-and-compatibility) for the SQLite checkout and published crates. The [coordination roadmap](docs/coordination-roadmap.md) covers the proposed campaign protocol, TLA+ checks and staged rollout.
 
 The daemon is written in Rust. Its Python distribution packages the executables with Maturin. From a source checkout, run:
 
