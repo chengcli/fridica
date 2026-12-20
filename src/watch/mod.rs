@@ -1,11 +1,12 @@
 //! The board watcher: a poller with no model in it. For every thread of the
 //! owner's that tracks a Jira sprint it reads the sprint, and when an issue
-//! in progress has been idle far longer than its story points allow, it opens
-//! one ask in the thread so the parent gets a turn and decides what to do.
+//! is idle, a dependency clears or a decision is needed, it wakes the parent
+//! to verify the situation and decide what to do.
 //!
 //! A watch is derived from thread state, never created: binding a sprint
 //! starts one, and closing the thread, finishing the sprint or pausing stops
 //! it. All it keeps is `jira_watch` in the thread's context.
+pub mod progress;
 pub mod ruling;
 pub mod stall;
 
@@ -124,6 +125,7 @@ pub struct Report {
     /// the configured one; below the configured minimum it is too.
     pub samples: usize,
     pub stalled: Vec<Finding>,
+    pub progress: Vec<progress::Signal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rulings: Vec<ruling::Decision>,
     /// Every issue of the sprint is done.
@@ -188,6 +190,10 @@ pub async fn check(
         "priority",
         "assignee",
         "issuetype",
+        "parent",
+        "issuelinks",
+        "duedate",
+        "labels",
         "updated",
         "created",
         "resolutiondate",
@@ -199,7 +205,7 @@ pub async fn check(
     let mut queries = vec![Query {
         jql: format!("sprint = {}", target.sprint),
         fields: fields.clone(),
-        view: None,
+        view: Some("full"),
         limit: SPRINT_LIMIT,
     }];
     // The configured rate, unless the board is asked to teach one.
@@ -285,6 +291,7 @@ pub async fn check(
         hours_per_point: rate.hours_per_point,
         samples: rate.samples,
         stalled,
+        progress: progress::scan(&issues, &rulings, now),
         rulings,
         done: !issues.is_empty() && open == 0,
     };
@@ -499,7 +506,7 @@ impl<B: Board> Watcher<B> {
                     schedule.rates.insert(project, rate);
                     plan.failures = 0;
                     plan.next = now + interval;
-                    if self.keep(&watched, &report, record, now).await? {
+                    if let Some(report) = self.keep(&watched, report, record, now).await? {
                         reports.push((watched.session, report));
                     }
                 }
@@ -523,21 +530,52 @@ impl<B: Board> Watcher<B> {
     async fn keep(
         &self,
         watched: &Watched,
-        report: &Report,
-        record: Value,
+        mut report: Report,
+        mut record: Value,
         now: f64,
-    ) -> Result<bool> {
+    ) -> Result<Option<Report>> {
         let (session, target) = (watched.session.clone(), watched.target.clone());
-        let report = report.clone();
         transact(&*self.store, move |u| {
             let (tracked, state) = state(u, &session)?;
             if tracked.as_ref() != Some(&target) || state["paused"] == true {
-                return Ok(false);
+                return Ok(None);
+            }
+            // An acknowledged wait belongs to this exact Jira revision.
+            // A deferral already owns its next wake-up. Keep the original
+            // report count while the parent is handling or declining it.
+            if state["sprint"] == target.url.as_str() {
+                for old in state["alerted"].as_array().into_iter().flatten() {
+                    let (Some(key), Some(id)) = (old["key"].as_str(), old["ask"].as_str()) else {
+                        continue;
+                    };
+                    let Some(entry) = record.get_mut(key) else {
+                        continue;
+                    };
+                    if old["updated"] != entry["updated"] {
+                        continue;
+                    }
+                    entry["ask"] = json!(id);
+                    if report.stalled.iter().any(|f| f.key == key)
+                        && matches!(u.obligation_state(id)?.as_str(), "declined" | "deferred")
+                    {
+                        report.stalled.retain(|f| f.key != key);
+                        *entry = old.clone();
+                        entry.as_object_mut().unwrap().remove("key");
+                    }
+                }
+            }
+            if let Some(ask) = progress::ask(&session, &target, &state, &report.progress, now) {
+                u.open_asks(&session, &[ask], now)?;
             }
             // Ruling asks are independent of inactivity and its withdrawal.
             // Save their checkpoints and due asks in the same transaction.
+            let previous = if state["sprint"] == target.url.as_str() {
+                &state
+            } else {
+                &Value::Null
+            };
             let (rulings, pending) =
-                ruling::enqueue(&session, &target, &state, &report.rulings, now);
+                ruling::enqueue(&session, &target, previous, &report.rulings, now);
             if !pending.is_empty() {
                 u.open_asks(&session, &pending, now)?;
             }
@@ -563,6 +601,9 @@ impl<B: Board> Watcher<B> {
             let mut asked = Value::Null;
             if !report.stalled.is_empty() {
                 let ask = ask(&session, &target, &report, now);
+                for finding in &report.stalled {
+                    record[&finding.key]["ask"] = json!(ask.id);
+                }
                 asked = json!(ask.id);
                 asks.push(ask.id.clone());
                 u.open_asks(&session, &[ask], now)?;
@@ -575,7 +616,7 @@ impl<B: Board> Watcher<B> {
                 "open":report.open, "in_progress":report.in_progress,
                 "stalled":record.as_object().map_or(0, serde_json::Map::len),
                 "alerted":record_rows(&record),
-                "asks":asks, "rulings":rulings,
+                "asks":asks, "rulings":rulings, "progress":report.progress,
                 "done":report.done.then_some(true),
             }});
             u.patch_context(&session, &state.to_string())?;
@@ -586,7 +627,7 @@ impl<B: Board> Watcher<B> {
                     .to_string(),
                 true,
             )?;
-            Ok(true)
+            Ok(Some(report))
         })
         .await
     }

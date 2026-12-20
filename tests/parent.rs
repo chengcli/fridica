@@ -465,6 +465,12 @@ fn owner_prompt_inputs_reload_and_schema_matches_the_implemented_actions() {
     for call in ["triage", "decide", "repair"] {
         let text = parent::prompts::build(&config, &request(call)).unwrap().0;
         assert_eq!(text.contains(lifecycle), call != "triage", "{call}");
+        assert_eq!(text.contains("source.kind jira_progress"), call != "triage");
+        assert_eq!(
+            text.contains("campaign manager assigns seats by default"),
+            call != "triage"
+        );
+        assert_eq!(text.contains("record the verified PI"), call != "triage");
     }
     for call in ["triage", "decide", "repair"] {
         let text = parent::prompts::build(&config, &request(call)).unwrap().0;

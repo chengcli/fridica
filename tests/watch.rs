@@ -231,9 +231,10 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         format!("obligation_due|watch:{OWNED}:{}", (now * 1000.) as i64)
     );
     let state = h.state().await;
+    let source_id = format!("watch:{OWNED}:{}", (now * 1000.) as i64);
     assert_eq!(
         state["alerted"],
-        json!([{"key":"PM-1","updated":"2026-12-13T16:14-0500","reports":1}])
+        json!([{"key":"PM-1","updated":"2026-12-13T16:14-0500","reports":1,"ask":source_id}])
     );
     assert_eq!((&state["open"], &state["stalled"]), (&json!(2), &json!(1)));
     assert_eq!(
@@ -634,4 +635,181 @@ fn assignment_after_an_unassigned_poll_rechecks_the_reply_once() {
     item["fields"]["assignee"] = assignee;
     assert_eq!(check(&item), Some(json!("agree")));
     assert_eq!(check(&item), None);
+}
+
+#[tokio::test]
+async fn progress_tracks_epics_blockers_deadlines_and_idle_campaigns() {
+    let mut h = Harness::new().await;
+    let mut epic = row("PM-1", "In Progress", None);
+    epic["fields"]["issuetype"]["name"] = json!("Epic");
+    let mut task = row("PM-2", "In Progress", None);
+    task["fields"]["parent"] = json!({"key":"PM-1"});
+    let mut next = row("PM-3", "To Do", None);
+    next["fields"]["issuelinks"] = json!([{"type":{"inward":"is blocked by"},
+        "inwardIssue":{"key":"PM-2"}}]);
+    next["fields"]["duedate"] = json!("2026-12-17");
+    h.clock.set(UPDATED + HOUR);
+    *h.board.sprint.lock().unwrap() = vec![epic, task, next];
+    h.pass().await;
+    let count = "SELECT CAST(count(*) AS TEXT) FROM obligations WHERE json_extract(source_json,'$.kind')='jira_progress'";
+    assert_eq!(h.scalar(count).await, "0");
+    {
+        let mut rows = h.board.sprint.lock().unwrap();
+        rows[1] = row("PM-2", "Done", None);
+        rows[1]["fields"]["parent"] = json!({"key":"PM-1"});
+    }
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "1");
+    let signals = h.state().await["progress"].clone();
+    let has = |reason: &str| {
+        signals
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["reason"] == reason)
+    };
+    assert!(has("children_done") && has("unblocked") && has("no_active_tasks"));
+    assert!(!has("due_soon"));
+    h.schedule = Schedule::default();
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "1");
+    h.later(28.);
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "2");
+    assert!(h.state().await["progress"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["reason"] == "due_soon"));
+}
+
+#[tokio::test]
+async fn handled_idle_reports_stay_quiet_until_jira_changes() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", None)];
+    h.pass().await;
+    h.store
+        .call(|c| {
+            c.execute(
+                "UPDATE obligations SET state='declined' WHERE kind='ask'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.later(24.);
+    h.schedule = Schedule::default();
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM obligations")
+            .await,
+        "1"
+    );
+    h.board.sprint.lock().unwrap()[0]["fields"]["updated"] = json!("2026-12-14T09:00-0500");
+    h.later(1.);
+    assert_eq!(h.pass().await[0].1.stalled[0].report, 1);
+}
+
+#[test]
+fn progress_respects_link_direction_missing_blockers_and_review_only_work() {
+    use watch::{
+        progress::{scan, Signal},
+        stall::Issue,
+    };
+    let parse = |r: &Value| Issue::parse(r, "customfield_10016", "customfield_10015").unwrap();
+    let mut done = row("PM-1", "Done", None);
+    done["fields"]["issuelinks"] =
+        json!([{"type":{"outward":"blocks"},"outwardIssue":{"key":"PM-2"}}]);
+    let mut todo = row("PM-2", "To Do", None);
+    let check = |todo: &Value| scan(&[parse(&done), parse(todo)], &[], UPDATED);
+    assert!(matches!(check(&todo)[0], Signal::Unblocked { .. }));
+    todo["fields"]["issuelinks"] =
+        json!([{"type":{"inward":"is blocked by"},"inwardIssue":{"key":"MISSING-1"}}]);
+    assert_eq!(check(&todo), vec![Signal::NoActiveTasks]);
+    let mut review = row("PM-3", "In Progress", None);
+    review["fields"]["status"]["name"] = json!("In Review");
+    assert_eq!(
+        scan(&[parse(&review)], &[], UPDATED),
+        vec![Signal::NoActiveTasks]
+    );
+    assert_eq!(
+        scan(&[parse(&done)], &[], UPDATED),
+        vec![Signal::SprintDone]
+    );
+    assert!(scan(&[], &[], UPDATED).is_empty());
+}
+
+#[tokio::test]
+async fn a_deferred_report_keeps_its_checkpoint_without_another_ask() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", None)];
+    h.pass().await;
+    let until = UPDATED + 72. * HOUR;
+    h.store
+        .call(move |c| {
+            c.execute(
+                "UPDATE obligations SET state='deferred',due=? WHERE kind='ask'",
+                [until],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.later(24.);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT group_concat(state) FROM obligations")
+            .await,
+        "deferred"
+    );
+    assert_eq!(
+        h.store.transact(move |u| u.queue_due(until)).await.unwrap(),
+        1
+    );
+}
+
+#[test]
+fn an_epic_returns_to_the_watch_after_active_work_stops() {
+    use watch::{
+        progress::{scan, Signal},
+        stall::Issue,
+    };
+    let mut epic = row("PM-1", "In Progress", None);
+    epic["fields"]["issuetype"]["name"] = json!("Epic");
+    let mut child = row("PM-2", "In Progress", None);
+    child["fields"]["parent"] = json!({"key":"PM-1"});
+    let parse = |r: &Value| Issue::parse(r, "customfield_10016", "customfield_10015").unwrap();
+    assert!(scan(&[parse(&epic), parse(&child)], &[], UPDATED).is_empty());
+    child["fields"]["status"]["name"] = json!("On Hold");
+    assert_eq!(
+        scan(&[parse(&epic), parse(&child)], &[], UPDATED),
+        vec![
+            Signal::NoActiveChild { key: "PM-1".into() },
+            Signal::NoActiveTasks
+        ]
+    );
+}
+
+#[test]
+fn vacant_implementation_seats_wake_once_until_filled() {
+    use watch::{
+        progress::{ask, scan, Signal},
+        stall::Issue,
+    };
+    let mut work = row("PM-1", "In Progress", None);
+    work["fields"]["assignee"] = Value::Null;
+    let parse = |r: &Value| Issue::parse(r, "customfield_10016", "customfield_10015").unwrap();
+    let signals = scan(&[parse(&work)], &[], UPDATED);
+    assert_eq!(signals, vec![Signal::UnassignedWork { key: "PM-1".into() }]);
+    let target = watch::Target::parse(SPRINT).unwrap();
+    assert!(ask(OWNED, &target, &json!({}), &signals, UPDATED).is_some());
+    let state = json!({"sprint":SPRINT, "progress":signals});
+    assert!(ask(OWNED, &target, &state, &signals, UPDATED + HOUR).is_none());
+    work["fields"]["assignee"] = json!({"displayName":"Lin"});
+    assert!(scan(&[parse(&work)], &[], UPDATED).is_empty());
+    work["fields"]["assignee"] = Value::Null;
+    work["fields"]["labels"] = json!(["ruling"]);
+    assert!(scan(&[parse(&work)], &[], UPDATED).is_empty());
 }
