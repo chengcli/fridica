@@ -198,7 +198,7 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         let calls = h.board.calls.lock().unwrap();
         let (site, queries) = &calls[0];
         assert_eq!(site, "https://fridica.atlassian.net");
-        assert_eq!(queries.len(), 1, "the configured rate needs no history");
+        assert_eq!(queries.len(), 2, "sprint and rulings without history");
         assert_eq!(queries[0].jql, "sprint = 7");
     }
     // One ask in the owner's thread, due now, so the parent gets a turn.
@@ -231,9 +231,10 @@ async fn a_stalled_issue_wakes_the_parent_once_for_each_idle_stretch() {
         format!("obligation_due|watch:{OWNED}:{}", (now * 1000.) as i64)
     );
     let state = h.state().await;
+    let source_id = format!("watch:{OWNED}:{}", (now * 1000.) as i64);
     assert_eq!(
         state["alerted"],
-        json!([{"key":"PM-1","updated":"2026-12-13T16:14-0500","reports":1}])
+        json!([{"key":"PM-1","updated":"2026-12-13T16:14-0500","reports":1,"ask":source_id}])
     );
     assert_eq!((&state["open"], &state["stalled"]), (&json!(2), &json!(1)));
     assert_eq!(
@@ -366,7 +367,7 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
     {
         let calls = h.board.calls.lock().unwrap();
         let queries = &calls[0].1;
-        assert_eq!(queries.len(), 2, "the sprint and the finished issues");
+        assert_eq!(queries.len(), 3, "sprint, history and rulings");
         assert!(queries[1]
             .jql
             .starts_with("project = CANOE AND statusCategory = Done AND resolved >= -30d"));
@@ -375,10 +376,10 @@ async fn a_learned_rate_comes_from_finished_issues_and_is_read_once_a_day() {
     // The rate is kept for a day.
     h.later(0.75);
     h.pass().await;
-    assert_eq!(h.board.calls.lock().unwrap()[1].1.len(), 1);
+    assert_eq!(h.board.calls.lock().unwrap()[1].1.len(), 2);
     h.later(24.);
     h.pass().await;
-    assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 2);
+    assert_eq!(h.board.calls.lock().unwrap()[2].1.len(), 3);
 }
 
 #[tokio::test]
@@ -414,11 +415,11 @@ fn ruling_ids() -> fridica::config::jira::Rulings {
 }
 
 fn comment(id: u64, author: &str, body: &str) -> Value {
-    json!({"id":id.to_string(),"author":{"accountId":author,"displayName":"PI"},"body":body})
+    json!({"id":id.to_string(),"author":{"accountId":author,"displayName":if author == "pi" { "  Lin  Chen " } else { author }},"body":body})
 }
 
 fn decision(comments: Vec<Value>) -> Value {
-    json!({"key":"CANOE-147","fields":{"labels":["ruling"],
+    json!({"key":"CANOE-147","fields":{"labels":["ruling"],"assignee":{"displayName":"lin chen","accountId":"pi"},
         "comment":{"total":comments.len(),"comments":comments}}})
 }
 
@@ -426,7 +427,7 @@ const SUGGESTION: &str = "Suggested ruling [CANOE-147]\nUse the reference floor.
 
 #[tokio::test]
 async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
-    let mut h = Harness::with(|c| c.jira.watch.rulings = Some(ruling_ids())).await;
+    let mut h = Harness::new().await;
     *h.board.sprint.lock().unwrap() = vec![row("CANOE-147", "To Do", None)];
     *h.board.rulings.lock().unwrap() = vec![decision(vec![])];
     h.pass().await;
@@ -438,6 +439,7 @@ async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
             "sprint = 7 AND project = CANOE AND labels = ruling AND statusCategory != Done"
         );
         assert_eq!(query.view, Some("full"));
+        assert!(query.fields.iter().any(|field| field == "assignee"));
     }
     let action = "SELECT json_extract(source_json,'$.action') FROM obligations ORDER BY created DESC LIMIT 1";
     let count = "SELECT CAST(count(*) AS TEXT) FROM obligations";
@@ -504,12 +506,12 @@ async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
 fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
     use watch::ruling::{inspect, Action};
     let ids = ruling_ids();
-    let check = |row: &Value| inspect(row, &ids, "CANOE").unwrap().action;
+    let check = |row: &Value| inspect(row, Some(&ids), "CANOE").unwrap().action;
     let proposal = comment(10, "writer", SUGGESTION);
     let vote = comment(11, "pi", "Agree");
     let mut item = decision(vec![vote.clone(), proposal.clone()]);
     assert_eq!(check(&item), Action::Agree);
-    assert!(inspect(&item, &ids, "OTHER").is_none());
+    assert!(inspect(&item, Some(&ids), "OTHER").is_none());
     item["fields"]["comment"]["truncated"] = json!(true);
     assert_eq!(check(&item), Action::Review);
     let mut shared = ids.clone();
@@ -517,7 +519,7 @@ fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
     assert_eq!(
         inspect(
             &decision(vec![proposal.clone(), comment(12, "writer", "Agree")]),
-            &shared,
+            Some(&shared),
             "CANOE"
         )
         .unwrap()
@@ -529,7 +531,7 @@ fn only_an_unambiguous_pi_reply_can_be_an_agreement() {
             comment(9, "other", SUGGESTION),
             vote.clone()
         ])),
-        Action::Suggest
+        Action::Review
     );
     assert_eq!(
         check(&decision(vec![
@@ -557,7 +559,7 @@ fn edited_proposals_need_review_until_replaced_by_a_new_comment() {
     let target = watch::Target::parse(SPRINT).unwrap();
     let mut state = json!({});
     let mut observe = |items| {
-        let found = inspect(&decision(items), &ruling_ids(), "CANOE").unwrap();
+        let found = inspect(&decision(items), Some(&ruling_ids()), "CANOE").unwrap();
         let (saved, asks) = enqueue(OWNED, &target, &state, &[found], UPDATED);
         state["rulings"] = saved;
         asks.first()
@@ -584,4 +586,230 @@ fn edited_proposals_need_review_until_replaced_by_a_new_comment() {
         observe(vec![revised, comment(4, "pi", "Agree")]),
         Some(json!("agree"))
     );
+}
+
+#[test]
+fn automatic_rulings_match_the_assignee_and_require_a_real_proposal_for_agree() {
+    use watch::ruling::{inspect, Action};
+    let check = |row: &Value| inspect(row, None, "CANOE").unwrap().action;
+    let proposal = comment(10, "pi", SUGGESTION);
+    let vote = comment(11, "pi", "Agree");
+    assert_eq!(check(&decision(vec![proposal.clone()])), Action::Waiting);
+    assert_eq!(check(&decision(vec![vote.clone()])), Action::Review);
+    assert_eq!(
+        check(&decision(vec![comment(1, "pi", "Use option B")])),
+        Action::Reply
+    );
+    let mut item = decision(vec![proposal, vote]);
+    assert_eq!(check(&item), Action::Agree);
+    let author = &mut item["fields"]["comment"]["comments"][1]["author"];
+    author["accountId"] = json!("another-account");
+    assert_eq!(check(&item), Action::Review);
+    item["fields"]["comment"]["comments"][1]["author"] = json!({"displayName":"Lin Chen"});
+    assert_eq!(check(&item), Action::Agree);
+    item["fields"]["assignee"] = json!({"displayName":"Lin"});
+    assert_eq!(check(&item), Action::Waiting);
+    item["fields"]["assignee"] = Value::Null;
+    assert_eq!(check(&item), Action::Unassigned);
+}
+
+#[test]
+fn assignment_after_an_unassigned_poll_rechecks_the_reply_once() {
+    use watch::ruling::{enqueue, inspect};
+    let target = watch::Target::parse(SPRINT).unwrap();
+    let mut state = json!({});
+    let mut check = |row: &Value| {
+        let found = inspect(row, None, "CANOE").unwrap();
+        let (saved, asks) = enqueue(OWNED, &target, &state, &[found], UPDATED);
+        state["rulings"] = saved;
+        asks.first()
+            .map(|ask| serde_json::from_str::<Value>(&ask.source).unwrap()["action"].clone())
+    };
+    let mut item = decision(vec![
+        comment(10, "writer", SUGGESTION),
+        comment(11, "pi", "Agree"),
+    ]);
+    let assignee = item["fields"]["assignee"].take();
+    assert_eq!(check(&item), Some(json!("unassigned")));
+    assert_eq!(check(&item), None);
+    item["fields"]["assignee"] = assignee;
+    assert_eq!(check(&item), Some(json!("agree")));
+    assert_eq!(check(&item), None);
+}
+
+#[tokio::test]
+async fn progress_tracks_epics_blockers_deadlines_and_idle_campaigns() {
+    let mut h = Harness::new().await;
+    let mut epic = row("PM-1", "In Progress", None);
+    epic["fields"]["issuetype"]["name"] = json!("Epic");
+    let mut task = row("PM-2", "In Progress", None);
+    task["fields"]["parent"] = json!({"key":"PM-1"});
+    let mut next = row("PM-3", "To Do", None);
+    next["fields"]["issuelinks"] = json!([{"type":{"inward":"is blocked by"},
+        "inwardIssue":{"key":"PM-2"}}]);
+    next["fields"]["duedate"] = json!("2026-12-17");
+    h.clock.set(UPDATED + HOUR);
+    *h.board.sprint.lock().unwrap() = vec![epic, task, next];
+    h.pass().await;
+    let count = "SELECT CAST(count(*) AS TEXT) FROM obligations WHERE json_extract(source_json,'$.kind')='jira_progress'";
+    assert_eq!(h.scalar(count).await, "0");
+    {
+        let mut rows = h.board.sprint.lock().unwrap();
+        rows[1] = row("PM-2", "Done", None);
+        rows[1]["fields"]["parent"] = json!({"key":"PM-1"});
+    }
+    h.later(1.);
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "1");
+    let signals = h.state().await["progress"].clone();
+    let has = |reason: &str| {
+        signals
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["reason"] == reason)
+    };
+    assert!(has("children_done") && has("unblocked") && has("no_active_tasks"));
+    assert!(!has("due_soon"));
+    h.schedule = Schedule::default();
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "1");
+    h.later(28.);
+    h.pass().await;
+    assert_eq!(h.scalar(count).await, "2");
+    assert!(h.state().await["progress"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["reason"] == "due_soon"));
+}
+
+#[tokio::test]
+async fn handled_idle_reports_stay_quiet_until_jira_changes() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", None)];
+    h.pass().await;
+    h.store
+        .call(|c| {
+            c.execute(
+                "UPDATE obligations SET state='declined' WHERE kind='ask'",
+                [],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.later(24.);
+    h.schedule = Schedule::default();
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT CAST(count(*) AS TEXT) FROM obligations")
+            .await,
+        "1"
+    );
+    h.board.sprint.lock().unwrap()[0]["fields"]["updated"] = json!("2026-12-14T09:00-0500");
+    h.later(1.);
+    assert_eq!(h.pass().await[0].1.stalled[0].report, 1);
+}
+
+#[test]
+fn progress_respects_link_direction_missing_blockers_and_review_only_work() {
+    use watch::{
+        progress::{scan, Signal},
+        stall::Issue,
+    };
+    let parse = |r: &Value| Issue::parse(r, "customfield_10016", "customfield_10015").unwrap();
+    let mut done = row("PM-1", "Done", None);
+    done["fields"]["issuelinks"] =
+        json!([{"type":{"outward":"blocks"},"outwardIssue":{"key":"PM-2"}}]);
+    let mut todo = row("PM-2", "To Do", None);
+    let check = |todo: &Value| scan(&[parse(&done), parse(todo)], &[], UPDATED);
+    assert!(matches!(check(&todo)[0], Signal::Unblocked { .. }));
+    todo["fields"]["issuelinks"] =
+        json!([{"type":{"inward":"is blocked by"},"inwardIssue":{"key":"MISSING-1"}}]);
+    assert_eq!(check(&todo), vec![Signal::NoActiveTasks]);
+    let mut review = row("PM-3", "In Progress", None);
+    review["fields"]["status"]["name"] = json!("In Review");
+    assert_eq!(
+        scan(&[parse(&review)], &[], UPDATED),
+        vec![Signal::NoActiveTasks]
+    );
+    assert_eq!(
+        scan(&[parse(&done)], &[], UPDATED),
+        vec![Signal::SprintDone]
+    );
+    assert!(scan(&[], &[], UPDATED).is_empty());
+}
+
+#[tokio::test]
+async fn a_deferred_report_keeps_its_checkpoint_without_another_ask() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", None)];
+    h.pass().await;
+    let until = UPDATED + 72. * HOUR;
+    h.store
+        .call(move |c| {
+            c.execute(
+                "UPDATE obligations SET state='deferred',due=? WHERE kind='ask'",
+                [until],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.later(24.);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT group_concat(state) FROM obligations")
+            .await,
+        "deferred"
+    );
+    assert_eq!(
+        h.store.transact(move |u| u.queue_due(until)).await.unwrap(),
+        1
+    );
+}
+
+#[test]
+fn an_epic_returns_to_the_watch_after_active_work_stops() {
+    use watch::{
+        progress::{scan, Signal},
+        stall::Issue,
+    };
+    let mut epic = row("PM-1", "In Progress", None);
+    epic["fields"]["issuetype"]["name"] = json!("Epic");
+    let mut child = row("PM-2", "In Progress", None);
+    child["fields"]["parent"] = json!({"key":"PM-1"});
+    let parse = |r: &Value| Issue::parse(r, "customfield_10016", "customfield_10015").unwrap();
+    assert!(scan(&[parse(&epic), parse(&child)], &[], UPDATED).is_empty());
+    child["fields"]["status"]["name"] = json!("On Hold");
+    assert_eq!(
+        scan(&[parse(&epic), parse(&child)], &[], UPDATED),
+        vec![
+            Signal::NoActiveChild { key: "PM-1".into() },
+            Signal::NoActiveTasks
+        ]
+    );
+}
+
+#[test]
+fn vacant_implementation_seats_wake_once_until_filled() {
+    use watch::{
+        progress::{ask, scan, Signal},
+        stall::Issue,
+    };
+    let mut work = row("PM-1", "In Progress", None);
+    work["fields"]["assignee"] = Value::Null;
+    let parse = |r: &Value| Issue::parse(r, "customfield_10016", "customfield_10015").unwrap();
+    let signals = scan(&[parse(&work)], &[], UPDATED);
+    assert_eq!(signals, vec![Signal::UnassignedWork { key: "PM-1".into() }]);
+    let target = watch::Target::parse(SPRINT).unwrap();
+    assert!(ask(OWNED, &target, &json!({}), &signals, UPDATED).is_some());
+    let state = json!({"sprint":SPRINT, "progress":signals});
+    assert!(ask(OWNED, &target, &state, &signals, UPDATED + HOUR).is_none());
+    work["fields"]["assignee"] = json!({"displayName":"Lin"});
+    assert!(scan(&[parse(&work)], &[], UPDATED).is_empty());
+    work["fields"]["assignee"] = Value::Null;
+    work["fields"]["labels"] = json!(["ruling"]);
+    assert!(scan(&[parse(&work)], &[], UPDATED).is_empty());
 }

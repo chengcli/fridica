@@ -27,6 +27,11 @@ pub struct Issue {
     pub created: f64,
     pub started: Option<f64>,
     pub resolved: Option<f64>,
+    pub parent: Option<String>,
+    pub due: Option<(String, f64)>,
+    pub blocks: Vec<String>,
+    pub blocked_by: Vec<String>,
+    pub ruling: bool,
 }
 
 /// Seconds since the epoch for Jira's timestamps (`2026-12-13T16:14-0500`,
@@ -65,6 +70,20 @@ impl Issue {
         let fields = &row["fields"];
         let time = |name: &str| fields[name].as_str().and_then(seconds);
         let updated_text = fields["updated"].as_str()?.to_owned();
+        let mut blocks = vec![];
+        let mut blocked_by = vec![];
+        for link in fields["issuelinks"].as_array().into_iter().flatten() {
+            for direction in ["inward", "outward"] {
+                let Some(key) = link[format!("{direction}Issue")]["key"].as_str() else {
+                    continue;
+                };
+                match link["type"][direction].as_str() {
+                    Some("is blocked by") => blocked_by.push(key.to_owned()),
+                    Some("blocks") => blocks.push(key.to_owned()),
+                    _ => {}
+                }
+            }
+        }
         Some(Self {
             key: row["key"].as_str()?.to_owned(),
             summary: fields["summary"].as_str().unwrap_or_default().to_owned(),
@@ -100,6 +119,15 @@ impl Issue {
                 .and_then(Value::as_str)
                 .and_then(seconds),
             resolved: time("resolutiondate"),
+            parent: fields["parent"]["key"].as_str().map(str::to_owned),
+            due: fields["duedate"]
+                .as_str()
+                .and_then(|date| Some((date.into(), seconds(date)?))),
+            blocks,
+            blocked_by,
+            ruling: fields["labels"]
+                .as_array()
+                .is_some_and(|labels| labels.iter().any(|l| l == "ruling")),
         })
     }
 
@@ -114,7 +142,7 @@ impl Issue {
         }
     }
 
-    fn umbrella(&self) -> bool {
+    pub(super) fn umbrella(&self) -> bool {
         UMBRELLAS.contains(&self.kind.as_str())
     }
 

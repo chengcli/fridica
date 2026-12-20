@@ -222,9 +222,9 @@ fn retired_contract_sections_are_ignored_instead_of_becoming_shared_rules() {
 }
 
 #[test]
-fn scheduled_follow_ups_are_parent_only_and_respect_owner_overrides() {
+fn follow_through_and_scheduled_follow_ups_respect_parent_overrides() {
     let defaults = contract::load(None).unwrap();
-    for marker in ["obligation_due", "24 hours", "48 hours"] {
+    for marker in ["Follow-through", "obligation_due", "24 hours", "48 hours"] {
         assert!(defaults.parent().contains(marker));
         assert!(!defaults.participation.contains(marker));
         assert!(!defaults.worker().contains(marker));
@@ -237,6 +237,7 @@ fn scheduled_follow_ups_are_parent_only_and_respect_owner_overrides() {
     )
     .unwrap();
     let custom = contract::load(Some(&path)).unwrap();
+    assert!(!custom.parent().contains("Follow-through"));
     assert!(!custom.parent().contains("obligation_due"));
     assert_eq!(custom.delegation, defaults.delegation);
     assert_eq!(custom.workers, defaults.workers);

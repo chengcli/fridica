@@ -1,12 +1,11 @@
 # Jira board watcher
 
-Fridica tracks a campaign as a Jira sprint, but between Slack messages nobody
-looks at the board. The watcher does: it reads each tracked sprint on a timer
-and, when an issue in progress has had no Jira activity for far longer than
-its story points allow, wakes the parent agent, which decides what to do.
+The watcher checks tracked Jira sprints between Slack messages. It wakes
+the parent when a dependency clears, work needs attention, or a decision
+is pending. Only the parent can delegate an authorized Jira update.
 
-The watcher runs without a model. The default poll uses one Jira search.
-Optional PI decision checks add one search per tracked sprint.
+The watcher runs without a model. Each default poll uses two searches per tracked sprint, one for the sprint
+and one for open rulings in the configured project.
 
 ## What is watched
 
@@ -27,7 +26,7 @@ watch once.
 ## One poll
 
 1. **Read the sprint**: `sprint = <id>`, with status, assignee, type, update
-   time and the estimate field.
+   time, estimates, due dates, parent keys, issue links and labels.
 2. **Take the rate**: hours of wall clock per story point. It is the
    configured `hours_per_point` (2 by default). With `learn = true` it is
    instead learned once a day for each project: the median over issues
@@ -35,42 +34,68 @@ watch once.
    where started is the Start date, else the creation time. With fewer than
    `min_samples` finished issues the configured value is used. A learned
    rate is kept between 0.25 and 48 hours a point.
-3. **Judge** each issue whose status category is In Progress. Epics are
-   skipped: their activity is their children's.
+3. **Judge** each issue whose status category is In Progress. Epics have separate
+   progress checks below.
    - allowance = priority weight × max(`min_hours`, `factor` × points × rate). An issue with no
      estimate counts as `default_points`.
    - idle = now − Jira's `updated` time. A comment, transition or edit all
      count as activity.
    - It is stalled when idle exceeds the allowance. It is reported once, and
      again each time a further full allowance passes with no activity. A late
-     poll reports only once even if several intervals have passed.
+     poll reports only once even if several intervals have passed. After
+   the parent declines or defers a report, the same issue revision stops
+   generating reminders. A deferral keeps its scheduled wake-up. A new
+   Jira update starts a new idle stretch.
 4. **Tell the parent**: one ask in the thread per poll that found something,
    due at once, with `source.kind = "jira_watch"` and, for each issue, its
    key, link, status, priority, weight, assignee, points, idle hours and allowance. It shows in
    `fridica obligations` like any other ask.
 5. **Withdraw** reports nobody acted on once no issue is stalled any more:
    they are declined with the reason that the issues have moved.
-6. **End** when every issue in the sprint is done.
+6. **End** after reporting that all observed issues are Done. The parent
+   verifies the goal and Jira sprint state separately.
 
 A Jira error opens nothing. The watch backs off (the interval doubles, up to
 6 hours) and one `jira_watch_failed` health note is written for the streak.
 
+## Progress checks
+
+The same sprint search supplies the `progress` list in `fridica watch THREAD
+--check`. Each poll groups new findings into one `jira_progress` request.
+Unchanged conditions stay quiet across restarts. A cleared condition can
+trigger again if it returns.
+
+| Signal | What the watcher observed |
+| --- | --- |
+| `unassigned_work` | An In Progress task has no visible assignee. |
+| `no_active_child` | An open Epic has no visible child doing implementation work. |
+| `children_done` | An open Epic has at least one visible child and all are Done. |
+| `unblocked` | An open issue has at least one Jira Blocks prerequisite and all observed blockers are present and Done. |
+| `due_soon` | A To Do issue is overdue or within 48 hours of its due date, measured from midnight UTC. |
+| `no_active_tasks` | The sprint has open work beyond rulings but no active implementation. |
+| `sprint_done` | Every issue in a nonempty sprint is Done. |
+
+Implementation means a non-Epic in the In Progress category, excluding
+ruling tasks and statuses named In Review, Blocked or On Hold. The watcher
+reads both directions of standard Jira `blocks` / `is blocked by` links.
+It cannot see all cross-sprint children or work happening outside Jira.
+The parent checks actual scope, active work, holds and acceptance criteria
+before proposing a follow-up or changing status. The watcher never closes
+an issue or sprint itself.
+
 ## PI decisions
 
-To enable this on the configured Jira site and project, set the two stable
-Jira account IDs in the daemon configuration and restart Fridica. Use the
-account that actually posts the suggestion as the writer.
+Ruling checks run automatically with the board watcher. Assign each ruling
+to its PI in Jira. No additional account settings are needed. An unassigned
+issue wakes the parent to record and verify the designated PI. If the
+campaign has no clear decision maker, the ruling stays pending.
 
-```toml
-[jira.watch.rulings]
-pi_account_id = "PI_ACCOUNT_ID"
-suggestion_account_id = "JIRA_WRITER_ACCOUNT_ID"
-```
-
-Leave the table out to disable this feature. Use distinct accounts for
-one-word acceptance. If Fridica posts as the PI, a comment alone cannot
-establish who wrote it. The parent requires independent confirmation in
-the owner thread in that case.
+The watcher compares the full Jira display names of the current assignee
+and comment author, ignoring case and extra whitespace. A different name
+doesn't count. Conflicting account IDs, missing author names and ambiguous
+votes require review. Existing `[jira.watch.rulings]` account IDs remain
+optional additional restrictions on the PI and suggestion author. Remove
+the entire table to use per-issue assignees alone.
 
 The additional search selects open issues labeled `ruling` in the tracked
 sprint and project, including To Do and In Review. Set that label on the
@@ -84,7 +109,9 @@ asks or posting comments.
    delegates a comment beginning with a plain line such as
    `Suggested ruling [CANOE-147]`. Each revision needs a new comment.
 2. The PI posts a new comment on that issue. A standalone `Agree` accepts
-   the latest verified suggestion. An explicit alternative can replace it.
+   the latest verified suggestion, even if Fridica posted it through the
+   same account. The parent checks the proposal against the recorded job
+   or ledger entry. An explicit ruling can also stand on its own.
    Questions prompt clarification. A new suggestion requires a fresh reply.
 3. On the next successful poll, the parent gets the issue link and comment
    IDs. It verifies the source comments and authority before recording the
@@ -97,6 +124,12 @@ asks or posting comments.
    The parent handles unresolved requests through scheduled follow-ups.
 
 ## What the parent does
+
+On a campaign wake-up the parent checks for vacant seats. The campaign
+manager normally assigns them. The manager’s agent or an authorized
+delegate fills vacancies. Other parents propose candidates to the manager
+once and track the response. The authorized Jira writer verifies confirmed
+assignments. Preserve reviewer independence and existing ownership.
 
 The parent gets an ordinary turn for the due ask. Its prompt says a stall
 report is a reason to look, not proof: it checks the thread, worker results
@@ -114,7 +147,8 @@ Everything the watcher keeps is `jira_watch` in the thread's context:
 | `last_poll`, `last_error` | When it last read the board, and the failure if it failed |
 | `hours_per_point`, `samples` | The rate in use and how many finished issues it came from |
 | `open`, `in_progress`, `stalled` | Counts at the last poll |
-| `alerted` | For each stalled issue: the `updated` time, report count and last interval if some were skipped |
+| `alerted` | Each stalled issue’s update time, report count, last ask ID and any skipped intervals |
+| `progress` | Current sprint conditions used to suppress duplicate follow-ups |
 | `asks` | The reports it opened that may still be waiting |
 | `paused`, `done` | Set by `--pause`, and when the sprint finished |
 

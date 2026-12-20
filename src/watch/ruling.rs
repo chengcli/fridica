@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
+    Unassigned,
     Suggest,
     Waiting,
     Agree,
@@ -34,7 +35,21 @@ fn id(comment: &Value) -> Option<u64> {
     comment["id"].as_str()?.parse().ok()
 }
 
-pub fn inspect(row: &Value, ids: &Rulings, project: &str) -> Option<Decision> {
+fn name(person: &Value) -> Option<String> {
+    let name = person["displayName"]
+        .as_str()?
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    (!name.is_empty()).then_some(name)
+}
+
+fn account(person: &Value) -> Option<&str> {
+    person["accountId"].as_str().filter(|id| !id.is_empty())
+}
+
+pub fn inspect(row: &Value, ids: Option<&Rulings>, project: &str) -> Option<Decision> {
     let key = row["key"].as_str()?;
     let number = key.strip_prefix(project)?.strip_prefix('-')?;
     number.parse::<u64>().ok()?;
@@ -52,63 +67,87 @@ pub fn inspect(row: &Value, ids: &Rulings, project: &str) -> Option<Decision> {
         proposal_hash: String::new(),
         reply_hash: String::new(),
     };
+    let assignee = &fields["assignee"];
+    let Some(pi) = name(assignee) else {
+        result.action = Action::Unassigned;
+        return Some(result);
+    };
     // Full search can still shorten the history or an individual comment.
     // Route an incomplete history to a paginated read, never infer consent.
     if page["total"].as_u64() != Some(comments.len() as u64)
         || page["truncated"] == true
         || comments.iter().any(|c| {
             id(c).is_none()
-                || c["author"]["accountId"].as_str().is_none()
+                || (ids.is_some() && account(&c["author"]).is_none())
                 || c["body"].as_str().is_none()
                 || c["bodyTruncated"] == true
         })
     {
         // The newest reply may be outside the returned page.
-        result.reply_hash = digest(&json!([page, fields["updated"]]));
+        result.reply_hash = digest(&json!([page, assignee, fields["updated"]]));
         return Some(result);
     }
     // Jira comment IDs disambiguate creations within one displayed minute.
     comments.sort_by_key(|c| id(c));
     let marker = format!("Suggested ruling [{key}]");
-    let Some(pos) = comments.iter().rposition(|c| {
-        c["author"]["accountId"] == ids.suggestion_account_id
+    let pos = comments.iter().rposition(|c| {
+        ids.is_none_or(|pins| c["author"]["accountId"] == pins.suggestion_account_id)
             && c["body"].as_str().unwrap().lines().next().map(str::trim) == Some(marker.as_str())
-    }) else {
-        result.action = Action::Suggest;
+    });
+    if let Some(index) = pos {
+        let proposal = comments[index];
+        result.proposal = id(proposal);
+        result.proposal_hash = digest(&proposal["body"]);
+    }
+    // A separate comment can be a human response even when the Jira
+    // integration posts the proposal under the assignee's account.
+    let mut replies = Vec::new();
+    let mut ambiguous =
+        ids.is_some_and(|pins| account(assignee).is_some_and(|id| id != pins.pi_account_id));
+    for comment in &comments[pos.map_or(0, |i| i + 1)..] {
+        let author = &comment["author"];
+        let Some(responder) = name(author) else {
+            ambiguous = true;
+            continue;
+        };
+        if responder != pi {
+            continue;
+        }
+        if account(author)
+            .zip(account(assignee))
+            .is_some_and(|(a, b)| a != b)
+            || ids.is_some_and(|pins| author["accountId"] != pins.pi_account_id)
+        {
+            ambiguous = true;
+        }
+        replies.push(*comment);
+    }
+    if ambiguous || replies.len() > 1 {
+        result.reply_hash = digest(&json!([assignee, comments]));
         return Some(result);
-    };
-    let proposal = comments[pos];
-    result.proposal = id(proposal);
-    result.proposal_hash = digest(&proposal["body"]);
-    let replies: Vec<_> = comments[pos + 1..]
-        .iter()
-        .filter(|c| c["author"]["accountId"] == ids.pi_account_id)
-        .collect();
-    let Some(reply) = replies.last() else {
-        result.action = Action::Waiting;
+    }
+    let Some(reply) = replies.first() else {
+        result.action = if pos.is_some() {
+            Action::Waiting
+        } else {
+            Action::Suggest
+        };
         return Some(result);
     };
     result.reply = id(reply);
-    result.reply_hash = digest(&reply["body"]);
-    if replies.len() == 1
-        && ids.pi_account_id != ids.suggestion_account_id
-        && proposal["body"]
+    result.reply_hash = digest(&json!([reply["body"], reply["author"]["accountId"], pi]));
+    let body = reply["body"].as_str().unwrap().trim();
+    if !body.eq_ignore_ascii_case("agree") {
+        result.action = Action::Reply;
+    } else if pos.is_some_and(|index| {
+        comments[index]["body"]
             .as_str()
             .unwrap()
             .lines()
             .skip(1)
             .any(|line| !line.trim().is_empty())
-    {
-        result.action = if reply["body"]
-            .as_str()
-            .unwrap()
-            .trim()
-            .eq_ignore_ascii_case("agree")
-        {
-            Action::Agree
-        } else {
-            Action::Reply
-        };
+    }) {
+        result.action = Action::Agree;
     }
     Some(result)
 }
@@ -131,11 +170,12 @@ pub fn enqueue(
             // deletion or ambiguity needs review, keep that requirement
             // across polls until a new proposal is posted.
             let same = prior["proposal"] == json!(current.proposal);
-            if prior["proposal"].as_u64() > current.proposal
-                || (same
-                    && (prior["action"] == "review"
-                        || prior["proposal_hash"] != current.proposal_hash
-                        || !prior["reply"].is_null() && prior != &json!(current)))
+            if current.action != Action::Unassigned
+                && (prior["proposal"].as_u64() > current.proposal
+                    || (same
+                        && (prior["action"] == "review"
+                            || prior["proposal_hash"] != current.proposal_hash
+                            || !prior["reply"].is_null() && prior != &json!(current))))
             {
                 current.action = Action::Review;
             }
