@@ -252,9 +252,13 @@ Customize the owner's voice and delegation rules in `contract.md` beside the con
 
 The default **Scheduled follow-ups** policy lives under `## Replies`. It guides the parent to review due commitments together, send one reminder after 24 hours without an answer and escalate once after 48 hours from the initial request. For Jira issues, scale both intervals by priority (Highest 0.1×, High 0.2×, Medium 0.5×, Low 0.8×, Lowest 1×). New tasks default to Medium. Missing or unrecognized Jira priorities use the Medium interval. Agreed dates, holds and working hours take priority. These are instructions for handling wake-ups. Timing depends on the deadlines the parent records and when the daemon runs.
 
-Upgrading preserves your local contract. To adopt the policy, copy the **Scheduled follow-ups** block into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
+The default **Follow-through** policy asks the parent to check what each result unblocks, verify the current state and continue authorized work while decisions are pending.
+
+Upgrading preserves your local contract. To adopt either policy, copy the corresponding **Follow-through** or **Scheduled follow-ups** block from the [default contract](assets/contract.md) into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
 
 ### Track a project in Jira
+
+With Jira enabled, the parent includes dependency checks in tracking jobs. For example, when a Task closes, the worker checks whether the parent Epic meets its own acceptance criteria and whether the sprint goal is complete. These checks run during existing turns. They add no polling. Specify in your local contract which transitions, carryovers and sprint closures Fridica may perform without asking again.
 
 Use **one Jira API token** for Fridica's MCP tools, read-only checks and story point setup. Set `JIRA_API_TOKEN` in the daemon environment or run `fridica secret set jira/token`. A nonempty environment variable takes precedence over the keyring. When upgrading, rename your `ATLASSIAN_MCP_TOKEN` export to `JIRA_API_TOKEN`. An existing `jira/token` keyring entry works unchanged.
 

@@ -455,11 +455,17 @@ fn owner_prompt_inputs_reload_and_schema_matches_the_implemented_actions() {
     let rules = dir.path().join("rules.md");
     config.owner.contract = Some(rules.clone());
     std::fs::write(&rules, "## Participation\nTriage A\n## Replies\nRule A").unwrap();
-    assert!(parent::prompts::build(&config, &request("decide"))
+    let prompt = parent::prompts::build(&config, &request("decide"))
         .unwrap()
-        .0
-        .contains("Rule A"));
+        .0;
+    assert!(prompt.contains("Rule A"));
+    let lifecycle = "Recheck the parent Epic";
+    assert!(!prompt.contains(lifecycle));
     config.jira.enabled = true;
+    for call in ["triage", "decide", "repair"] {
+        let text = parent::prompts::build(&config, &request(call)).unwrap().0;
+        assert_eq!(text.contains(lifecycle), call != "triage", "{call}");
+    }
     assert!(!parent::prompts::build(&config, &request("decide"))
         .unwrap()
         .0
