@@ -484,7 +484,7 @@ A parent rate limit pauses model calls across the daemon’s threads until the p
 
 ## Development
 
-See [build dependencies](docs/coordination-implementation.md#branch-and-compatibility) for the SQLite checkout and published crates. The [coordination roadmap](docs/coordination-roadmap.md) covers the proposed campaign protocol, TLA+ checks and staged rollout.
+All Fridica dependencies are [published crates](docs/coordination-implementation.md#branch-and-compatibility). The [coordination roadmap](docs/coordination-roadmap.md) covers the proposed campaign protocol, TLA+ checks and staged rollout.
 
 The daemon is written in Rust. Its Python distribution packages the executables with Maturin. From a source checkout, run:
 

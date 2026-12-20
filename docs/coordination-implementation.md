@@ -4,11 +4,9 @@
 
 ## Branch and compatibility
 
-The [daemon](https://github.com/chengcli/fridica/pull/210) and [SQLite store](https://github.com/chengcli/fridica-store-sqlite/pull/4) both use [fridica-core 0.7.1 from crates.io](https://crates.io/crates/fridica-core/0.7.1). Using the same source keeps their shared Rust types compatible. No local core checkout is required. The Slack transport stays at 0.2.3.
+The [daemon manifest](../Cargo.toml) and [lockfile](../Cargo.lock) support a standalone checkout. Cargo resolves [fridica-core 0.7.1](https://crates.io/crates/fridica-core/0.7.1), [fridica-store-sqlite 0.5.1](https://crates.io/crates/fridica-store-sqlite/0.5.1), [fridica-agent 0.8.2](https://crates.io/crates/fridica-agent/0.8.2) and [fridica-slack 0.2.3](https://crates.io/crates/fridica-slack/0.2.3) from crates.io.
 
-The [daemon manifest](../Cargo.toml) uses [fridica-agent 0.8.2 from crates.io](https://crates.io/crates/fridica-agent/0.8.2). Until SQLite 0.5.1 ships, the only required sibling checkout is [fridica-store-sqlite](https://github.com/chengcli/fridica-store-sqlite/pull/4) on `feat/verified-coordination` in `../fridica-store-sqlite/`. Run `cargo tree --locked -i fridica-core` in the daemon checkout to verify that both consumers resolve the published crate.
-
-Publish SQLite 0.5.1, switch the daemon's regular and test dependencies to that release and refresh its lockfile. Merge [the roadmap](https://github.com/chengcli/fridica/pull/211) into `fridica-implementation`. Verify standalone tests and packaging in CI before merging the combined daemon PR into `main` last.
+Run `cargo tree --locked -i fridica-core` to verify that the daemon and SQLite store share one core crate. The store's `testing` feature enables migration fault injection in tests. The [development checks](../README.md#development) cover the standalone build, tests and packaging.
 
 SQLite schema 14 adds an index for due watches and a decision journal. Use the [migration and recovery workflow](v0.4-recovery-verification.md) with a stopped daemon and a backup. A v13 binary cannot write a v14 store. Test recovery on a disposable copy and account for any external writes before rollback. No migration of the running instance is part of this branch.
 

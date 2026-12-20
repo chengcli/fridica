@@ -17,7 +17,7 @@ path = "src/bin/fridica.rs"
 
 [dependencies]
 fridica-core = { version = "0.7.1", features = ["native-secrets"] }
-fridica-store-sqlite = { path = "../fridica-store-sqlite", version = "0.5.1" }
+fridica-store-sqlite = "0.5.1"
 fridica-agent = { version = "0.8.2", features = ["github", "alphaxiv", "scix", "overleaf", "jira"] }
 fridica-slack = "0.2.3"
 anyhow = "1"
@@ -46,7 +46,7 @@ rpassword = "7"
 rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
 
 [dev-dependencies]
-fridica-store-sqlite = { path = "../fridica-store-sqlite", version = "0.5.1", features = ["testing"] }
+fridica-store-sqlite = { version = "0.5.1", features = ["testing"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 fridica-slack = { version = "0.2.3", features = ["testing"] }
 # Tests inspect databases with SQL.
