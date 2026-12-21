@@ -31,6 +31,11 @@ CASES = {
         "RetainPending": "RequestsRecoverable",
         "CheckVersion": "MonotoneProjection",
     },
+    "FollowUp": {
+        "RequireEvidence": "NoSilentLoss",
+        "CheckGeneration": "CurrentEvidence",
+        "KeepHorizon": "ReviewOnFirstSweep",
+    },
 }
 
 

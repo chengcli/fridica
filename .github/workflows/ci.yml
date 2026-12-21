@@ -34,8 +34,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch locked fixture dependencies
         run: cargo fetch --locked
-      - name: Test trace validation and error handling
-        run: python3 -m unittest discover -s verification/coordination -p test_replay.py
+      - name: Test trace validation and follow-up analysis on synthetic fixtures
+        run: python3 -m unittest discover -s verification/coordination -p 'test_*.py'
       - name: Check models, committed Rust traces and negative controls
         run: |
           jar="$RUNNER_TEMP/tla2tools.jar"

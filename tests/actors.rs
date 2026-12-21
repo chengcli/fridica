@@ -1306,6 +1306,58 @@ fn overleaf_actor(store: &Store, dir: &tempfile::TempDir, parent: Arc<Script>) -
 }
 
 #[tokio::test]
+async fn manuscript_guard_allows_an_independent_review_of_supplied_text() {
+    // Same peer request and project permissions, different scripted proposals.
+    let project = "https://www.overleaf.com/project/111111111111111111111111";
+    for (brief, expected_jobs) in [
+        (format!("Read {project} and review the draft."), "0"),
+        ("Review only this supplied claim: 'All schedules were tested.' Identify missing bounds.".into(), "1"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("db")).await.unwrap();
+        let parent = Arc::new(Script::new(vec![json!({
+            "delegations":[{"brief":brief}],
+            "reply":{"text":"Starting the review.","status":"complete"}
+        })]));
+        let actor = overleaf_actor(&store, &dir, parent);
+        attention::intake(
+            &store,
+            Message {
+                files: vec![],
+                event_id: "e1".into(),
+                workspace: "TTEAM".into(),
+                channel: "CROOM".into(),
+                ts: "100.1".into(),
+                thread_ts: Some("100.1".into()),
+                sender: "UALICE".into(),
+                text: format!("<@UOWNER> Review the claim 'All schedules were tested.' Draft at {project}"),
+                source: "socket".into(),
+                meta: None,
+                attachments: vec![],
+            },
+            "UOWNER".into(), 10., 900., "o1".into(),
+        ).await.unwrap();
+        assert_eq!(actor.step(SESSION.into()).await.unwrap(), Step::Committed);
+        assert_eq!(
+            scalar(&store, "SELECT CAST(count(*) AS TEXT) FROM jobs").await,
+            expected_jobs
+        );
+        if expected_jobs == "1" {
+            assert_eq!(scalar(&store, "SELECT brief FROM jobs").await, brief);
+        } else {
+            assert_eq!(
+                scalar(
+                    &store,
+                    "SELECT json_extract(meta_json, '$.overleaf_owner_selection.owner') FROM outbox"
+                )
+                .await,
+                "UOWNER"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn overleaf_peer_requests_ask_the_owner_once_until_manual_selection() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("db")).await.unwrap();

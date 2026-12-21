@@ -853,6 +853,83 @@ async fn an_unresolved_due_turn_has_one_future_checkpoint_and_backs_off() {
 }
 
 #[tokio::test]
+async fn repeated_explicit_deferrals_and_an_independent_review_horizon() {
+    // The observer fixes a review horizon before the first decision. Only
+    // the second run also gives the scheduler a separate ask for that time.
+    // Two quiet decisions precede the default three-turn streak signal.
+    let start = 20.;
+    let hour = 3600.;
+    let second = start + 36. * hour;
+    let review = start + 48. * hour;
+    let third = start + 72. * hour;
+    let defer = |until: f64| {
+        json!({"dispositions": [{
+            "id": "a", "state": "deferred", "until": until, "reason": "Pending review"
+        }]})
+    };
+    for separate_ask in [false, true] {
+        let mut first = defer(second);
+        if separate_ask {
+            first["asks"] = json!([{"summary":"Review unresolved work","due":review}]);
+        }
+        let f = Fixture::new(vec![Ok(first), Ok(defer(third))]).await;
+        f.open_timer().await;
+        for now in [start, second] {
+            f.clock.set(now);
+            assert_eq!(attention::sweep(&f.store, now).await.unwrap(), 1);
+            assert_eq!(attention::sweep(&f.store, now).await.unwrap(), 0);
+            assert_eq!(
+                f.actor().step(SESSION.into()).await.unwrap(),
+                Step::Committed
+            );
+        }
+        let f = f.reopen().await;
+        f.clock.set(review);
+        let wakes = attention::sweep(&f.store, review).await.unwrap();
+        assert_eq!(attention::sweep(&f.store, review).await.unwrap(), 0);
+        // Report the gap as a measurement so a future escalation policy can
+        // improve this result without violating a regression assertion.
+        let observed = f
+            .scalar(
+                "SELECT json_object('next_due',due,
+                     'signals',(SELECT count(*) FROM obligations WHERE kind='signal'),
+                     'posts',(SELECT count(*) FROM outbox),
+                     'jobs',(SELECT count(*) FROM jobs))
+                 FROM obligations WHERE id='a' AND state='deferred'",
+            )
+            .await;
+        println!("separate_ask={separate_ask} review_wakes={wakes} {observed}");
+        let measurement: Value = serde_json::from_str(&observed).unwrap();
+        assert_eq!(measurement["next_due"].as_f64(), Some(third));
+        assert_eq!(measurement["posts"], 0);
+        assert_eq!(measurement["jobs"], 0);
+        if separate_ask {
+            assert_eq!(wakes, 1);
+            assert_eq!(
+                f.scalar(
+                    "SELECT count(*) || '' FROM thread_inbox i JOIN obligations o ON o.id=i.ref
+                     WHERE i.kind='obligation_due' AND i.state='pending'
+                     AND o.kind='ask' AND o.id!='a'"
+                )
+                .await,
+                "1"
+            );
+        }
+        f.clock.set(third);
+        assert_eq!(attention::sweep(&f.store, third).await.unwrap(), 1);
+        assert_eq!(attention::sweep(&f.store, third).await.unwrap(), 0);
+        assert_eq!(
+            f.scalar(
+                "SELECT count(*) || '' FROM thread_inbox
+                 WHERE kind='obligation_due' AND ref='a' AND state='pending'"
+            )
+            .await,
+            "1"
+        );
+    }
+}
+
+#[tokio::test]
 async fn owner_closure_during_a_due_call_fences_its_reply_and_timer() {
     let f = Fixture::new(vec![Ok(
         json!({"reply":{"text":"Still waiting","status":"waiting"}}),

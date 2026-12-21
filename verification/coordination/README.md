@@ -17,7 +17,7 @@ Run this command from the repository root.
 python3 -u verification/coordination/validate.py /tmp/tla2tools.jar
 ```
 
-The [driver](validate.py) verifies the JAR, runs all four models and 13 negative controls, checks the four original Rust regressions, replays eight Rust/SQLite fixtures and tests two Rust mutations and a truncated capture. It uses scripted adapters, temporary databases and offline Cargo builds under `target/coordination/build`. TLC needs its local Java management socket. No daemon or service credentials are needed.
+The [driver](validate.py) verifies the JAR, runs all five models and 16 negative controls, checks the four original Rust regressions, replays eight Rust/SQLite fixtures and tests two Rust mutations and a truncated capture. It uses scripted adapters, temporary databases and offline Cargo builds under `target/coordination/build`. TLC needs its local Java management socket. No daemon or service credentials are needed.
 
 Inspect `target/coordination/report.json` or the **coordination-trace-report** CI artifact for model and implementation revisions, timing, mutation results and the shortest mismatching prefixes. A required run fails if evidence is missing or inconclusive. See the [event schema, projections and limits](trace/README.md) before adding schedules.
 
@@ -30,7 +30,7 @@ curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.j
 python3 verification/coordination/check.py /tmp/tla2tools.jar
 ```
 
-The [CI coordination job](../../.github/workflows/ci.yml) includes this [checker](check.py). All four baselines must pass. Each of 13 single-guard mutations must violate its **named invariant**. Parse errors, timeouts and unrelated counterexamples fail the job. These counterexamples show why the protocol needs the guard. The table records local results with Java 21, TLC 2.19 and one worker on 20 December 2026.
+The [CI coordination job](../../.github/workflows/ci.yml) includes this [checker](check.py). All five baselines must pass. Each of 16 single-guard mutations must violate its **named invariant**. Parse errors, timeouts and unrelated counterexamples fail the job. These counterexamples show why the protocol needs the guard. The table records local results with Java 21, TLC 2.19 and one worker on 21 December 2026.
 
 | Model | Generated | Distinct | Mutated guard → failed invariant |
 | --- | ---: | ---: | --- |
@@ -38,6 +38,7 @@ The [CI coordination job](../../.github/workflows/ci.yml) includes this [checker
 | [Campaign](Campaign.tla) | 13,228 | 3,137 | CheckManager → ManagerAtAssignment, CheckHead → CurrentReviews, CheckVote → CurrentRuling |
 | [Dispatch](Dispatch.tla) | 483 | 168 | Revalidate → FreshReservation, BlindRetry → AtMostOneApplication |
 | [Handover](Handover.tla) | 917 | 157 | CheckGrant → AuthorizedAtCommit, CheckVacancy → SingleAssignment, ReuseReceipt → StableReceipts, RetainPending → RequestsRecoverable, CheckVersion → MonotoneProjection |
+| [FollowUp](FollowUp.tla) | 1,134 | 238 | RequireEvidence → NoSilentLoss, CheckGeneration → CurrentEvidence, KeepHorizon → ReviewOnFirstSweep |
 
 Selected counterexamples omit initialization.
 
@@ -55,7 +56,8 @@ Selected counterexamples omit initialization.
 - **Campaign** checks a single illustrative rule with three distinct eligible reviewers and one CUDA seat. It permits one manager handover, one push and one proposal-generation change. It assumes trusted role inputs. It checks the instant of decision, and makes no progress claim about people. The independent design ruling survives a push. Revision-specific design rulings would also require head binding. This example does not prescribe three reviewers for every project.
 - **Dispatch** has two planners competing for one logical operation, one single-writer journal, one revision advance, at most one crash and two attempts in the unsafe variant. One send applies at most once inside the adapter. A timeout may or may not have applied the operation. `applied` is a model oracle, never an implementation API. Confirmation requires positive evidence. Operator review is a permitted terminal outcome. Weak fairness of read, reservation, remote resolution and reconciliation is assumed. No server-side fencing, cross-host consensus, arbitrary network duplication or operator retries are proved.
 - **[Handover](Handover.md)** checks a manager rotation during a partition between two installations. The Jira writer stays fixed. Commands can be duplicated and delivered out of order. Convergence assumes reliable reconnection and fair processing, acknowledgements and delivery of the current snapshot.
-- The models deliberately admit terminal stuttering and paused states, with generic deadlock checking off. The three temporal properties cover only the stated progress obligations. See the [TLC overview](https://docs.tlapl.us/using:tlc:start) for the scope of explicit-state checks. Model counts are diagnostic and do not add up to a verified distributed deployment.
+- **[FollowUp](../../docs/hard-soft-requirements.md)** models a proposal for a protected duty with a fixed two-tick review deadline. Proposals may keep changing the next check. One rebind and one atomic restart may occur. Weak fairness of the clock and scheduler suffices for eventual verified retirement or a durable private review. The first due sweep of an unresolved duty sets the flag. The model assumes trustworthy evidence and durable storage. It includes no external sends and has no Rust trace adapter.
+- The models deliberately admit terminal stuttering and paused states, with generic deadlock checking off. The four temporal properties cover only the stated progress obligations. See the [TLC overview](https://docs.tlapl.us/using:tlc:start) for the scope of explicit-state checks. Model counts are diagnostic and do not add up to a verified distributed deployment.
 
 ## Reproduce the source findings
 
@@ -86,6 +88,8 @@ cp verification/coordination/witnesses.rs "$old/tests/watch_witness_v115.rs"
 ```
 
 ## Inspect an authorized database
+
+The [follow-up pilot](../../docs/hard-soft-requirements.md#reproduce-the-pilot) uses a [read-only script](follow_up.py) for retained schema 14 actor commits. Its [tests](test_follow_up.py) build synthetic databases. CI reads no operational data.
 
 [Evidence queries](evidence.sql) use read-only aggregate projections over the main schema-v13 store. Run them locally against authorized data. Avoid raw event dumps. They assume SQLite 3.38 or later. The default path below is an example. No database or personal operational logs are shipped.
 

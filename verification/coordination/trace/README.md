@@ -53,6 +53,6 @@ A **match** means at least one compatible finite execution under these assumptio
 | Skip the exact claim check | Detects | Detects | Detects |
 | Keep the sequence check but omit generation | Misses | Misses | Detects |
 
-The simple schedule resets the durable sequence to zero. That alone rejects the old sequence one. Reusing sequence one after resume exposes the generation-only defect. A direct assertion on the expanded schedule could also detect it. The model-only checks never execute Rust and their 13 negative controls measure different faults.
+The simple schedule resets the durable sequence to zero. That alone rejects the old sequence one. Reusing sequence one after resume exposes the generation-only defect. A direct assertion on the expanded schedule could also detect it. The [model-only checks](../README.md#run-the-models) never execute Rust and their negative controls measure different faults.
 
 The report counts eight original traces and 55 observations, and lists mutation detections and misses per schedule. The expected truncated control contributes one inconclusive result. Replay time includes starting Java and excludes compilation, capture and standalone model checks.
