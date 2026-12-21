@@ -254,7 +254,9 @@ The default **Scheduled follow-ups** policy lives under `## Replies`. It guides 
 
 The default **Follow-through** policy asks the parent to check what each result unblocks, verify the current state and continue authorized work while decisions are pending.
 
-Upgrading preserves your local contract. To adopt either policy, copy the corresponding **Follow-through** or **Scheduled follow-ups** block from the [default contract](assets/contract.md) into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
+Under **Campaign management**, the parent chooses routine steps within an assignment the owner has delegated. For example, it can ask a contributor to prepare a provisional comparison while permission to publish remains open. It records a dated follow-up for outstanding work and brings specific approval questions to the authorized person with a recommendation.
+
+Upgrading preserves your local contract. To adopt these policies, copy the **Follow-through**, **Campaign management** and **Scheduled follow-ups** blocks from the [default contract](assets/contract.md) into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
 
 ### Track a project in Jira
 
