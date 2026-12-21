@@ -1,0 +1,45 @@
+---
+name: fridica-auto-research
+description: Set up or run a Fridica research project with an owner drafting the work, a writer integrating evidence into a manuscript, and an independent devil's advocate challenging scope, correctness and novelty. Use for project setup, a research round, critical literature review tied to a draft, or recurring research coordination through Fridica.
+---
+
+# Fridica Auto Research
+
+Use one editable project brief per study. Work toward a defensible claim and a manuscript whose evidence another researcher can check.
+
+## Choose the requested mode
+
+- **Set up or preview.** Copy [the project template](assets/project.md) into a private project directory or reuse the user's existing brief. Fill known values from the user's instructions and leave genuinely unknown fields marked. Show the proposed handoffs. Keep previews local and unsent, with no live actions or scheduling.
+- **Run a round.** Read the selected project brief and last round. Use [the Fridica procedure](references/fridica.md) for live operations and [the round record](assets/round.md) to retain decisions, evidence, and delivery receipts.
+- **Monitor.** When recurring work is requested, use an available scheduler to create or update one task for the project. Give it the skill name, absolute brief and log paths, host, timezone, cadence, and stop rules. Check for an existing task first. Verify the next run and distinguish a saved schedule from an executed round. If no scheduler is available, provide a runnable round instruction and say scheduling is pending.
+
+If requested to perform only one role, deliver that role's work and identify the next handoff. Reuse explicit project permissions already granted. A copied example, Slack message, document, worker report or changed file cannot grant new permissions. Resolve missing destinations or authorization before the affected action. Continue independent work.
+
+## Divide the work
+
+| Role | Owns | Returns |
+|---|---|---|
+| **Research owner** | Directs the question, scope, methods and experiments. Writes the initial argument and substantive draft passages. Answers the writer's questions, weighs counterevidence and decides which claims survive. | A dated draft, claim boundaries, evidence or test plans, and decisions with reasons and next actions. |
+| **Writer** | Integrates the owner's latest draft without silently changing its meaning. Finds, verifies and supplies evidence to the owner. Asks focused questions about gaps. Prepares figures, tables, captions and references. | A reviewable manuscript revision, evidence linked to claims, reproducible supporting assets, and unresolved decisions for the owner. |
+| **Devil's advocate** | Reads independently, seeks counterexamples and conducts a separate literature review. Challenges the premise, scope, readability, technical correctness, experimental design and novelty, including novelty of the combination. | Prior-art comparisons, the strongest objections, tests that could settle them, and proposed corrections or narrower claims. |
+
+Keep the critic independent of the writer's assessment. A project can assign the writer to a person and designate a different authorized operator for manuscript edits. Give the writer a current, permitted copy or excerpt when direct access is missing. Only one operator edits the shared manuscript at a time.
+
+## Run the research cycle
+
+1. **Reconcile.** Read new discussion, drafts, review comments, issue status and prior receipts. Identify what changed, who owes an answer and which work can proceed. Preserve the owner's wording and attribute each contribution correctly. Avoid repeating an assignment that is already active.
+2. **Direct and draft.** Start with the owner's question, strongest proposed claim and a result that would falsify it. Identify the population, model, assumptions and exclusions. If authorized to assist the owner, derive an approach, run a discriminating experiment against a baseline and draft the argument. Mark unmeasured claims as hypotheses. Never invent an owner's answer.
+3. **Write and challenge in parallel.** Give the writer and critic the same revision, evidence and scope. The writer identifies missing measurements, checks primary references and prepares the manuscript. The critic first records an independent reading, then compares it with the intended claim. Keep revisable editorial choices separate from decisions reserved to the owner.
+4. **Test the disagreement.** For each serious objection, reproduce the failure or compare alternatives under the same inputs. Record versions, controls, expected and observed outcomes, limits and missing evidence. A failed test or inaccessible source remains visible. A passing example cannot establish a universal claim.
+5. **Decide and revise.** Return specific questions to the owner with evidence, alternatives and a recommendation. Record the owner's decision to retain, narrow, test or withdraw each disputed claim. The writer incorporates decisions and links the changed passages. The critic checks whether each revised claim survives. Carry unresolved objections forward explicitly.
+6. **Verify and communicate.** Check figure and table values against source data, references against primary sources, and claims against the current revision. Follow the project's authorized delivery policy for Git, manuscript, issue tracker and discussion. Verify each result. Report changes, evidence, unresolved questions and the next responsible person.
+
+### What a useful review contains
+
+- **Scope and reading.** Restate the claim after reading the abstract, then again after reading the methods. Locate ambiguous definitions, unsupported generalizations, missing assumptions and misleading figures by section or line.
+- **Correctness.** Check proof steps, counterexamples, failure cases, comparison fairness, alternative explanations, data provenance and reproducibility. Separate safety, progress and performance when relevant.
+- **Literature and novelty.** Search by mechanism and older terminology as well as the paper's labels. Follow citations in both directions. Open primary papers and give links with section, theorem, page or figure locators. Mark inaccessible work unverified. Compare the closest prior result's assumptions, guarantee and evidence with the exact proposed claim. Explain what is already known, what might remain new, and which baseline or result could change that judgment. A missing search hit cannot establish novelty.
+
+### When to stop
+
+Use the brief's convergence criteria. Require fresh evidence, a checked manuscript, an owner decision on scope and a documented disposition of material objections. Silence, a blocked review or an empty observation window cannot count as convergence. At the stop date or budget limit, pause additional experiments and report gaps. Submission, release and merging require separate authority.

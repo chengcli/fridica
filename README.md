@@ -258,6 +258,16 @@ Under **Campaign management**, the parent chooses routine steps within an assign
 
 Upgrading preserves your local contract. To adopt these policies, copy the **Follow-through**, **Campaign management** and **Scheduled follow-ups** blocks from the [default contract](assets/contract.md) into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
 
+### Coordinate research with Codex
+
+The [Fridica Auto Research skill](skills/fridica-auto-research/SKILL.md) coordinates three roles. The owner directs the study, drafts the argument and answers questions. The writer integrates the draft with evidence, figures, tables and references. The devil's advocate independently checks the literature and challenges scope, correctness and novelty.
+
+Copy the [skill folder](skills/fridica-auto-research) into `$CODEX_HOME/skills/` (normally `~/.codex/skills/`). Start a new Codex session and try this request.
+
+> Use $fridica-auto-research to create a private, editable project brief for my study. Preview the first handoffs to the writer and devil's advocate.
+
+Customize the [project template](skills/fridica-auto-research/assets/project.md) per study. It includes role instructions, destinations, permissions, a schedule and stop conditions. The [round record](skills/fridica-auto-research/assets/round.md) keeps evidence, objections and decisions together. Installing the skill leaves the daemon and existing schedules unchanged.
+
 ### Track a project in Jira
 
 With Jira enabled, the parent includes dependency checks in tracking jobs. For example, when a Task closes, the worker checks whether the parent Epic meets its own acceptance criteria and whether the sprint goal is complete. The board watcher also checks dependencies during scheduled sprint polls. Specify in your local contract which transitions, carryovers and sprint closures Fridica may perform without asking again.
