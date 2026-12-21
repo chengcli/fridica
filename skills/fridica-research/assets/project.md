@@ -54,4 +54,4 @@ Read [revision] independently. Explain what a skeptical reader would infer. Chal
 
 ### Suggested recurring instruction
 
-> Use $fridica-auto-research on [host] with [absolute path to this brief]. Read the latest private round record and new discussion. Run one bounded round, verify delivery, record the next action, and apply the convergence and stop rules. Avoid repeating completed actions.
+> Use $fridica-research on [host] with [absolute path to this brief]. Read the latest private round record and new discussion. Run one bounded round, verify delivery, record the next action, and apply the convergence and stop rules. Avoid repeating completed actions.

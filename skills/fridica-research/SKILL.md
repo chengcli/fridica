@@ -1,9 +1,9 @@
 ---
-name: fridica-auto-research
+name: fridica-research
 description: Set up or run a Fridica research project with an owner drafting the work, a writer integrating evidence into a manuscript, and an independent devil's advocate challenging scope, correctness and novelty. Use for project setup, a research round, critical literature review tied to a draft, or recurring research coordination through Fridica.
 ---
 
-# Fridica Auto Research
+# Fridica Research
 
 Use one editable project brief per study. Work toward a defensible claim and a manuscript whose evidence another researcher can check.
 

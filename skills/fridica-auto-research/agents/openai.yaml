@@ -1,4 +1,0 @@
-interface:
-  display_name: "Fridica Auto Research"
-  short_description: "Coordinate research, manuscript writing and critical review"
-  default_prompt: "Use $fridica-auto-research to prepare an editable research plan for my owner, writer, and devil’s advocate, then preview the first round."

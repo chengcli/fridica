@@ -260,13 +260,13 @@ Upgrading preserves your local contract. To adopt these policies, copy the **Fol
 
 ### Coordinate research with Codex
 
-The [Fridica Auto Research skill](skills/fridica-auto-research/SKILL.md) coordinates three roles. The owner directs the study, drafts the argument and answers questions. The writer integrates the draft with evidence, figures, tables and references. The devil's advocate independently checks the literature and challenges scope, correctness and novelty.
+The [Fridica Research skill](skills/fridica-research/SKILL.md) coordinates three roles. The owner directs the study, drafts the argument and answers questions. The writer integrates the draft with evidence, figures, tables and references. The devil's advocate independently checks the literature and challenges scope, correctness and novelty.
 
-Copy the [skill folder](skills/fridica-auto-research) into `$CODEX_HOME/skills/` (normally `~/.codex/skills/`). Start a new Codex session and try this request.
+Copy the [skill folder](skills/fridica-research) into `$CODEX_HOME/skills/` (normally `~/.codex/skills/`). Start a new Codex session and try this request.
 
-> Use $fridica-auto-research to create a private, editable project brief for my study. Preview the first handoffs to the writer and devil's advocate.
+> Use $fridica-research to create a private, editable project brief for my study. Preview the first handoffs to the writer and devil's advocate.
 
-Customize the [project template](skills/fridica-auto-research/assets/project.md) per study. It includes role instructions, destinations, permissions, a schedule and stop conditions. The [round record](skills/fridica-auto-research/assets/round.md) keeps evidence, objections and decisions together. Installing the skill leaves the daemon and existing schedules unchanged.
+Customize the [project template](skills/fridica-research/assets/project.md) per study. It includes role instructions, destinations, permissions, a schedule and stop conditions. The [round record](skills/fridica-research/assets/round.md) keeps evidence, objections and decisions together. Installing the skill leaves the daemon and existing schedules unchanged.
 
 ### Track a project in Jira
 
