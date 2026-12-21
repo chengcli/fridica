@@ -2,7 +2,7 @@
 import subprocess
 import unittest
 
-from check_service import HERE, cases, outcome, starvation
+from check_service import HERE, cases, outcome, starvation, verify_parked
 
 
 RESET = r"""Error: Temporal properties were violated.
@@ -52,6 +52,25 @@ class ServiceTest(unittest.TestCase):
                 starvation(bad, True)
         with self.assertRaises(ValueError):
             starvation(RESET, False)
+
+    def test_idle_guard_needs_the_named_invariant_and_an_idle_cursor(self):
+        out = """Error: Invariant WorkConserving is violated.
+Error: The behavior up to this point is:
+"""
+        rows = [
+            ("Initial", '"A", "B"', "A"), ("Serve", '"B"', "B"),
+            ("Serve", "", "A"), ("ReenrollA", '"A"', "A"),
+            ("Serve", "", "B"), ("ReenrollA", '"A"', "B"),
+        ]
+        for i, (action, pending, cursor) in enumerate(rows, 1):
+            out += f'State {i}: <{action}>\n/\\ pending = {{{pending}}}\n/\\ cursor = "{cursor}"\n'
+        out += "13 states generated, 7 distinct states found, 0 states left on queue.\nFinished in 01s at (now)\n"
+        result = verify_parked(subprocess.CompletedProcess([], 12, out))
+        self.assertEqual(result["cursor"], "B")
+        for bad in (out.replace("WorkConserving", "Other"), out.replace('cursor = "B"', 'cursor = "A"'),
+                    out.replace("State 6:", "State 7:"), out.replace("Finished", "Timeout")):
+            with self.assertRaises(ValueError):
+                verify_parked(subprocess.CompletedProcess([], 12, bad))
 
     def test_tool_errors_cannot_pass_as_liveness_violations(self):
         for code, text in [

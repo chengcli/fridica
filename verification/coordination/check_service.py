@@ -70,14 +70,56 @@ def outcome(result, name, fail):
                 **starvation(out, name == "reset_cursor"))
 
 
+def verify_parked(result):
+    """A durable cursor at B can park while A is pending but disabled."""
+    out = result.stdout
+    stats = re.findall(r"^(\d+) states generated, (\d+) distinct states found, "
+                       r"(\d+) states left on queue\.$", out, re.M)
+    errors = re.findall(r"^Error: (.*)$", out, re.M)
+    if (result.returncode != 12 or len(stats) != 1 or errors != [
+            "Invariant WorkConserving is violated.", "The behavior up to this point is:"]
+            or not re.search(r"^Finished in .* at \(.*\)\s*\Z", out, re.M)):
+        raise ValueError("unexpected result for idle-slot control\n" + out)
+    generated, distinct, queued = map(int, stats[0])
+    states = re.findall(r'^State (\d+): <(\w+).*>\n/\\ pending = \{(.*)\}\n'
+                        r'/\\ cursor = "([AB])"$', out, re.M)
+    if (not 0 < distinct <= generated or not states or states[0][1:] != ("Initial", '"A", "B"', "A")
+            or states[-1][2:] != ('"A"', "B")
+            or [int(s[0]) for s in states] != list(range(1, out.count("State ") + 1))):
+        raise ValueError("expected a complete trace ending on an idle slot")
+    return dict(generated=generated, distinct=distinct, queued=queued,
+                violation="WorkConserving", actions=[s[1] for s in states[1:]],
+                pending=["A"], cursor="B")
+
+
+def eligibility(jar, model, config):
+    # Fairness cannot force a disabled action. Test enablement separately.
+    model = replace_once(model, "TypeOK ==", "WorkConserving == (pending # {}) => ENABLED Service\nTypeOK ==")
+    safety = replace_once(config, "PROPERTY EachDutyServed", "INVARIANT WorkConserving")
+    parked = replace_once(model, r" \/ cursor \notin pending", "")
+    reset = replace_once(safety, "KeepCursor = TRUE", "KeepCursor = FALSE")
+    # Allow any finite number of cursor-changing resets. A restart that
+    # leaves the cursor unchanged is still permitted as stuttering.
+    finite = replace_once(model, "Spec == Init", r"Spec == <>[][~Restart]_vars /\ Init")
+    return {
+        "skipping": verify(run(jar, "DutyService", model, safety), None),
+        "parked": verify_parked(run(jar, "DutyService", parked, safety)),
+        "reset_safety": verify(run(jar, "DutyService", model, reset), None),
+        "finite_resets": outcome(run(jar, "DutyService", finite, reset + "\nPROPERTY EachDutyServed\n"),
+                                 "finite_resets", False),
+    }
+
+
 def check(jar):
     jar = Path(jar).resolve()
     if sha256(jar.read_bytes()).hexdigest() != JAR_HASH:
         raise ValueError("Expected the pinned TLA+ 1.7.4 JAR. See README.md.")
     model = (HERE / "DutyService.tla").read_text()
     config = (HERE / "DutyService.cfg").read_text()
-    return {name: outcome(run(jar, "DutyService", model, variant), name, fail)
-            for name, variant, fail in cases(config)}
+    report = {name: outcome(run(jar, "DutyService", model, variant), name, fail)
+              for name, variant, fail in cases(config)}
+    report["eligibility"] = eligibility(jar, model, config)
+    return report
 
 
 SCHEDULE = ("Init", "Service", "Restart", "ReenrollA", "Service")

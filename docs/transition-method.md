@@ -35,6 +35,8 @@ For a fixed ring of **n** slots with one pending bit each, service the first pen
 
 With repeated cursor resets the loop becomes `Serve(A), Restart, ReenrollA`. A final restart followed by fair sustained service cannot sustain that cycle. The example distinguishes one observed recovery error from a temporal counterexample requiring infinitely many recoveries.
 
+**Independent review exposed a missing precondition for a simpler policy.** If a scheduler serves only the slot named by the cursor, it can park on an empty slot. A durable cursor then preserves the blockage. Remove just the empty-slot exception in DutyService. The sequence `Serve(A), Serve(B), ReenrollA, Serve(A), ReenrollA` leaves A pending with the cursor parked on B. No service is enabled, so even per-duty weak fairness can hold vacuously. The proposed scheduler skips empty slots. Check `pending # {} => ENABLED Service` separately from eventual service. Enablement alone still permits starvation when recovery repeatedly resets the cursor.
+
 ## Results from 21 December 2026
 
 TLC 2.19 used the pinned 1.7.4 JAR, one worker, fingerprints indexed at 0 and seed 1. [FollowUp](../verification/coordination/FollowUp.tla) has one duty, two ticks, one possible rebind and one possible restart. [Dispatch](../verification/coordination/Dispatch.tla) has two planners and one gateway. DutyService permits recurring recovery.
@@ -51,6 +53,12 @@ TLC 2.19 used the pinned 1.7.4 JAR, one worker, fingerprints indexed at 0 and se
 | Per-duty fairness | 14 / 4 | Pass |
 | Durable round robin with global fairness | 16 / 7 | Pass |
 | Repeated cursor reset with global fairness | 19 / 8 | B starves |
+| Skip idle slots, check service enablement | 16 / 7 | Pass |
+| Remove just the skip guard | 13 / 7 | WorkConserving fails on idle B |
+| Repeated resets, check service enablement | 19 / 8 | Pass despite the starvation trace |
+| Any finite number of effective resets, check progress | 19 / 8 | Pass |
+
+The last row adds `<>[][~Restart]_vars` to the reset policy. Eventually no state-changing restart occurs. Stuttering recoveries remain possible. The [service checker](../verification/coordination/check_service.py) builds these variants in temporary directories from the same reviewed model.
 
 The generation update can reach a state already available through a legitimate rebind. Checking only reachability can miss which transition allowed the write. Safety and progress also separate cleanly when the sweep loses fairness. A finite success never proves general Rust refinement or fairness of an installed runtime.
 
