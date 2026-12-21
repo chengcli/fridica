@@ -192,6 +192,8 @@ All three finite configurations passed. Each of **eight** guard mutations yielde
 
 ### Connect the specification to Rust
 
+The [test-only trace harness](../verification/coordination/trace/README.md) implements the first bounded checks for [issue #212](https://github.com/chengcli/fridica/issues/212). It observes committed state at controlled barriers. General concurrent recording inside each production transaction remains future work.
+
 1. **Define a refinement map.** Normalize a store transaction to a protocol step. For example, a successful watch claim maps to `Start`, a generation-checked result and new ask to `Finish`, durable scheduling to `Sweep`, and a worker's authorization to `Reserve`. Treat metrics-only writes as stuttering. An RPC intent and result are distinct steps. Never collapse them across an await.
 2. **Instrument the commit, not just the log line.** Emit a small event containing stable event ID, cause, resource IDs, version before/after, claim, outcome, evidence refs, monotone local commit sequence and logical time. Record a rejection reason. Store it atomically with the changed rows. Project away prompts, names, credentials and unbounded payloads. Report missing coverage explicitly.
 3. **Check conformance in both directions.** Replay minimal TLC schedules against real Rust + temporary SQLite with a controlled clock and deterministic adapter barriers. Feed redacted runtime transitions into a trace-constrained model that checks each edge. Missing events produce an inconclusive result. An accepted trace is not an exhaustive proof. Make the model’s invariants executable as Rust assertions in the existing core conformance suite.

@@ -11,6 +11,13 @@ use std::sync::{
     Arc, Mutex,
 };
 
+#[path = "support/coordination_trace.rs"]
+mod coordination_trace;
+#[path = "support/watch_trace.rs"]
+mod watch_trace;
+use coordination_trace::Trace;
+use watch_trace::Snapshot;
+
 const HOUR: f64 = 3600.;
 /// 2026-12-13T16:14-0500, the `updated` of every row below.
 const UPDATED: f64 = 1_797_196_440.;
@@ -879,6 +886,8 @@ struct Interleave {
     store: Store,
     rebind: bool,
     fail: bool,
+    trace: Option<Arc<Mutex<Trace>>>,
+    competing: Option<Watcher<watch_trace::Pending>>,
 }
 impl Board for Interleave {
     fn search<'a>(
@@ -896,12 +905,35 @@ impl Board for Interleave {
                     .transact(|u| watch::bind_sprint(u, OWNED, SPRINT))
                     .await?;
             } else {
-                self.store
-                    .transact(|u| watch::set_paused(u, OWNED, true))
-                    .await?;
-                self.store
-                    .transact(|u| watch::set_paused(u, OWNED, false))
-                    .await?;
+                let claim = if let Some(trace) = &self.trace {
+                    Some(watch_trace::request(&self.store, trace, 1).await?)
+                } else {
+                    None
+                };
+                for (paused, action, command) in [(true, "Pause", 2), (false, "Resume", 3)] {
+                    self.store
+                        .transact(move |u| watch::set_paused(u, OWNED, paused))
+                        .await?;
+                    if let Some(trace) = &self.trace {
+                        Snapshot::read(&self.store).await?.record(
+                            &mut trace.lock().unwrap(),
+                            action,
+                            command,
+                            "committed",
+                            claim,
+                        );
+                    }
+                }
+                if let (Some(watcher), Some(trace)) = (&self.competing, &self.trace) {
+                    watch_trace::reclaim(watcher).await;
+                    Snapshot::read(&self.store).await?.record(
+                        &mut trace.lock().unwrap(),
+                        "Reclaim",
+                        4,
+                        "requested",
+                        claim,
+                    );
+                }
             }
             anyhow::ensure!(!self.fail, "stale error");
             let mut pages = vec![
@@ -917,6 +949,123 @@ impl Board for Interleave {
     }
 }
 
+async fn late_completion(case: &'static str, overlap: bool) -> anyhow::Result<()> {
+    let mut h = Harness::new().await;
+    // Inject an aborted control and report together. Neither may leak into
+    // the initial snapshot, even though both SQL writes succeeded.
+    let before = Snapshot::read(&h.store).await?;
+    let aborted: anyhow::Result<()> = h
+        .store
+        .transact(|u| {
+            watch::set_paused(u, OWNED, true)?;
+            u.record("jira_watch", UPDATED, "{}", true)?;
+            anyhow::bail!("abort fixture")
+        })
+        .await;
+    assert_eq!(aborted.unwrap_err().to_string(), "abort fixture");
+    let mut trace = Trace::new(case, "watch");
+    let initial = Snapshot::read(&h.store).await?;
+    anyhow::ensure!(initial == before, "aborted watch changes escaped rollback");
+    initial.record(&mut trace, "Init", 0, "observed", None);
+    let trace = Arc::new(Mutex::new(trace));
+    let board = Interleave {
+        store: h.store.clone(),
+        rebind: false,
+        fail: false,
+        trace: Some(trace.clone()),
+        competing: overlap.then(|| watch_trace::competing_watcher(&h)),
+    };
+    watch_trace::poll(&mut h, &trace, 1, board).await?;
+    trace.lock().unwrap().emit();
+    Ok(())
+}
+
+#[tokio::test]
+async fn trace_late() -> anyhow::Result<()> {
+    late_completion("late", false).await
+}
+
+#[tokio::test]
+async fn trace_overlap() -> anyhow::Result<()> {
+    // A fresh request reuses the old sequence number at a new generation.
+    late_completion("overlap", true).await
+}
+
+#[tokio::test]
+async fn trace_incomplete() -> anyhow::Result<()> {
+    let mut h = Harness::new().await;
+    let mut trace = Trace::new("incomplete", "watch");
+    Snapshot::read(&h.store)
+        .await?
+        .record(&mut trace, "Init", 0, "observed", None);
+    let trace = Arc::new(Mutex::new(trace));
+    // The first page is an apparently terminal prefix of the second.
+    *h.board.sprint.lock().unwrap() = vec![row("PM-1", "Done", None)];
+    *h.board.coverage.lock().unwrap() = Some(watch::PageCoverage::Truncated);
+    for command in 1..=2 {
+        if command == 2 {
+            h.later(2.);
+            h.board
+                .sprint
+                .lock()
+                .unwrap()
+                .push(row("PM-2", "In Progress", None));
+            *h.board.coverage.lock().unwrap() = None;
+        }
+        let board = watch_trace::ReadPage {
+            store: h.store.clone(),
+            trace: trace.clone(),
+            command,
+            board: h.board.clone(),
+        };
+        watch_trace::poll(&mut h, &trace, command, board).await?;
+    }
+    trace.lock().unwrap().emit();
+    Ok(())
+}
+
+#[tokio::test]
+async fn trace_ruling() -> anyhow::Result<()> {
+    let mut h = Harness::new().await;
+    let mut trace = Trace::new("ruling", "ruling");
+    Snapshot::read(&h.store)
+        .await?
+        .ruling(&mut trace, "Init", 0, "observed");
+    let vote = decision(vec![
+        comment(1, "writer", SUGGESTION),
+        comment(2, "pi", "Agree"),
+    ]);
+    for (command, action, status) in [
+        (1, "Agree", Some("To Do")),
+        (2, "Missing", None),
+        (3, "Close", Some("Done")),
+        (4, "Reopen", Some("To Do")),
+        (5, "Repeat", Some("To Do")),
+    ] {
+        let mut sprint = vec![row("PM-1", "In Progress", Some(100.))];
+        if let Some(status) = status {
+            sprint.push(row("CANOE-147", status, None));
+        }
+        *h.board.sprint.lock().unwrap() = sprint;
+        *h.board.rulings.lock().unwrap() = if status == Some("To Do") {
+            vec![vote.clone()]
+        } else {
+            vec![]
+        };
+        h.later(1.);
+        let outcome = if h.pass().await.is_empty() {
+            "rejected"
+        } else {
+            "committed"
+        };
+        Snapshot::read(&h.store)
+            .await?
+            .ruling(&mut trace, action, command, outcome);
+    }
+    trace.emit();
+    Ok(())
+}
+
 #[tokio::test]
 async fn obsolete_polls_cannot_commit_success_error_or_backoff() {
     for (rebind, fail) in [(false, false), (false, true), (true, false), (true, true)] {
@@ -929,6 +1078,8 @@ async fn obsolete_polls_cannot_commit_success_error_or_backoff() {
                 store: h.store.clone(),
                 rebind,
                 fail,
+                trace: None,
+                competing: None,
             }),
         };
         assert!(watcher.pass(&mut h.schedule).await.unwrap().is_empty());

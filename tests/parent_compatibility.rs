@@ -1,3 +1,6 @@
+#[path = "support/coordination_trace.rs"]
+mod coordination_trace;
+use coordination_trace::Trace;
 use fridica::{
     attention::{self, Message},
     config::{self, Config, LoadContext},
@@ -30,6 +33,7 @@ enum Hook {
     Pause(Store),
     Channel(Store),
     CloseDue(Store),
+    ObserveClaim(Store, tokio::sync::oneshot::Sender<(u64, Value)>),
 }
 impl Parent for Script {
     fn decide(&self, r: ParentRequest) -> AdapterFuture<'_, Result<Value, ParentFailure>> {
@@ -37,6 +41,7 @@ impl Parent for Script {
             self.calls.lock().unwrap().push(r);
             let hook = self.hook.lock().unwrap().take();
             match hook {
+                Some(Hook::ObserveClaim(store, tx)) => tx.send(wake_state(&store).await).unwrap(),
                 Some(Hook::CloseDue(store)) => attention::disposition(
                     &store,
                     "a".into(),
@@ -656,13 +661,16 @@ async fn infrastructure_failure_signals_do_not_spawn_recursive_signals() {
     );
 }
 
-#[tokio::test]
-async fn paused_due_work_reaches_the_parent_once_after_resume_and_restart() {
+async fn timer_with_disposition() -> Fixture {
     let f = Fixture::new(vec![Ok(json!({
         "dispositions":[{"id":"a","state":"declined","reason":"Resolved in Jira"}]
     }))])
     .await;
     f.open_timer().await;
+    f
+}
+
+async fn pause_timer(f: &Fixture) {
     controls::apply(
         &f.store,
         SESSION.into(),
@@ -674,6 +682,12 @@ async fn paused_due_work_reaches_the_parent_once_after_resume_and_restart() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn paused_due_work_reaches_the_parent_once_after_resume_and_restart() {
+    let f = timer_with_disposition().await;
+    pause_timer(&f).await;
     assert_eq!(attention::sweep(&f.store, 20.).await.unwrap(), 1);
     assert_eq!(f.actor().step(SESSION.into()).await.unwrap(), Step::Idle);
     assert!(f.parent.calls.lock().unwrap().is_empty());
@@ -698,6 +712,89 @@ async fn paused_due_work_reaches_the_parent_once_after_resume_and_restart() {
     assert_eq!(attention::sweep(&f.store, 1000.).await.unwrap(), 0);
     assert_eq!(f.actor().step(SESSION.into()).await.unwrap(), Step::Idle);
     assert_eq!(f.parent.calls.lock().unwrap().len(), 1);
+}
+
+// Read all three fields in a single SQLite snapshot. Unknown values and
+// multiple tokens are outside this one-timer abstraction and fail capture.
+async fn wake_state(store: &Store) -> (u64, Value) {
+    store
+        .call(|c| {
+            let row = c.query_row(
+                "SELECT t.version,
+                        CASE t.control WHEN 'active' THEN 0 WHEN 'paused' THEN 1 END,
+                        CASE o.state WHEN 'open' THEN 'open' WHEN 'declined' THEN 'handled' END,
+                        (SELECT CASE count(*) WHEN 0 THEN 'none' WHEN 1 THEN
+                            CASE max(i.state) WHEN 'pending' THEN 'queued'
+                                              WHEN 'processing' THEN 'claimed'
+                                              WHEN 'done' THEN 'spent' END END
+                         FROM thread_inbox i WHERE i.session_id=t.id
+                           AND i.kind='obligation_due' AND i.ref=o.id)
+                 FROM threads t JOIN obligations o ON t.id=o.session_id
+                 WHERE t.id=?1 AND o.id='a'",
+                [SESSION],
+                |r| {
+                    let paused: bool = r.get(1)?;
+                    let due: String = r.get(2)?;
+                    let token: String = r.get(3)?;
+                    Ok((
+                        u64::from(r.get::<_, u32>(0)?),
+                        json!({"paused":paused, "due":due, "token":token}),
+                    ))
+                },
+            )?;
+            Ok(row)
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn trace_wake() {
+    async fn observe(
+        trace: &mut Trace,
+        f: &Fixture,
+        action: &'static str,
+        command: u64,
+        outcome: &'static str,
+    ) {
+        let (revision, state) = wake_state(&f.store).await;
+        trace.record(action, command, revision, outcome, state);
+    }
+
+    let mut trace = Trace::new("wake", "wake");
+    let f = timer_with_disposition().await;
+    observe(&mut trace, &f, "Init", 0, "observed").await;
+    pause_timer(&f).await;
+    observe(&mut trace, &f, "Pause", 2, "committed").await;
+    attention::sweep(&f.store, 20.).await.unwrap();
+    observe(&mut trace, &f, "Sweep", 1, "committed").await;
+    let park = f.actor().step(SESSION.into()).await.unwrap();
+    assert_eq!(park, Step::Idle);
+    observe(&mut trace, &f, "Park", 1, "idle").await;
+    controls::apply(
+        &f.store,
+        SESSION.into(),
+        Control::Resume,
+        Authority::Owner,
+        21.,
+    )
+    .await
+    .unwrap();
+    observe(&mut trace, &f, "Resume", 3, "committed").await;
+    let f = f.reopen().await;
+    f.clock.set(21.);
+    observe(&mut trace, &f, "Restart", 4, "recovered").await;
+
+    // Sample at the parent boundary after claim commits and before the
+    // callback returns the disposition. The final snapshot alone loses it.
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    *f.parent.hook.lock().unwrap() = Some(Hook::ObserveClaim(f.store.clone(), tx));
+    let step = f.actor().step(SESSION.into()).await.unwrap();
+    assert_eq!(step, Step::Committed);
+    let (revision, state) = rx.try_recv().expect("missing parent claim observation");
+    trace.record("Claim", 1, revision, "claimed", state);
+    observe(&mut trace, &f, "Settle", 1, "committed").await;
+    trace.emit();
 }
 
 #[tokio::test]

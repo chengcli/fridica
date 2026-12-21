@@ -1,0 +1,20 @@
+----------------------------- MODULE Replay --------------------------------
+EXTENDS @MAPPING@, Sequences
+VARIABLES pc, seen
+Rows == <<
+@ROWS@
+>>
+
+\* Save the legal candidates BEFORE comparing each observation. This exposes
+\* the permitted alternatives even at the first mismatch. Only candidates
+\* agreeing with the entire prefix can advance. The driver checks the final
+\* observation too, including when the action has no successor.
+ReplayInit ==
+    /\ TraceInit /\ pc = 1 /\ seen = Snapshot(Rows[1].edge)
+ReplayNext ==
+    /\ pc < Len(Rows)
+    /\ seen = Rows[pc].observation
+    /\ pc' = pc + 1
+    /\ TraceStep(Rows[pc + 1].edge, Rows[pc + 1].command)
+    /\ seen' = (Snapshot(Rows[pc].edge))'
+=============================================================================
