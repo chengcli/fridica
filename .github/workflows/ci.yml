@@ -44,11 +44,16 @@ jobs:
             --output "$jar"
           # validate.py checks the pinned JAR and runs the original model suite too.
           python3 -u verification/coordination/validate.py "$jar"
+          python3 verification/coordination/check_transition.py "$jar" > target/coordination/transition-report.json
+          python3 verification/coordination/check_service.py "$jar" --with-rust > target/coordination/service-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coordination-trace-report
-          path: target/coordination/report.json
+          path: |
+            target/coordination/report.json
+            target/coordination/transition-report.json
+            target/coordination/service-report.json
           if-no-files-found: warn
 
   rust:

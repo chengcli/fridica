@@ -15,11 +15,15 @@ Run this command from the repository root.
 
 ```sh
 python3 -u verification/coordination/validate.py /tmp/tla2tools.jar
+python3 verification/coordination/check_transition.py /tmp/tla2tools.jar
+python3 verification/coordination/check_service.py /tmp/tla2tools.jar --with-rust
 ```
 
 The [driver](validate.py) verifies the JAR, runs all five models and 16 negative controls, checks the four original Rust regressions, replays eight Rust/SQLite fixtures and tests two Rust mutations and a truncated capture. It uses scripted adapters, temporary databases and offline Cargo builds under `target/coordination/build`. TLC needs its local Java management socket. No daemon or service credentials are needed.
 
 Inspect `target/coordination/report.json` or the **coordination-trace-report** CI artifact for model and implementation revisions, timing, mutation results and the shortest mismatching prefixes. A required run fails if evidence is missing or inconclusive. See the [event schema, projections and limits](trace/README.md) before adding schedules.
+
+The [transition checker](check_transition.py) generates a frame condition for advisory actions in FollowUp and Dispatch. The [service checker](check_service.py) compares four scheduling policies in [DutyService](DutyService.tla), including a restart that resets the cursor. CI saves both JSON reports alongside the trace report. See [the method and experiments](../../docs/transition-method.md) for assumptions, Rust race tests and the optional read-only audit. CI never accesses a live database.
 
 ## Run the models
 

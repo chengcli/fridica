@@ -1,0 +1,158 @@
+"""Check four service policies for two due duties using the pinned TLC release."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+
+from check import HERE, JAR_HASH
+from check_transition import replace_once, run, verify
+
+
+def cases(config):
+    if (config.count("PROPERT") != 1 or
+            not config.rstrip().endswith("INVARIANT TypeOK\nPROPERTY EachDutyServed\nCHECK_DEADLOCK FALSE")):
+        raise ValueError("expected EachDutyServed as the only temporal property")
+    arbitrary = replace_once(config, "RoundRobin = TRUE", "RoundRobin = FALSE")
+    yield "global_only", arbitrary, True
+    yield "per_duty", replace_once(arbitrary, "PerDuty = FALSE", "PerDuty = TRUE"), False
+    yield "round_robin", config, False
+    yield "reset_cursor", replace_once(config, "KeepCursor = TRUE", "KeepCursor = FALSE"), True
+
+
+def starvation(out, reset):
+    """Replay the prefix and closing edge. Every state must include pending B."""
+    states = re.findall(r'^State (\d+): <(\w+).*>\n/\\ pending = \{("A", )?"B"\}\n'
+                        r'/\\ cursor = "([AB])"$', out, re.M)
+    back, = re.findall(r"^Back to state (\d+): <(\w+)", out, re.M)
+    start = int(back[0]) - 1
+    if (not 0 <= start < len(states) or states[0][1:] != ("Initial", '"A", ', "A")
+            or [int(s[0]) for s in states] != list(range(1, out.count("State ") + 1))):
+        raise ValueError("expected a complete trace with B always pending")
+    steps = []
+    closing = (back[0], back[1], *states[start][2:])
+    for before, (_, action, enrolled, cursor) in zip(states, states[1:] + [closing]):
+        active, previous = bool(before[2]), before[3]
+        if action == "Serve" and active and previous == "A":
+            expected = (False, "B" if reset else "A")
+            action = "Serve(A)"
+        elif action == "ReenrollA" and not active:
+            expected = (True, previous)
+        elif action == "Restart" and reset and previous == "B":
+            expected = (active, "A")
+        else:
+            raise ValueError("unexpected service transition")
+        if (bool(enrolled), cursor) != expected:
+            raise ValueError("wrong pending set or cursor")
+        steps.append(action)
+    cycle = steps[start:]
+    if not {"Serve(A)", "ReenrollA"} <= set(cycle) or ("Restart" in cycle) != reset:
+        raise ValueError("missing expected starvation cycle")
+    return dict(prefix=steps[:start], cycle=cycle)
+
+
+def outcome(result, name, fail):
+    out = result.stdout
+    if "Finished checking temporal properties" not in out:
+        raise ValueError(f"{name}: incomplete temporal check\n{out}")
+    if not fail:
+        return verify(result, None)
+    stats = re.findall(r"^(\d+) states generated, (\d+) distinct states found, "
+                       r"0 states left on queue\.$", out, re.M)
+    if (result.returncode != 13 or len(stats) != 1 or re.findall(r"^Error: (.*)$", out, re.M) != [
+            "Temporal properties were violated.", "The following behavior constitutes a counter-example:"]
+            or not re.search(r"^Finished in .* at \(.*\)\s*\Z", out, re.M)):
+        raise ValueError(f"{name}: unexpected TLC result\n{out}")
+    generated, distinct = map(int, stats[0])
+    if not 0 < distinct <= generated:
+        raise ValueError("invalid exploration counts")
+    return dict(generated=generated, distinct=distinct, queued=0, violation="EachDutyServed",
+                **starvation(out, name == "reset_cursor"))
+
+
+def check(jar):
+    jar = Path(jar).resolve()
+    if sha256(jar.read_bytes()).hexdigest() != JAR_HASH:
+        raise ValueError("Expected the pinned TLA+ 1.7.4 JAR. See README.md.")
+    model = (HERE / "DutyService.tla").read_text()
+    config = (HERE / "DutyService.cfg").read_text()
+    return {name: outcome(run(jar, "DutyService", model, variant), name, fail)
+            for name, variant, fail in cases(config)}
+
+
+SCHEDULE = ("Init", "Service", "Restart", "ReenrollA", "Service")
+
+
+def observation(state):
+    """Whitelist the entire projection before writing any TLA+ literals."""
+    if (not isinstance(state, dict) or state.keys() != {"pending", "cursor"}
+            or state["pending"] not in ([], ["A"], ["B"], ["A", "B"])
+            or state["cursor"] not in ("A", "B")):
+        raise ValueError("unknown duty snapshot")
+    members = ", ".join(map(json.dumps, state["pending"]))
+    return '<<{' + members + '}, ' + json.dumps(state["cursor"]) + '>>'
+
+
+def replay_module(model, config, states):
+    if not isinstance(states, list) or len(states) != len(SCHEDULE):
+        raise ValueError("incomplete or extra service observations")
+    observations = ", ".join(map(observation, states))
+    steps = "\n".join(f"        \\/ (pc = {index} /\\ {action})"
+                      for index, action in enumerate(SCHEDULE[1:], start=1))
+    end, = re.findall(r"^={4,}$", model, re.M)
+    # Every snapshot fixes both variables. There is at most one state per
+    # program counter, even when a restart is a stutter in the base model.
+    replay = rf"""VARIABLE pc
+Observed == <<{observations}>>
+ReplayInit == Init /\ pc = 1 /\ vars = Observed[1]
+ReplayNext ==
+    /\ pc < {len(SCHEDULE)}
+    /\
+{steps}
+    /\ pc' = pc + 1
+    /\ vars' = Observed[pc']
+"""
+    cfg = replace_once(config, "SPECIFICATION Spec", "INIT ReplayInit\nNEXT ReplayNext")
+    cfg = replace_once(cfg, "PROPERTY EachDutyServed\n", "")
+    return replace_once(model, end, replay + end), cfg
+
+
+def check_rust(jar):
+    from validate import ROOT, cargo
+
+    capture = cargo(ROOT, ["duty_service"], [], capture=True)
+    if capture.returncode:
+        raise RuntimeError("duty capture failed\n" + capture.stdout[-2000:])
+    model = (HERE / "DutyService.tla").read_text()
+    config = (HERE / "DutyService.cfg").read_text()
+    report = {}
+    for line in capture.stdout.splitlines():
+        _, marker, data = line.partition("DUTY_TRACE ")
+        if not marker:
+            continue
+        trace = json.loads(data)
+        case = trace["case"]
+        if case not in ("durable", "reset") or case in report:
+            raise ValueError("unexpected duty trace")
+        instrumented, cfg = replay_module(model, config, trace["states"])
+        checked = verify(run(jar, "DutyService", instrumented, cfg), None)
+        length = checked["distinct"]
+        expected = len(SCHEDULE) if case == "durable" else SCHEDULE.index("Restart")
+        if length != expected:
+            raise ValueError(f"{case}: matched {length} observations, expected {expected}")
+        report[case] = dict(matched_prefix=length, states=trace["states"],
+                            mismatch=None if length == len(SCHEDULE) else SCHEDULE[length])
+    if report.keys() != {"durable", "reset"}:
+        raise ValueError("missing Rust duty capture")
+    return report
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("jar", type=Path)
+    parser.add_argument("--with-rust", action="store_true", help="also replay SQLite duty captures")
+    args = parser.parse_args()
+    results = check(args.jar)
+    if args.with_rust:
+        results["rust_replay"] = check_rust(args.jar)
+    print(json.dumps(results, indent=2))
