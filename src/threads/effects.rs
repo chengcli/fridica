@@ -1,41 +1,56 @@
 //! Bounded parent edits to thread memory. No model field grants authority.
 use crate::core::parent::{Decision, ReplyStatus};
+use crate::workers::deliverables::Assignment;
 use anyhow::{bail, Context, Result};
 use fridica_core::{failure, store::Unit};
 use serde_json::{json, Value};
 
-fn bounded(value: &mut String, limit: usize) -> Result<()> {
-    *value = value.trim().to_owned();
-    if value.chars().count() > limit {
-        bail!("parent memory field exceeds {limit} characters");
-    }
-    Ok(())
-}
-
-pub(super) fn validate(decision: &mut Decision) -> Result<()> {
-    bounded(&mut decision.summary, 2000)?;
-    for value in [
-        &mut decision.context.machine,
-        &mut decision.context.workspace,
-    ] {
-        bounded(value, 64)?;
-    }
-    for value in [&mut decision.context.repo, &mut decision.context.branch] {
-        bounded(value, 200)?;
-    }
-    for value in [
-        &mut decision.note.repo,
-        &mut decision.note.assignee,
-        &mut decision.note.next_step,
-        &mut decision.note.blocker,
-    ] {
-        bounded(value, 1000)?;
+/// Report all bounded text problems together. The parent gets one repair,
+/// and may otherwise fix the first violation only to block on the next one.
+/// Include paths and lengths, never the contents of the offending fields.
+pub(super) fn validate(decision: &mut Decision, assignments: &[Vec<Assignment>]) -> Result<()> {
+    let mut errors = Vec::new();
+    let mut bounded = |path: &str, value: &mut String, limit: usize| {
+        *value = value.trim().to_owned();
+        let length = value.chars().count();
+        if length > limit {
+            errors.push(format!("{path} has {length} characters, maximum {limit}"));
+        }
+    };
+    bounded("summary", &mut decision.summary, 2000);
+    bounded("context.machine", &mut decision.context.machine, 64);
+    bounded("context.workspace", &mut decision.context.workspace, 64);
+    bounded("context.repo", &mut decision.context.repo, 200);
+    bounded("context.branch", &mut decision.context.branch, 200);
+    bounded("note.repo", &mut decision.note.repo, 1000);
+    bounded("note.assignee", &mut decision.note.assignee, 1000);
+    bounded("note.next_step", &mut decision.note.next_step, 1000);
+    bounded("note.blocker", &mut decision.note.blocker, 1000);
+    for (index, value) in decision.decisions.iter_mut().take(20).enumerate() {
+        bounded(&format!("decisions[{index}]"), value, 500);
     }
     if decision.decisions.len() > 20 {
-        bail!("at most 20 new decisions per turn");
+        errors.push(format!(
+            "decisions has {} entries, maximum 20",
+            decision.decisions.len()
+        ));
     }
-    for value in &mut decision.decisions {
-        bounded(value, 500)?;
+    'jobs: for (job, items) in assignments.iter().enumerate() {
+        for (index, item) in items.iter().enumerate() {
+            if let Some(reason) = item.acceptance_error() {
+                // Bound the diagnostic even for a malformed fan-out.
+                if errors.len() >= 48 {
+                    errors.push("additional invalid acceptance fields omitted".into());
+                    break 'jobs;
+                }
+                errors.push(format!(
+                    "delegations[{job}].items[{index}].acceptance has {reason}"
+                ));
+            }
+        }
+    }
+    if !errors.is_empty() {
+        bail!("Fix all fields in one repair. {}", errors.join(". "));
     }
     decision.decisions.retain(|s| !s.is_empty());
     Ok(())

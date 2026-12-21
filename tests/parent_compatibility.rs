@@ -469,6 +469,90 @@ async fn an_owner_retry_reruns_the_message_whose_decision_failed_once() {
 }
 
 #[tokio::test]
+async fn one_repair_names_every_text_overflow_and_accepts_exact_character_limits() {
+    let action = |summary: usize, decision: usize, acceptance: usize| {
+        json!({
+            "summary": "名".repeat(summary),
+            "decisions":["prior", "δ".repeat(decision)],
+            "delegations":[{"brief":"prepare evidence","machine":"local","workspace":"project",
+                "items":[{"id":"verify","acceptance":"条".repeat(acceptance)}]}]
+        })
+    };
+    let mut raw = action(2117, 544, 343);
+    raw["note"] = json!({"next_step":"x".repeat(1001)});
+    let repaired = action(2000, 500, 300);
+    let f = Fixture::new(vec![Ok(raw.clone()), Ok(repaired.clone())]).await;
+    f.intake(1).await;
+    assert_eq!(
+        f.actor().step(SESSION.into()).await.unwrap(),
+        Step::Committed
+    );
+    {
+        let calls = f.parent.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[1].previous.as_ref(), Some(&raw));
+        let error = &calls[1].errors[0];
+        for message in [
+            "summary has 2117 characters, maximum 2000",
+            "decisions[1] has 544 characters, maximum 500",
+            "note.next_step has 1001 characters, maximum 1000",
+            "delegations[0].items[0].acceptance has 343 characters",
+            "one nonempty line of at most 300 characters",
+        ] {
+            assert!(error.contains(message), "{error}");
+        }
+        assert!(!error.contains(['名', 'δ', '条']));
+    }
+    assert_eq!(
+        f.scalar("SELECT summary FROM threads").await,
+        repaired["summary"]
+    );
+    assert_eq!(
+        f.scalar("SELECT decisions_json FROM threads").await,
+        repaired["decisions"].to_string()
+    );
+    assert_eq!(
+        f.scalar("SELECT CAST(count(*) AS TEXT) FROM jobs").await,
+        "1"
+    );
+}
+
+#[tokio::test]
+async fn blank_and_multiline_acceptance_still_block_the_entire_action_after_repair() {
+    let raw = json!({
+        "reply":{"text":"Claimed success","status":"complete","answers":["o1"]},
+        "summary":"Must not persist",
+        "delegations":[{"brief":"job", "items":[
+            {"id":"first", "acceptance":"a\nb"},
+            {"id":"second", "acceptance":"  "}
+        ]}]
+    });
+    let f = Fixture::new(vec![Ok(raw.clone()), Ok(raw)]).await;
+    f.intake(1).await;
+    assert_eq!(
+        f.actor().step(SESSION.into()).await.unwrap(),
+        Step::Committed
+    );
+    {
+        let calls = f.parent.calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        let error = &calls[1].errors[0];
+        assert!(error.contains("items[0].acceptance"), "{error}");
+        assert!(error.contains("items[1].acceptance"), "{error}");
+    }
+    assert_eq!(f.scalar("SELECT summary FROM threads").await, "");
+    assert_eq!(f.scalar("SELECT status FROM threads").await, "blocked");
+    assert_eq!(
+        f.scalar("SELECT CAST(count(*) AS TEXT) FROM jobs").await,
+        "0"
+    );
+    assert_eq!(
+        f.scalar("SELECT CAST(count(*) AS TEXT) FROM outbox").await,
+        "0"
+    );
+}
+
+#[tokio::test]
 async fn invalid_repair_rejects_every_proposed_effect_and_records_both_responses() {
     let raw = json!({"reply":{"text":"Claimed success","status":"complete","answers":["o1"]},"summary":"Must not persist","context":{"branch":"must-not-change"},"delegations":[{"brief":"valid work"},{"brief":"invalid work","machine":"missing"}]});
     let f = Fixture::new(vec![Ok(raw.clone()), Ok(raw.clone())]).await;

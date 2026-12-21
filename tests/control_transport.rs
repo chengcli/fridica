@@ -683,6 +683,63 @@ async fn frozen_cli_commands_preserve_requests_and_authenticated_identity() {
 }
 
 #[tokio::test]
+async fn acknowledging_outbox_progress_never_falls_back_to_retry() {
+    let f = Fixture::new();
+    let echo = Arc::new(Echo::default());
+    let server = f
+        .bind(echo.clone(), Access::OwnerPeer, Options::default())
+        .await;
+    let run = |values: &[&str]| {
+        let mut args = vec!["outbox".into()];
+        args.extend(values.iter().map(|v| v.to_string()));
+        args.extend([
+            "--socket".into(),
+            f.config.state.control_socket.to_str().unwrap().into(),
+        ]);
+        bounded_cli(args)
+    };
+    let flags = [
+        "--acknowledge",
+        "7",
+        "--attempt",
+        "2",
+        "--reason",
+        "Report posted",
+    ];
+    let output = run(&flags).await;
+    assert_eq!(
+        output.returncode,
+        0,
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let request: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(request["method"], "POST");
+    assert_eq!(request["target"], "/outbox/7/acknowledge");
+    assert_eq!(
+        request["body"],
+        json!({"attempt":2,"reason":"Report posted"})
+    );
+    for invalid in [
+        &flags[..4],
+        &flags[2..],
+        &[
+            "7",
+            "--acknowledge",
+            "7",
+            "--attempt",
+            "2",
+            "--reason",
+            "Report posted",
+        ],
+    ] {
+        assert_ne!(run(invalid).await.returncode, 0);
+    }
+    assert_eq!(echo.calls.load(Ordering::SeqCst), 1);
+    server.close().await.unwrap();
+}
+
+#[tokio::test]
 async fn the_driver_command_sets_who_drives_a_thread() {
     let f = Fixture::new();
     let echo = Arc::new(Echo::default());

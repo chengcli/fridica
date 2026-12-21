@@ -168,9 +168,19 @@ pub enum Commands {
         #[command(flatten)]
         connection: Connection,
     },
-    /// List failed/ambiguous posts, or explicitly retry one.
+    /// List unresolved posts, retry an ID, or acknowledge an obsolete progress notice.
     Outbox {
+        /// Retry this post. This may send a duplicate.
         id: Option<i64>,
+        /// Retire an ambiguous progress notice without retrying or claiming delivery.
+        #[arg(long, conflicts_with = "id", requires_all = ["attempt", "reason"])]
+        acknowledge: Option<i64>,
+        /// Attempt count shown in the outbox.
+        #[arg(long, requires = "acknowledge")]
+        attempt: Option<i64>,
+        /// Why this progress notice no longer needs delivery.
+        #[arg(long, requires = "acknowledge")]
+        reason: Option<String>,
         #[command(flatten)]
         connection: Connection,
     },
@@ -513,15 +523,31 @@ impl Commands {
                 (_, None) => (connection, "GET", "/approvals".into(), None),
                 _ => bail!("approval decision requires an identifier"),
             },
-            Self::Outbox { id, connection } => match id {
-                Some(id) if id > 0 => (
+            Self::Outbox {
+                id,
+                acknowledge,
+                attempt,
+                reason,
+                connection,
+            } => match (id, acknowledge, attempt, reason) {
+                (Some(id), None, None, None) if id > 0 => (
                     connection,
                     "POST",
                     format!("/outbox/{id}/retry"),
                     Some(json!({})),
                 ),
-                None => (connection, "GET", "/outbox".into(), None),
-                _ => bail!("invalid outbox identifier"),
+                (None, Some(id), Some(attempt), Some(reason))
+                    if id > 0 && attempt > 0 && !reason.trim().is_empty() =>
+                {
+                    (
+                        connection,
+                        "POST",
+                        format!("/outbox/{id}/acknowledge"),
+                        Some(json!({"attempt":attempt,"reason":reason})),
+                    )
+                }
+                (None, None, None, None) => (connection, "GET", "/outbox".into(), None),
+                _ => bail!("invalid outbox identifier, attempt or reason"),
             },
             Self::Obligations {
                 backfill,

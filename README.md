@@ -254,7 +254,7 @@ The default **Scheduled follow-ups** policy lives under `## Replies`. It guides 
 
 The default **Follow-through** policy asks the parent to check what each result unblocks, verify the current state and continue authorized work while decisions are pending.
 
-Under **Campaign management**, the parent chooses routine steps within an assignment the owner has delegated. For example, it can ask a contributor to prepare a provisional comparison while permission to publish remains open. It records a dated follow-up for outstanding work and brings specific approval questions to the authorized person with a recommendation.
+Under **Campaign management**, the parent chooses routine steps within an assignment the owner has delegated. For example, it can ask a contributor to prepare a provisional comparison while permission to publish remains open. For a reserved decision, it gives a recommendation, the evidence or assumptions behind it and the consequences of waiting. The parent continues independent work, records the next check and leaves approval with the authorized person. When a role changes, it checks assignments and open reminders against the latest confirmed roster.
 
 Upgrading preserves your local contract. To adopt these policies, copy the **Follow-through**, **Campaign management** and **Scheduled follow-ups** blocks from the [default contract](assets/contract.md) into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
 
@@ -441,6 +441,7 @@ With the daemon running, open a second terminal and run `fridica dashboard`. Ope
 | Decide a pending approval | `fridica approvals ID once` (also `session` or `deny`) |
 | Retry a failed parent decision | `fridica threads THREAD_ID retry` |
 | Inspect failed or ambiguous posts | `fridica outbox` |
+| Retire an obsolete progress notice after checking Slack | `fridica outbox --acknowledge ID --attempt N --reason "Final report delivered"` |
 | See what the Jira watcher sees | `fridica watch`, `fridica watch THREAD_ID --check` |
 | Search archived threads | `fridica archive search "test failures"` |
 
@@ -490,7 +491,11 @@ Credential management, installation, migrations and daemon startup stay in the C
 
 Fridica stores messages, thread state, jobs and outgoing posts in SQLite. It records incoming Slack events before acknowledging them and commits each thread turn's effects together. After a restart, catch-up recovers missed messages and interrupted jobs are reported to their threads. Set `[limits].auto_resume = true` to rerun interrupted jobs once.
 
-If delivery to Slack is uncertain, the post becomes `ambiguous`. Check the Slack thread before using `fridica outbox ID` to retry. Finished, quiet threads move to weekly archives beside the database after `state.archive_after_days` (default 7). A new message in an archived thread restores its history.
+If delivery to Slack is uncertain, the post becomes `ambiguous`. Check the Slack thread before using `fridica outbox ID` to retry.
+
+If a job has ended and its progress notice is obsolete, the owner can acknowledge the exact attempt shown in `fridica outbox`. This records a reason, prevents retries and removes the notice from the action list. The original delivery stays `ambiguous` in thread history, marked `acknowledged`. The status field `acknowledged_progress` counts these separately from `problem_posts`. Replies, files, approvals and notices with blocked dependents remain actionable.
+
+Finished, quiet threads move to weekly archives beside the database after `state.archive_after_days` (default 7). A new message in an archived thread restores its history.
 
 A parent rate limit pauses model calls across the daemon’s threads until the provider’s reset time, or for ten minutes when the backend supplies none. Slack intake continues and pending work survives restart. A single call probes the quota when the deadline passes. Daemons with separate databases that share a backend login can set `state.parent_quota_dir` to the same private directory on a filesystem that supports file locking. Each backend has its own cooldown there. By default the cooldown is stored beside the state database.
 

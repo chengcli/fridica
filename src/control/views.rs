@@ -1,7 +1,8 @@
 //! One unit of work per response. Views never carry blobs or private replay data.
+use super::outbox;
 use crate::{config::Config, slack::names::Names};
 use anyhow::{bail, Result};
-use fridica_core::store::Unit;
+use fridica_core::store::{PostView, Unit};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -106,6 +107,16 @@ fn workers(mut values: Vec<Value>, processes: &BTreeMap<String, String>) -> Vec<
     }
     values
 }
+fn post_history(u: &mut dyn Unit, posts: Vec<PostView>) -> Result<Vec<Value>> {
+    let receipts = outbox::receipts(u, &posts)?;
+    let mut history = rows(posts)?;
+    for post in &mut history {
+        if post["id"].as_i64().is_some_and(|id| receipts.contains(&id)) {
+            post["acknowledged"] = json!(true);
+        }
+    }
+    Ok(history)
+}
 /// The values of a comma-separated filter; none means everything.
 fn filter(values: Option<&str>, default: &str) -> Vec<String> {
     values
@@ -132,6 +143,7 @@ pub fn get(
     let mut values = match parts.as_slice() {
         ["status"] => {
             let status = u.status()?;
+            let acknowledged = outbox::acknowledged_ids(u, status.problem_posts)?.len() as i64;
             let runtime = status
                 .runtime
                 .unwrap_or(fridica_core::store::RuntimeStatus {
@@ -149,7 +161,8 @@ pub fn get(
                 "pending_approvals":status.pending_approvals,
                 "running_jobs":status.running_jobs,
                 "queued_jobs":status.queued_jobs,
-                "problem_posts":status.problem_posts,
+                "problem_posts":status.problem_posts - acknowledged,
+                "acknowledged_progress":acknowledged,
                 "config":{"path":config.path,"fingerprint":config.fingerprint}
             })));
         }
@@ -181,7 +194,17 @@ pub fn get(
             if states.is_empty() {
                 return Ok(Some(json!([])));
             }
-            rows(u.posts(&states, limit)?)?
+            if query.contains_key("state") {
+                let posts = u.posts(&states, limit)?;
+                post_history(u, posts)?
+            } else {
+                let problems = u.status()?.problem_posts;
+                let acknowledged = outbox::acknowledged_ids(u, problems)?;
+                let mut posts = u.posts(&states, limit.saturating_add(acknowledged.len()))?;
+                posts.retain(|p| !acknowledged.contains(&p.id));
+                posts.truncate(limit);
+                rows(posts)?
+            }
         }
         ["activity"] => rows(u.activity(limit)?)?,
         ["obligations"] => rows(u.obligations(limit)?)?,
@@ -233,7 +256,8 @@ fn thread(
     }
     let workers = workers(rows(u.thread_workers(id)?)?, processes);
     let jobs = jobs(rows(u.thread_jobs(id)?)?);
-    let outbox = rows(u.thread_posts(id)?)?;
+    let posts = u.thread_posts(id)?;
+    let outbox = post_history(u, posts)?;
     Ok(Some(
         json!({"session":session,"messages":messages,"workers":workers,
         "jobs":jobs,"outbox":outbox,"instructions":instructions,"notes":notes,"memory":memory,"worker_controls":u.recent_worker_controls(id)?}),

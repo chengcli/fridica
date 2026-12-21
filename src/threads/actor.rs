@@ -709,7 +709,7 @@ impl<P: Parent> Actor<P> {
             let parsed: Result<AssignedDecision> = (|| {
                 let mut data = raw.clone();
                 let assignments = deliverables::take_assignments(&mut data, &request.session)?;
-                let mut d = validate(&data, request, now)?;
+                let mut d = validate(&data, request, now, &assignments)?;
                 if let Err(question) = super::overleaf::check(&mut d, request) {
                     return Ok((
                         super::overleaf::clarify(question, request, &self.owner),
@@ -1009,10 +1009,15 @@ pub(super) fn hold_clears(request: &ParentRequest, decision: &Decision) -> bool 
             .is_some_and(|r| matches!(r.status, ReplyStatus::Blocked))
 }
 
-fn validate(raw: &Value, request: &ParentRequest, now: f64) -> Result<Decision> {
+fn validate(
+    raw: &Value,
+    request: &ParentRequest,
+    now: f64,
+    assignments: &[Vec<Assignment>],
+) -> Result<Decision> {
     let mut decision: Decision =
         serde_json::from_value(raw.clone()).context("invalid parent response schema")?;
-    super::effects::validate(&mut decision)?;
+    super::effects::validate(&mut decision, assignments)?;
     if let Some(reply) = &mut decision.reply {
         reply.text = reply
             .text
