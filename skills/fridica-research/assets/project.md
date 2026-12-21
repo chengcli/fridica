@@ -11,6 +11,7 @@ Copy this file once per project. Replace bracketed fields, remove unused options
 | Decisive counterexample | [observation that would narrow or refute the claim] |
 | Baseline and controls | [comparison, constant inputs and expected negative control] |
 | Evidence | [datasets, versions, commands, experiment budget and authorized systems] |
+| Lessons from live fixes | [discussion destination, permitted evidence, adjacent fields to search and who will challenge each proposed contribution] |
 | Owner draft | [path or link, revision and opening argument] |
 | Target and dates | [venue or deliverable, checkpoints, stop date and timezone] |
 

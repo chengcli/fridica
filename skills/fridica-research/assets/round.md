@@ -12,6 +12,14 @@
 
 **Independent search** — [queries, sources inspected, contrary evidence, inaccessible sources and what may remain novel]
 
+### Lessons from live fixes
+
+Use one row per distinct lesson, including surprises outside the current claims. Reuse the row and passage for a recurring failure. Keep operational identifiers private.
+
+| Incident and intervention | Possible novelty | Closest precedent and assumptions | Decisive comparison | Discussion and status |
+|---|---|---|---|---|
+| [minimal failure, evidence and role of human input] | [new failure, mechanism or combination to investigate] | [source, locator, overlap or unresolved search] | [baseline, same inputs, result that defeats the idea] | [section, verified revision or pending draft, blocker and next owner] |
+
 **Experiment** — [inputs, environment, controls, predicted result, observed result, uncertainty, failures and artifact links]
 
 **Open question for the owner** — [specific question, evidence, recommendation and what can continue meanwhile]

@@ -91,7 +91,7 @@ The audit groups reservations from actor commits and external delegations, inclu
 
 ### The audit can miss work that never started
 
-An instruction can leave the inbox with state `done` after the parent and its one repair both fail validation. In the first research round a deliverable description exceeded its length limit and the repair exceeded a separate memory limit. No job followed. The [parent actor](../src/threads/actor.rs) deliberately blocks invalid effects. This is consistent with a perfect match between recorded worker calls and reservations. A daily monitor must also start from the requested work and check for a blocked decision, admission, evidence of execution and a verified result.
+An instruction can leave the inbox with state `done` after the parent and its one repair both fail validation. In the first research round a deliverable description exceeded its length limit and the repair exceeded a separate memory limit. No job followed. The [parent actor](../src/threads/actor.rs) deliberately blocks invalid effects. This is consistent with a perfect match between recorded worker calls and reservations. Each monitoring round must also start from the requested work and check for a blocked decision, admission, evidence of execution and a verified result.
 
 Run the following aggregate against a read-only snapshot with a bound thread and time interval. Count distinct inputs because one input can produce multiple calls. Investigate a blocked instruction before retrying it. Some instructions need a reply only, and a later instruction may already have resolved the work.
 
@@ -106,7 +106,22 @@ WHERE i.kind = 'owner_instruction' AND i.state = 'done'
 
 The [invalid-repair regression](../tests/parent_compatibility.rs) checks that invalid actions produce no effects and that both validation errors and the blocked status survive. A useful next experiment is a durable review signal for an unserved instruction, independent of the advisory memory update. Never bypass the failed validation or retry an uncertain external effect automatically.
 
+### Turn a live fix into a comparison
+
+For each distinct lesson, reconstruct a small example with synthetic inputs. Identify a failure that an existing check might miss and give the simplest competing implementation the same information. If adding one observation solves the problem for both, credit the observation. Measure any claimed benefit of generating checks separately.
+
+| Proposed experiment | Keep fixed | Vary | Compare against |
+|---|---|---|---|
+| Service before dispatch | No worker calls | Reply-only request, required dispatch rejected, later correction for the same or another request | A request–response monitor keyed by authenticated request ID |
+| Preparation under an approval hold | Final decision and available evidence | Which preparatory actions are authorized, with and without an operator hint | Always waiting, measuring useful work and unauthorized actions separately |
+| Notification after handover | Sender, channel and current assignments | Pre-rendered role reference, current reference or a nominee in a conflicting role | Rendering from validated state at dispatch plus a separation-of-duty check |
+| Retirement and recovery | The same thread completion, delivery timeout and restart points | Which duty has evidence, which attempt an owner acknowledges and whether a late receipt arrives | Per-duty closure and a durable retry guard keyed by attempt |
+
+The [validator tests](../tests/parent_compatibility.rs) cover simultaneous field violations and the [outbox tests](../tests/runtime_flow.rs) cover a superseded notice. The comparisons in the table remain proposals. A successful restart or an empty queue cannot establish their outcomes.
+
 ## Research rounds and exit criteria
+
+Use the [research round record](../skills/fridica-research/assets/round.md) to link each lesson to the closest prior work, a possible contribution, the result that would rule it out, and the discussion passage where readers can assess it. Keep private records and manuscript drafts in their designated locations.
 
 Keep a private dated record of revision, evidence window, assumptions, open objections, manuscript hashes and processed discussion timestamps. Reproduce a failure on temporary fixtures before revising the design. Review the literature challenge with the paper lead and compare the [independent replication plan](transaction-replication.md) against the same proof obligations. Reuse a single writer for the modular manuscript, check live versions and preserve pending reviews. A fresh experiment may warrant one quiescent restart of the installed binary. Check configuration, identity, inbox, jobs, approvals, outbox and due work first, then compare obligations and connectivity after recovery. A restart never tests unpublished source changes by itself.
 

@@ -1,6 +1,6 @@
 ---
 name: fridica-research
-description: Set up or run a Fridica research project with an owner drafting the work, a writer integrating evidence into a manuscript, and an independent devil's advocate challenging scope, correctness and novelty. Use for project setup, a research round, critical literature review tied to a draft, or recurring research coordination through Fridica.
+description: Set up or run a Fridica research project with an owner, writer and independent critic. Use for research rounds, manuscript and literature review, turning lessons from live fixes into testable novelty questions, or recurring research coordination through Fridica.
 ---
 
 # Fridica Research
@@ -32,7 +32,15 @@ Keep the critic independent of the writer's assessment. A project can assign the
 3. **Write and challenge in parallel.** Give the writer and critic the same revision, evidence and scope. The writer identifies missing measurements, checks primary references and prepares the manuscript. The critic first records an independent reading, then compares it with the intended claim. Keep revisable editorial choices separate from decisions reserved to the owner.
 4. **Test the disagreement.** For each serious objection, reproduce the failure or compare alternatives under the same inputs. Record versions, controls, expected and observed outcomes, limits and missing evidence. A failed test or inaccessible source remains visible. A passing example cannot establish a universal claim.
 5. **Decide and revise.** Return specific questions to the owner with evidence, alternatives and a recommendation. Record the owner's decision to retain, narrow, test or withdraw each disputed claim. The writer incorporates decisions and links the changed passages. The critic checks whether each revised claim survives. Carry unresolved objections forward explicitly.
-6. **Verify and communicate.** Check figure and table values against source data, references against primary sources, and claims against the current revision. Follow the project's authorized delivery policy for Git, manuscript, issue tracker and discussion. Verify each result. Report changes, evidence, unresolved questions and the next responsible person.
+6. **Discuss lessons from live fixes.** Apply the procedure below to each new lesson, including problems outside the original hypothesis. Revisit unresolved lessons from earlier rounds.
+7. **Verify and communicate.** Check figure and table values against source data, references against primary sources, and claims against the current revision. Follow the project's authorized delivery policy for Git, manuscript, issue tracker and discussion. Verify each result. Report changes, evidence, unresolved questions and the next responsible person.
+
+### From a live fix to a research question
+
+- **Owner.** Describe the smallest execution that exposes the problem. State what the observer saw, what it missed, what a person supplied and which guarantee is at stake. Ask whether the failure, the check or their combination with existing mechanisms might be new. Give a comparison that would defeat that interpretation.
+- **Independent critic.** Search by mechanism and failure pattern across neighboring fields, including earlier names for the same problem. Try to explain the example with the strongest prior method under the same observations and assumptions. Cite a primary source and locator. Record searches and gaps privately. An unsuccessful search leaves novelty open.
+- **Writer.** Give each lesson a place in the discussion. Explain the problem, closest precedent, possible difference, and a test or limitation in reader-facing language. Group related incidents and update an existing passage when possible. Preserve negative findings as scope limits. Distinguish observations, proposed mechanisms and controlled results. Remove private details.
+- **Verify.** Link each lesson in the [round record](assets/round.md) to the passage and verified revision. If editing is blocked, retain a draft and the precise blocker. On the next pass, check the live version before applying it. A fix, tracker entry or channel post alone leaves the manuscript work open.
 
 ### What a useful review contains
 
