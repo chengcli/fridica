@@ -48,6 +48,8 @@ A **match** means at least one compatible finite execution under these assumptio
 
 [validate.py](../validate.py) changes one Rust expression in a temporary copy. Both variants preserve the active-target checks. The protected TLA+ actions remain unchanged. Mismatches count only at Finish with an identical preceding history, one newly committed report and an incorrectly retired watch.
 
+The checkout and temporary trees share a Cargo dependency cache. Each build sets `FRIDICA_BUILD_ID` from the watch source digest, a compilation input tracked by [build.rs](../../../build.rs). This prevents a second run from reusing the last mutant when the original source files have older timestamps. After the mutations, the driver recompiles the original and requires both watch schedules to match their initial captures exactly. The report records this check as `original_recaptured`. These repeated captures add no new schedules.
+
 | Rust change | Original stale-poll assertion | Late reply | Overlap |
 | --- | --- | --- | --- |
 | Skip the exact claim check | Detects | Detects | Detects |
