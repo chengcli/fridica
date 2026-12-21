@@ -1,6 +1,6 @@
-//! Service scheduling over durable queues. Socket intake, history reads, runtime
-//! passes and heartbeat writes progress independently; notifications only hasten
-//! catch-up, and periodic scans recover coalesced notifications.
+//! Service scheduling over durable queues. Socket intake, history reads,
+//! planning, delivery, worker scheduling and heartbeats progress independently.
+//! Notifications hasten catch-up, and periodic scans recover coalesced events.
 use super::runtime::Runtime;
 use crate::{
     core::{
@@ -272,11 +272,10 @@ impl<P: Parent + 'static, D: Delivery + 'static, H: History + 'static, C: Connec
     }
     async fn work_loop(&self) -> Result<(), Failure> {
         connected(&mut self.connection.subscribe()).await?;
-        loop {
-            self.runtime.pass().await.map_err(|_| Failure::Runtime)?;
-            // Delay after completion, not a burst of ticks after a slow parent.
-            tokio::time::sleep(self.options.pass_interval).await;
-        }
+        self.runtime
+            .run_queues(self.options.pass_interval)
+            .await
+            .map_err(|_| Failure::Runtime)
     }
     async fn history_loop(&self, started: f64) -> Result<(), Failure> {
         let mut status = self.connection.subscribe();

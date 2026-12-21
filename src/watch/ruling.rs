@@ -1,6 +1,6 @@
 //! Detect a request for a suggestion or a reply. The parent verifies Jira
 //! evidence before acting. Never put arbitrary comment text in an ask or log.
-use super::{NewAsk, Target};
+use super::{Issue, NewAsk, Target};
 use crate::config::jira::Rulings;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -25,6 +25,13 @@ pub struct Decision {
     pub reply: Option<u64>,
     pub proposal_hash: String,
     pub reply_hash: String,
+    /// Starts at one, advances only on a confirmed Done -> open transition.
+    pub open_generation: u64,
+    /// Keep the assignment basis, never the person's name or account ID.
+    pub assignee_hash: Option<String>,
+    /// Older recommendations stay invalid across incomplete reads or a vacancy.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review_through: Option<u64>,
 }
 
 fn digest(value: &Value) -> String {
@@ -66,12 +73,16 @@ pub fn inspect(row: &Value, ids: Option<&Rulings>, project: &str) -> Option<Deci
         reply: None,
         proposal_hash: String::new(),
         reply_hash: String::new(),
+        open_generation: 1,
+        assignee_hash: None,
+        review_through: None,
     };
     let assignee = &fields["assignee"];
     let Some(pi) = name(assignee) else {
         result.action = Action::Unassigned;
         return Some(result);
     };
+    result.assignee_hash = Some(digest(&json!([pi, account(assignee)])));
     // Full search can still shorten the history or an individual comment.
     // Route an incomplete history to a paginated read, never infer consent.
     if page["total"].as_u64() != Some(comments.len() as u64)
@@ -152,6 +163,66 @@ pub fn inspect(row: &Value, ids: Option<&Rulings>, project: &str) -> Option<Deci
     Some(result)
 }
 
+/// Use the same decision in the read-only preview, replay event and due ask.
+pub fn reconcile(state: &Value, target: &Target, decisions: &mut [Decision]) {
+    if state["sprint"] != target.url {
+        return;
+    }
+    for decision in decisions {
+        if let Some(prior) = state["rulings"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|r| r["key"] == decision.key))
+        {
+            apply_checkpoint(prior, decision);
+        }
+    }
+}
+
+fn apply_checkpoint(prior: &Value, current: &mut Decision) {
+    let reopened = prior["closed"] == true;
+    current.open_generation = prior["open_generation"]
+        .as_u64()
+        .unwrap_or(1)
+        .saturating_add(u64::from(reopened));
+    let reassigned = prior["assignee_hash"]
+        .as_str()
+        .is_some_and(|pi| Some(pi) != current.assignee_hash.as_deref());
+    let proposal = prior["proposal"].as_u64();
+    let same = proposal == current.proposal;
+    let edited = same
+        && (prior["proposal_hash"]
+            .as_str()
+            .is_some_and(|h| h != current.proposal_hash)
+            || !prior["reply"].is_null()
+                && (prior["reply"].as_u64() != current.reply
+                    || prior["reply_hash"] != current.reply_hash));
+    // An old vote cannot authorize work after reopening or reassignment.
+    // A replacement must be a new comment. Remember the old ID even if a
+    // subsequent read omits the proposal (e.g. while the PI seat is vacant).
+    let mut blocked = prior["review_through"].as_u64();
+    // The first read after reopening may itself lack a readable history.
+    // Treat the first visible proposal as the baseline in that case.
+    let unknown_history = current.open_generation > 1
+        && blocked.is_none()
+        && proposal.is_none()
+        && prior["reply"].is_null()
+        && matches!(prior["action"].as_str(), Some("unassigned" | "review"));
+    let changed_basis = reopened || reassigned || unknown_history;
+    if changed_basis || edited || proposal > current.proposal {
+        blocked = blocked.max(proposal).max(current.proposal);
+    }
+    current.review_through = blocked.filter(|&id| current.proposal <= Some(id));
+    if current.action != Action::Unassigned
+        && (current.review_through.is_some()
+            || same && prior["action"] == "review"
+            || edited
+            || changed_basis && current.action != Action::Suggest)
+    {
+        current.action = Action::Review;
+    }
+}
+
+/// A comment-only read makes no claims about closure.
 pub fn enqueue(
     session: &str,
     target: &Target,
@@ -159,31 +230,45 @@ pub fn enqueue(
     decisions: &[Decision],
     now: f64,
 ) -> (Value, Vec<NewAsk>) {
+    enqueue_with_sprint(session, target, previous, decisions, &[], now)
+}
+
+/// Only positive Done evidence from the complete sprint can close a ruling.
+/// Missing keys in either search leave the previous checkpoint intact.
+pub fn enqueue_with_sprint(
+    session: &str,
+    target: &Target,
+    previous: &Value,
+    decisions: &[Decision],
+    issues: &[Issue],
+    now: f64,
+) -> (Value, Vec<NewAsk>) {
     let mut seen = previous["rulings"].as_array().cloned().unwrap_or_default();
+    for issue in issues.iter().filter(|issue| !issue.open()) {
+        if let Some(prior) = seen.iter_mut().find(|r| r["key"] == issue.key) {
+            prior["closed"] = json!(true);
+        } else if issue.ruling {
+            seen.push(json!({"key":issue.key, "closed":true, "open_generation":1}));
+        }
+    }
     let mut asks = Vec::new();
     for decision in decisions {
         let mut current = decision.clone();
         let old = seen.iter().position(|r| r["key"] == decision.key);
         if let Some(index) = old {
-            let prior = &seen[index];
-            // A new proposal must be a *new* comment. Once an edit,
-            // deletion or ambiguity needs review, keep that requirement
-            // across polls until a new proposal is posted.
-            let same = prior["proposal"] == json!(current.proposal);
-            if current.action != Action::Unassigned
-                && (prior["proposal"].as_u64() > current.proposal
-                    || (same
-                        && (prior["action"] == "review"
-                            || prior["proposal_hash"] != current.proposal_hash
-                            || !prior["reply"].is_null() && prior != &json!(current))))
-            {
-                current.action = Action::Review;
+            let prior = &mut seen[index];
+            apply_checkpoint(prior, &mut current);
+            // Upgrade pre-generation snapshots without waking on a schema
+            // change alone. A confirmed closure still differs from a live row.
+            if prior["open_generation"].is_null() {
+                prior["open_generation"] = json!(1);
+                prior["assignee_hash"] = json!(current.assignee_hash);
             }
             let snapshot = json!(current);
-            if prior == &snapshot {
+            if *prior == snapshot {
                 continue;
             }
-            seen[index] = snapshot;
+            *prior = snapshot;
         } else {
             seen.push(json!(current));
         }
@@ -194,7 +279,12 @@ pub fn enqueue(
         source["kind"] = json!("jira_ruling");
         source["url"] = json!(format!("{}/browse/{}", target.site, current.key));
         asks.push(NewAsk {
-            id: format!("ruling:{session}:{}:{}", current.key, (now * 1000.) as i64),
+            id: format!(
+                "ruling:{session}:{}:{}:{}",
+                current.key,
+                current.open_generation,
+                (now * 1000.) as i64
+            ),
             summary: format!(
                 "Jira PI decision {}: {:?}. Verify the current proposal and approval requirements.",
                 current.key, current.action
@@ -205,3 +295,6 @@ pub fn enqueue(
     }
     (Value::Array(seen), asks)
 }
+
+#[cfg(test)]
+mod tests;

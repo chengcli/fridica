@@ -237,6 +237,10 @@ async fn a_used_v7_database_upgrades_and_rolls_back_cleanly() {
     used_database_upgrades_and_rolls_back(7).await;
 }
 #[tokio::test]
+async fn a_used_v13_database_upgrades_and_rolls_back_cleanly() {
+    used_database_upgrades_and_rolls_back(13).await;
+}
+#[tokio::test]
 async fn a_used_v8_database_upgrades_and_rolls_back_cleanly() {
     used_database_upgrades_and_rolls_back(8).await;
 }

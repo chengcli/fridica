@@ -702,6 +702,69 @@ async fn startup_waits_for_authentication_then_drives_intake_and_delivery() {
     assert_eq!(h.scalar("SELECT count(*) FROM runtime WHERE slack_status='stopped' AND control_socket='' AND observe_only=0").await,1);
 }
 #[tokio::test]
+async fn blocked_parent_allows_delivery_and_worker_start_in_another_thread() {
+    use fridica::{core::store::Store as _, threads::external};
+
+    const OTHER: &str = "TTEAM:CROOM:9999.2";
+    let mut h = Harness::new(false, options()).await;
+    let runtime = h.service.as_ref().unwrap().runtime();
+    h.store
+        .transact(|u| u.open_thread(OTHER, "TTEAM", "CROOM", "9999.2", 10000.))
+        .await
+        .unwrap();
+    h.parent.block.store(true, Ordering::SeqCst);
+    let (stop, task) = h.start();
+    h.intake("9999.1").await;
+    h.connect();
+    wait_for(|| h.parent.active.load(Ordering::SeqCst)).await;
+
+    // Both requests arrive after the parent started. A single dispatch at
+    // the start of its pass would miss them.
+    runtime
+        .external_post(
+            external::Target::Thread(OTHER.into()),
+            external::PostRequest {
+                kind: "report".into(),
+                text: "Ready for review".into(),
+                details: String::new(),
+                status: "complete".into(),
+                client_id: Some("external-review".into()),
+            },
+            Authority::Owner,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    runtime
+        .delegate(
+            OTHER.into(),
+            external::DelegateRequest {
+                role: "general".into(),
+                brief: "Run checks".into(),
+                context: Default::default(),
+                worker_id: String::new(),
+                ephemeral: false,
+                backend: "codex".into(),
+                deliverable: String::new(),
+                tags: vec![],
+            },
+            Authority::Owner,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    h.until("SELECT count(*) FROM outbox WHERE state='sent'", 1)
+        .await;
+    wait_for(|| h.workers.active.load(Ordering::SeqCst)).await;
+    assert!(h.parent.active.load(Ordering::SeqCst));
+    assert_eq!(h.parent.calls.load(Ordering::SeqCst), 1);
+    finish(stop, task).await.unwrap();
+    wait_for(|| !h.parent.active.load(Ordering::SeqCst)).await;
+    assert_eq!(h.sink.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.workers.created.load(Ordering::SeqCst), 1);
+    assert!(!h.workers.active.load(Ordering::SeqCst));
+}
+#[tokio::test]
 async fn blocked_history_does_not_block_intake_parent_or_heartbeat_and_stop_cancels_it() {
     let mut h = Harness::new(false, options()).await;
     h.pages.block.store(true, Ordering::SeqCst);
@@ -909,6 +972,26 @@ async fn aborting_the_run_future_still_finishes_coordinator_cleanup() {
             .await,
         1
     );
+}
+#[tokio::test]
+async fn blocked_delivery_allows_another_parent_to_delegate() {
+    let mut h = Harness::new(false, options()).await;
+    h.sink.block.store(true, Ordering::SeqCst);
+    let (stop, task) = h.start();
+    h.connect();
+    h.intake("9999.1").await;
+    wait_for(|| h.sink.active.load(Ordering::SeqCst)).await;
+
+    *h.parent.response.lock().unwrap() =
+        json!({"delegations":[{"brief":"Run checks","machine":"local","workspace":"project"}]});
+    h.intake("9999.2").await;
+    wait_for(|| h.workers.active.load(Ordering::SeqCst)).await;
+    assert!(h.sink.active.load(Ordering::SeqCst));
+    assert_eq!(h.sink.calls.load(Ordering::SeqCst), 1);
+    assert_eq!(h.parent.calls.load(Ordering::SeqCst), 2);
+    finish(stop, task).await.unwrap();
+    assert!(!h.sink.active.load(Ordering::SeqCst));
+    assert!(!h.workers.active.load(Ordering::SeqCst));
 }
 #[tokio::test]
 async fn cancellation_during_delivery_preserves_ambiguity_for_restart() {

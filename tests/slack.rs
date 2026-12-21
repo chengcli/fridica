@@ -28,6 +28,7 @@ fn envelope(payload: Value) -> Vec<u8> {
 struct Harness {
     _dir: tempfile::TempDir,
     store: Store,
+    config: Arc<Config>,
     receiver: Receiver,
     clock: Arc<ReplayClock>,
 }
@@ -68,13 +69,14 @@ path="{}"
         let clock = Arc::new(ReplayClock::new(2_000_000_000.));
         let receiver = Receiver::new(
             Arc::new(store.clone()),
-            config,
+            config.clone(),
             clock.clone(),
             Arc::new(SequenceIds::default()),
         );
         Self {
             _dir: dir,
             store,
+            config,
             receiver,
             clock,
         }
@@ -83,6 +85,25 @@ path="{}"
         let sql = format!("SELECT COUNT(*) FROM {table}");
         self.store
             .call(move |c| Ok(c.query_row(&sql, [], |r| r.get(0))?))
+            .await
+            .unwrap()
+    }
+    async fn gaps(&self) -> Value {
+        use fridica::core::store::Store as _;
+        let config = self.config.clone();
+        self.store
+            .transact(move |u| {
+                let status = fridica::control::views::get(
+                    u,
+                    &config,
+                    &["status".into()],
+                    &Default::default(),
+                    &Default::default(),
+                    false,
+                )?
+                .unwrap();
+                Ok(status["slack_catchup_gaps"].clone())
+            })
             .await
             .unwrap()
     }
@@ -533,13 +554,13 @@ async fn catchup_watermark_and_intake_commit_together() {
     let h = Harness::new().await;
     let fake = Arc::new(FakeHistory::default());
     let response = json!({"ok":true,"messages":[{"user":"UALICE","text":"<@UOWNER> help","ts":"1999999999.1"}]});
-    fake.responses
-        .lock()
-        .unwrap()
-        .push_back(Ok(response.clone()));
+    let mut truncated = response.clone();
+    truncated["has_more"] = json!(true);
+    fake.responses.lock().unwrap().push_back(Ok(truncated));
     let service = Catchup::new(h.receiver.clone(), fake.clone(), Duration::from_secs(1)).unwrap();
     h.store.call(|c|{c.execute_batch("CREATE TRIGGER fail_mark BEFORE INSERT ON channel_watermarks BEGIN SELECT RAISE(ABORT,'test'); END")?;Ok(())}).await.unwrap();
     assert!(service.run(3600., None).await.is_err());
+    assert_eq!(h.gaps().await, json!({}));
     for table in [
         "messages",
         "thread_inbox",
@@ -570,6 +591,68 @@ async fn catchup_watermark_and_intake_commit_together() {
         .await
         .unwrap();
     assert_eq!(mark, 2_000_000_000.);
+}
+
+#[tokio::test]
+async fn a_gap_survives_watermark_advance_until_a_full_overlapping_read() {
+    let h = Harness::new().await;
+    let fake = Arc::new(FakeHistory::default());
+    let partial = json!({"ok":true,"messages":[],"has_more":true});
+    let complete = json!({"ok":true,"messages":[]});
+    let missing = json!({"user":"UALICE","text":"<@UOWNER> help","ts":"1999996500.0"});
+    fake.responses.lock().unwrap().extend([
+        Ok(partial.clone()),
+        Ok(partial),
+        Ok(complete),
+        Ok(json!({"ok":true,"messages":[{}]})),
+        Ok(json!({"ok":true,"messages":[missing]})),
+    ]);
+    let service = Catchup::new(h.receiver.clone(), fake.clone(), Duration::from_secs(1)).unwrap();
+    service.run(3600., None).await.unwrap();
+    h.clock.set(2_000_000_060.);
+    service.run(3600., None).await.unwrap();
+    let gaps = h.gaps().await;
+    assert_eq!(
+        gaps["CROOM"]["history"],
+        json!({"since":1999996400.,"reason":"truncated"})
+    );
+    // A new service reads the durable marker. The recent window cannot
+    // certify an older range, nor can an unreadable row in a wider read.
+    let service = Catchup::new(h.receiver.clone(), fake.clone(), Duration::from_secs(1)).unwrap();
+    h.clock.set(2_000_000_120.);
+    service.run(900., None).await.unwrap();
+    assert_eq!(h.gaps().await, gaps);
+    assert_eq!(
+        service.run(7200., None).await.unwrap().incomplete_channels,
+        ["CROOM"]
+    );
+    assert!(h.gaps().await["CROOM"]["history"].is_object());
+    assert_eq!(service.run(7200., None).await.unwrap().added, 1);
+    assert_eq!(h.gaps().await, json!({}));
+    assert_eq!(fake.calls.lock().unwrap().len(), 5);
+}
+
+#[tokio::test]
+async fn a_long_outage_reports_the_gap_without_reading_past_the_window_limit() {
+    use fridica::slack::catchup::MAX_WINDOW;
+    let h = Harness::new().await;
+    let fake = Arc::new(FakeHistory::default());
+    let empty = json!({"ok":true,"messages":[]});
+    fake.responses
+        .lock()
+        .unwrap()
+        .extend([Ok(empty.clone()), Ok(empty)]);
+    let service = Catchup::new(h.receiver.clone(), fake.clone(), Duration::from_secs(1)).unwrap();
+    service.run(3600., None).await.unwrap();
+    h.clock.set(2_000_000_100. + MAX_WINDOW);
+    service.run(3600., None).await.unwrap();
+    assert_eq!(
+        h.gaps().await["CROOM"]["history"],
+        json!({
+            "since":2_000_000_000., "reason":"outside_window"
+        })
+    );
+    assert_eq!(fake.calls.lock().unwrap()[1].oldest, "2000000100.000000");
 }
 
 #[tokio::test]
@@ -715,6 +798,33 @@ async fn concurrent_pass_cannot_overwrite_another_watermark() {
 }
 
 #[tokio::test]
+async fn a_stale_pass_cannot_clear_a_gap_when_the_mark_stays_pinned() {
+    let h = Harness::new().await;
+    let fake = Arc::new(FakeHistory::default());
+    fake.responses.lock().unwrap().extend([
+        Ok(json!({"ok":true,"messages":[]})),
+        Ok(json!({"ok":true,"messages":[],"has_more":true})),
+    ]);
+    let fast = Catchup::new(h.receiver.clone(), fake, Duration::from_secs(1)).unwrap();
+    fast.run(3600., None).await.unwrap();
+    let held = Arc::new(HeldHistory {
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let slow = Catchup::new(h.receiver.clone(), held.clone(), Duration::from_secs(10)).unwrap();
+    let task = tokio::spawn(async move { slow.run(3600., None).await });
+    tokio::time::timeout(Duration::from_secs(2), held.entered.notified())
+        .await
+        .unwrap();
+    h.clock.set(2_000_000_100.);
+    fast.run(3600., None).await.unwrap();
+    held.release.notify_one();
+    assert!(task.await.unwrap().is_err());
+    assert_eq!(h.gaps().await["CROOM"]["history"]["reason"], "truncated");
+    assert_eq!(h.count("messages").await, 0);
+}
+
+#[tokio::test]
 async fn unsupported_caught_up_mentions_are_visible_without_repeating_health_events() {
     let h = Harness::new().await;
     let fake = Arc::new(FakeHistory::default());
@@ -792,6 +902,12 @@ async fn a_deleted_thread_root_is_skipped_and_the_watermark_still_advances() {
     };
     let rows = skipped().await;
     assert_eq!(rows.len(), 1);
+    let unresolved = h.gaps().await;
+    assert_eq!(unresolved["CROOM"]["tracked_roots"], 1);
+    assert_eq!(
+        unresolved["CROOM"]["root_sample"]["995.1"]["reason"],
+        "refused"
+    );
     let row: Value = serde_json::from_str(&rows[0]).unwrap();
     assert_eq!(
         (row["root"].as_str(), row["code"].as_str()),
@@ -827,6 +943,14 @@ async fn a_deleted_thread_root_is_skipped_and_the_watermark_still_advances() {
         .await
         .unwrap();
     assert_eq!(mark, 1300.);
+    assert_eq!(h.gaps().await, unresolved);
+    h.clock.set(1700.);
+    let mut restored = pass();
+    restored[2] = replies("995.1", "996.1");
+    *fake.responses.lock().unwrap() = restored.into();
+    // The normal recent window still covers this whole thread.
+    assert_eq!(service.run(900., None).await.unwrap().added, 1);
+    assert_eq!(h.gaps().await, json!({}));
 }
 
 /// The owner's root post gets one charter turn, due once the owner's own

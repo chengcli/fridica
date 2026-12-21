@@ -20,6 +20,12 @@ pub struct Settings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Watch {
+    /// Compare condition-set decisions locally without emitting extra asks.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shadow: bool,
+    /// Exact owner-started sessions that opt into Slack board updates.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub board_threads: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rulings: Option<Rulings>,
     pub enabled: bool,
@@ -51,6 +57,8 @@ pub struct Rulings {
 impl Default for Watch {
     fn default() -> Self {
         Self {
+            shadow: false,
+            board_threads: vec![],
             rulings: None,
             enabled: true,
             interval_minutes: 30,

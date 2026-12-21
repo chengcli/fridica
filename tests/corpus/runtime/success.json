@@ -620,6 +620,7 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
+        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
         "health_events": [],
@@ -649,7 +650,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "13"
+            "value": "14"
           },
           {
             "key": "durable_generation",
@@ -793,6 +794,7 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
+        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
         "health_events": [],
@@ -915,7 +917,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "13"
+            "value": "14"
           },
           {
             "key": "durable_generation",
@@ -1839,6 +1841,7 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
+        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
         "health_events": [],
@@ -2002,7 +2005,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "13"
+            "value": "14"
           },
           {
             "key": "durable_generation",
@@ -3319,6 +3322,7 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
+        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
         "health_events": [],
@@ -3482,7 +3486,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "13"
+            "value": "14"
           },
           {
             "key": "durable_generation",
@@ -4799,6 +4803,7 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
+        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
         "health_events": [],
@@ -4962,7 +4967,7 @@
         "meta": [
           {
             "key": "schema_version",
-            "value": "13"
+            "value": "14"
           },
           {
             "key": "durable_generation",
