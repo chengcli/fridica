@@ -18,7 +18,7 @@ jobs:
   coordination:
     name: TLA+ coordination checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,14 +31,25 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - name: Check protocol models and negative controls
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Fetch locked fixture dependencies
+        run: cargo fetch --locked
+      - name: Test trace validation and error handling
+        run: python3 -m unittest discover -s verification/coordination -p test_replay.py
+      - name: Check models, committed Rust traces and negative controls
         run: |
           jar="$RUNNER_TEMP/tla2tools.jar"
           curl --fail --silent --show-error --location --retry 3 \
             https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar \
             --output "$jar"
-          # check.py verifies the pinned SHA-256 before invoking Java.
-          python3 -u verification/coordination/check.py "$jar"
+          # validate.py checks the pinned JAR and runs the original model suite too.
+          python3 -u verification/coordination/validate.py "$jar"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coordination-trace-report
+          path: target/coordination/report.json
+          if-no-files-found: warn
 
   rust:
     name: Rust foundation (${{ matrix.os }})

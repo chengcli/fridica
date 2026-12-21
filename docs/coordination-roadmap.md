@@ -66,7 +66,8 @@ The [bounded model runs](../verification/coordination/README.md#run-the-models) 
 
 | Check | What to run | When |
 | --- | --- | --- |
-| Protocol safety and progress | [WatchWake](../verification/coordination/WatchWake.tla), [Campaign](../verification/coordination/Campaign.tla), [Dispatch](../verification/coordination/Dispatch.tla), [Handover](../verification/coordination/Handover.tla) and negative controls via [check.py](../verification/coordination/check.py) | Add to [CI](../.github/workflows/ci.yml) for protocol changes starting in Stage 0 |
+| Protocol safety and progress | [WatchWake](../verification/coordination/WatchWake.tla), [Campaign](../verification/coordination/Campaign.tla), [Dispatch](../verification/coordination/Dispatch.tla), [Handover](../verification/coordination/Handover.tla) and negative controls via [check.py](../verification/coordination/check.py) | [CI](../.github/workflows/ci.yml) on pushes and PRs to main |
+| Compatibility of observed executions | [Replay committed Rust traces](../verification/coordination/README.md#run-the-coordination-ci-check) with two implementation mutations and a deliberately incomplete capture | Same CI job |
 | Rust behavior | Corrected regressions, [recovery fixtures](v0.4-recovery-verification.md), store conformance and replay of model counterexamples | Each implementation PR |
 | Operational safety | Track stranded obligations, poll coverage, oldest eligible work, stale authorizations and unknown writes | Before expanding a pilot or transferring ownership |
 

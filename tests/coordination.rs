@@ -2,7 +2,7 @@
 //! No Slack, Jira, model or OS credential access.
 use fridica::{
     core::{
-        coordination::campaign::{Command, Dispatch, DispatchAction},
+        coordination::campaign::{Charter, Command, Dispatch, DispatchAction},
         store::Store as _,
     },
     store::Store,
@@ -11,6 +11,11 @@ use fridica::{
     },
 };
 use serde_json::json;
+
+#[path = "support/coordination_trace.rs"]
+mod coordination_trace;
+#[path = "support/pilot_traces.rs"]
+mod pilot_traces;
 
 async fn deliver(
     store: &Store,
@@ -46,14 +51,18 @@ fn command(expected: u64, command: Command) -> Proposal {
     propose(expected, Operation::Campaign { command })
 }
 
-async fn prepare(path: std::path::PathBuf) -> anyhow::Result<Store> {
-    use Command::*;
-    let store = Store::open(path.clone()).await?;
-    let charter = serde_json::from_value(json!({
+fn charter() -> serde_json::Result<Charter> {
+    serde_json::from_value(json!({
         "manager":"first","writer":"root","nominators":["peer"],
         "seats":{"check":{"eligible":["reviewer"],"requires_cuda":true}},
         "head":"h1","ruling":{"issue":"DEMO-1","generation":1,"proposal":"12@v1","assignee":"pi"}
-    }))?;
+    }))
+}
+
+async fn prepare(path: std::path::PathBuf) -> anyhow::Result<Store> {
+    use Command::*;
+    let store = Store::open(path.clone()).await?;
+    let charter = charter()?;
     let create = propose(0, Operation::Establish { charter });
     assert!(deliver(&store, "peer", "b", create.clone()).await.is_err());
     let opened = deliver(&store, "root", "a", create).await?;
@@ -384,4 +393,19 @@ async fn unsent_permits_a_fresh_plan_but_an_interrupted_send_only_permits_readba
     );
     assert_eq!(jira.sent.load(Ordering::SeqCst), 1);
     Ok(())
+}
+
+#[tokio::test]
+async fn trace_campaign() -> anyhow::Result<()> {
+    pilot_traces::campaign().await
+}
+
+#[tokio::test]
+async fn trace_dispatch() -> anyhow::Result<()> {
+    pilot_traces::dispatch().await
+}
+
+#[tokio::test]
+async fn trace_handover() -> anyhow::Result<()> {
+    pilot_traces::handover().await
 }

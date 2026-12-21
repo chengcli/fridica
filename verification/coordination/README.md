@@ -1,6 +1,25 @@
 # Executable checks for the Fridica coordination RFC
 
-Start with the [decision and evidence](../../docs/coordination-rfc.md) and [implementation roadmap](../../docs/coordination-roadmap.md). The Rust regressions exercise the current watcher and actor. The TLA+ models check specific protocol rules over bounded state spaces. Establishing [conformance between Rust and the models](../../docs/coordination-rfc.md#connect-the-specification-to-rust) requires separate work.
+Start with the [decision and evidence](../../docs/coordination-rfc.md) and [implementation roadmap](../../docs/coordination-roadmap.md). The bounded checks explore protocol rules. The [trace check](trace/README.md) asks whether each observed Rust execution has a path through the corresponding model.
+
+## Run the coordination CI check
+
+Use a Git checkout with Python 3.11+, Java 21 and stable Rust. Fetch dependencies and the pinned JAR once.
+
+```sh
+cargo fetch --locked
+curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar -o /tmp/tla2tools.jar
+```
+
+Run this command from the repository root.
+
+```sh
+python3 -u verification/coordination/validate.py /tmp/tla2tools.jar
+```
+
+The [driver](validate.py) verifies the JAR, runs all four models and 13 negative controls, checks the four original Rust regressions, replays eight Rust/SQLite fixtures and tests two Rust mutations and a truncated capture. It uses scripted adapters, temporary databases and offline Cargo builds under `target/coordination/build`. TLC needs its local Java management socket. No daemon or service credentials are needed.
+
+Inspect `target/coordination/report.json` or the **coordination-trace-report** CI artifact for model and implementation revisions, timing, mutation results and the shortest mismatching prefixes. A required run fails if evidence is missing or inconclusive. See the [event schema, projections and limits](trace/README.md) before adding schedules.
 
 ## Run the models
 
@@ -11,7 +30,7 @@ curl -fL https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.j
 python3 verification/coordination/check.py /tmp/tla2tools.jar
 ```
 
-The [CI coordination job](../../.github/workflows/ci.yml) runs the same [checker](check.py). All four baselines must pass. Each of 13 single-guard mutations must violate its **named invariant**. Parse errors, timeouts and unrelated counterexamples fail the job. These counterexamples show why the protocol needs the guard. The table records local results with Java 21, TLC 2.19 and one worker on 20 December 2026.
+The [CI coordination job](../../.github/workflows/ci.yml) includes this [checker](check.py). All four baselines must pass. Each of 13 single-guard mutations must violate its **named invariant**. Parse errors, timeouts and unrelated counterexamples fail the job. These counterexamples show why the protocol needs the guard. The table records local results with Java 21, TLC 2.19 and one worker on 20 December 2026.
 
 | Model | Generated | Distinct | Mutated guard → failed invariant |
 | --- | ---: | ---: | --- |
