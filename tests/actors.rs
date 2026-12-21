@@ -1286,6 +1286,153 @@ async fn legacy_debrief_inbox_is_settled_without_a_parent_call() {
     );
 }
 
+fn overleaf_actor(store: &Store, dir: &tempfile::TempDir, parent: Arc<Script>) -> Actor<Script> {
+    let mut actor = actor(store, parent);
+    let corpus: Value = serde_json::from_str(include_str!("corpus/placement.json")).unwrap();
+    actor.config = Some(Arc::new(
+        fridica::config::loader::parse(
+            corpus["source"].as_str().unwrap(),
+            &dir.path().join("config.toml"),
+            &fridica::config::LoadContext {
+                home: dir.path().into(),
+                uid: 1,
+                runtime_dir: None,
+                protected: vec![],
+            },
+        )
+        .unwrap(),
+    ));
+    actor
+}
+
+#[tokio::test]
+async fn overleaf_peer_requests_ask_the_owner_once_until_manual_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("db")).await.unwrap();
+    let id = "111111111111111111111111";
+    let job = json!({
+        "delegations":[{"brief":format!("Reformat https://www.overleaf.com/project/{id} and push.")}],
+        "reply":{"text":"Starting.","status":"complete"}
+    });
+    let parent = Arc::new(Script::new(vec![
+        job.clone(),
+        job.clone(),
+        json!({"reply":{"text":"The review is due Friday.","status":"complete"}}),
+        job.clone(),
+        job.clone(),
+        job,
+    ]));
+    let actor = overleaf_actor(&store, &dir, parent);
+    let ask = format!("<@UOWNER> edit https://www.overleaf.com/project/{id}");
+    let select = format!("use {id}");
+    for (n, sender, text, generated, posts) in [
+        (1, "UALICE", ask.as_str(), true, "1"),
+        (2, "UBOB", &ask, true, "1"),
+        (3, "UBOB", "<@UOWNER> when is the review due?", false, "2"),
+        (4, "UALICE", &ask, true, "2"),
+        (5, "UOWNER", &select, true, "2"),
+        (6, "UBOB", &ask, true, "2"),
+        (7, "UOWNER", &select, false, "2"),
+        (8, "UALICE", &ask, true, "3"),
+    ] {
+        attention::intake(
+            &store,
+            Message {
+                event_id: format!("e{n}"),
+                workspace: "TTEAM".into(),
+                channel: "CROOM".into(),
+                ts: format!("100.{n}"),
+                thread_ts: Some("100.1".into()),
+                sender: sender.into(),
+                text: text.into(),
+                source: "socket".into(),
+                meta: generated.then(|| json!({"owner":sender,"session":SESSION,"turn":1,"status":"waiting","kind":"reply"})),
+                files: vec![],
+                attachments: vec![],
+            },
+            "UOWNER".into(), 10., 900., format!("o{n}"),
+        ).await.unwrap();
+        let expected = if sender == "UOWNER" {
+            Step::Observed
+        } else {
+            Step::Committed
+        };
+        assert_eq!(
+            actor.step(SESSION.into()).await.unwrap(),
+            expected,
+            "turn {n}"
+        );
+        assert_eq!(
+            scalar(&store, "SELECT CAST(count(*) AS TEXT) FROM outbox").await,
+            posts,
+            "turn {n}"
+        );
+        assert_eq!(
+            scalar(&store, "SELECT CAST(count(*) AS TEXT) FROM jobs").await,
+            if n == 8 { "1" } else { "0" },
+            "turn {n}"
+        );
+    }
+    let first = scalar(&store, "SELECT text FROM outbox ORDER BY id LIMIT 1").await;
+    assert!(
+        first.starts_with("<@UOWNER> ") && first.contains("use PROJECT_ID"),
+        "{first}"
+    );
+    assert!(!first.contains("<@UALICE>"));
+    assert_eq!(
+        scalar(
+            &store,
+            "SELECT text FROM outbox ORDER BY id LIMIT 1 OFFSET 1"
+        )
+        .await,
+        "The review is due Friday."
+    );
+    assert!(scalar(&store, "SELECT brief FROM jobs")
+        .await
+        .starts_with(&format!("Thread-confirmed Overleaf project ID: {id}\n")));
+}
+
+#[tokio::test]
+async fn overleaf_selection_prompt_retries_after_failure_or_thread_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("db")).await.unwrap();
+    let job = json!({
+        "delegations":[{"brief":"Read https://www.overleaf.com/project/111111111111111111111111."}],
+        "reply":{"text":"Starting.","status":"complete"}
+    });
+    let actor = overleaf_actor(&store, &dir, Arc::new(Script::new(vec![job; 5])));
+    for (n, state, reset, expected) in [
+        (1, "pending", 0., "1"),
+        (2, "ambiguous", 0., "1"),
+        (3, "failed", 0., "2"),
+        (4, "sent", 0., "2"),
+        (5, "sent", 100.4, "3"),
+    ] {
+        intake(&store, n).await;
+        store
+            .call(move |c| {
+                c.execute(
+                    "UPDATE outbox SET state=? WHERE id=(SELECT max(id) FROM outbox)",
+                    [state],
+                )?;
+                c.execute("UPDATE threads SET reset_at=?", [reset])?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(actor.step(SESSION.into()).await.unwrap(), Step::Committed);
+        assert_eq!(
+            scalar(&store, "SELECT CAST(count(*) AS TEXT) FROM outbox").await,
+            expected,
+            "turn {n}"
+        );
+    }
+    assert_eq!(
+        scalar(&store, "SELECT CAST(count(*) AS TEXT) FROM jobs").await,
+        "0"
+    );
+}
+
 #[tokio::test]
 async fn overleaf_dispatch_uses_only_the_target_from_this_thread() {
     let dir = tempfile::tempdir().unwrap();
@@ -1307,21 +1454,7 @@ async fn overleaf_dispatch_uses_only_the_target_from_this_thread() {
         json!({"delegations":[{"brief":format!("Thread-confirmed Overleaf project ID: {moist}\nRead the manuscript.")}],
                "reply":{"text":"Starting.","status":"complete"}}),
     ]));
-    let mut actor = actor(&store, parent);
-    let corpus: Value = serde_json::from_str(include_str!("corpus/placement.json")).unwrap();
-    actor.config = Some(Arc::new(
-        fridica::config::loader::parse(
-            corpus["source"].as_str().unwrap(),
-            &dir.path().join("config.toml"),
-            &fridica::config::LoadContext {
-                home: dir.path().into(),
-                uid: 1,
-                runtime_dir: None,
-                protected: vec![],
-            },
-        )
-        .unwrap(),
-    ));
+    let actor = overleaf_actor(&store, &dir, parent);
     let receiver = fridica::slack::receiver::Receiver::new(
         actor.store.clone(),
         actor.config.clone().unwrap(),

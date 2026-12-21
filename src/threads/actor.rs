@@ -711,7 +711,10 @@ impl<P: Parent> Actor<P> {
                 let assignments = deliverables::take_assignments(&mut data, &request.session)?;
                 let mut d = validate(&data, request, now)?;
                 if let Err(question) = super::overleaf::check(&mut d, request) {
-                    return Ok((super::overleaf::clarify(question), vec![]));
+                    return Ok((
+                        super::overleaf::clarify(question, request, &self.owner),
+                        vec![],
+                    ));
                 }
                 super::delegation::prepare(
                     &d,

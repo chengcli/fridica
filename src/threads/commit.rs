@@ -207,6 +207,9 @@ fn reply_meta(
         .collect();
     let mut meta = json!({"owner":owner,"session":session,"turn":turn,"status":status,
         "kind":if report {"report"} else {"reply"},"worker":worker,"v":2});
+    if let Some(selection) = request.session.get(super::overleaf::SELECTION) {
+        meta[super::overleaf::SELECTION] = selection.clone();
+    }
     if request.session["github_reviews"] == true {
         meta["github_reviews"] = json!(true);
     } else if !review.is_empty() {
@@ -230,6 +233,9 @@ fn queue_reply(
     progress: &mut Progress,
 ) -> Result<bool> {
     let (request, decision) = (&outcome.request, &outcome.decision);
+    if !explicit_repeat && request.session.get(super::overleaf::SELECTION).is_some() {
+        return Ok(false);
+    }
     let candidate = crate::core::policy::reply_hash(&reply.text);
     let duplicate = candidate == progress.hash
         && reply.status.as_str() == progress.status
