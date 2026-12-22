@@ -173,7 +173,21 @@ pub(super) fn check(decision: &mut Decision, request: &ParentRequest) -> Result<
     Ok(())
 }
 
-pub(super) fn clarify(text: &str) -> Decision {
+/// Local outbox metadata only. A reset starts a new selection period.
+pub(super) const SELECTION: &str = "overleaf_owner_selection";
+
+pub(super) fn clarify(text: &str, request: &mut ParentRequest, owner: &str) -> Decision {
+    let peer = (request.trigger["kind"] == "message"
+        && request.trigger["message"]["sender"] != owner)
+        || request.trigger["source_peer"] == true
+        || request.trigger["origin"]["class"] == "peer"
+        || request.trigger["payload"]["class"] == "peer";
+    let text = if peer && request.session["overleaf_binding"].is_null() {
+        request.session[SELECTION] = json!({"owner":owner, "reset_at":request.session["reset_at"]});
+        "Only your own Slack message can select this Overleaf project. Please type `use PROJECT_ID` manually in this thread, replacing PROJECT_ID with the 24-character ID from the project link."
+    } else {
+        text
+    };
     Decision {
         reply: Some(Reply {
             send: true,

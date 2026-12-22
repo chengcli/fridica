@@ -16,7 +16,19 @@ pub(super) fn repeat_evidence(
     let text = message["text"].as_str().unwrap_or("");
     let sender = message["sender"].as_str().unwrap_or("");
     let kind = request.trigger["kind"].as_str().unwrap_or("");
-    let (allowed, reason) = if matches!(
+    let (allowed, reason) = if let Some(selection) = request.session.get(super::overleaf::SELECTION)
+    {
+        // A different peer or an intervening reply doesn't resolve the missing
+        // selection. Count queued and uncertain deliveries, but allow a retry
+        // after definite failure. Never use incoming Slack text as a receipt.
+        let asked = u
+            .thread_posts(request.session["id"].as_str().unwrap_or(""))?
+            .iter()
+            .filter(|p| p.state != "failed")
+            .filter_map(|p| serde_json::from_str::<Value>(p.meta_json.as_deref()?).ok())
+            .any(|m| m.get(super::overleaf::SELECTION) == Some(selection));
+        (!asked, "Overleaf owner selection")
+    } else if matches!(
         kind,
         "owner_instruction" | "charter" | "worker_result" | "worker_interrupted" | "post_refused"
     ) {
@@ -58,7 +70,8 @@ pub(super) fn render(
     let session = request.session["id"].as_str().unwrap_or("");
     let messages = u.latest_messages(session)?;
     let people = crate::core::render::participants(owner, messages);
-    let requester = if request.trigger["kind"] == "owner_instruction"
+    let requester = if request.session.get(super::overleaf::SELECTION).is_some()
+        || request.trigger["kind"] == "owner_instruction"
         || request.trigger["origin"]["class"] == "owner"
     {
         owner.to_owned()

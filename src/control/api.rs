@@ -1,6 +1,6 @@
 //! Route compatibility over the runtime's durable operations. No direct backend
 //! execution or authentication decisions are delegated to request bodies.
-use super::{views, Backend, Request, Response};
+use super::{outbox, views, Backend, Request, Response};
 use crate::{
     core::{
         delivery::{AdapterFuture, Delivery},
@@ -337,6 +337,7 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             ["workers", id, op] => self.worker_operation(id, op, &body, authority).await,
             ["approvals", id] => self.approval(id, &body, authority).await,
             ["outbox", id, "retry"] => self.outbox_retry(id, &body, authority).await,
+            ["outbox", id, "acknowledge"] => self.outbox_acknowledge(id, &body).await,
             _ => Response::error(404, "not_found"),
         }
     }
@@ -787,6 +788,39 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
             Err(error) => operation_error(error),
         }
     }
+    async fn outbox_acknowledge(&self, id: &str, body: &Value) -> Response {
+        if !only(body, &["attempt", "reason"]) {
+            return Response::error(400, "unknown_body_field");
+        }
+        let Some(id) = id.parse::<i64>().ok().filter(|n| *n > 0) else {
+            return Response::error(400, "invalid_outbox_id");
+        };
+        let Some(attempt) = body["attempt"].as_i64().filter(|n| *n > 0) else {
+            return Response::error(400, "invalid_attempt");
+        };
+        let reason = body["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .trim()
+            .to_owned();
+        if reason.is_empty() || reason.chars().count() > 500 {
+            return Response::error(400, "invalid_reason");
+        }
+        let owner = self.runtime.config().owner.slack_user.clone();
+        let now = self.runtime.now();
+        match self
+            .runtime
+            .store()
+            .transact(move |u| outbox::acknowledge(u, id, attempt, &owner, &reason, now))
+            .await
+        {
+            Ok(true) => Response::ok(
+                json!({"id":id,"attempt":attempt,"acknowledged":true,"state":"ambiguous"}),
+            ),
+            Ok(false) => Response::error(409, "post_not_acknowledgeable"),
+            Err(error) => operation_error(error),
+        }
+    }
     async fn outbox_retry(&self, id: &str, body: &Value, authority: Authority) -> Response {
         if !only(body, &[]) {
             return Response::error(400, "unknown_body_field");
@@ -798,7 +832,12 @@ impl<P: Parent + 'static, D: Delivery + 'static> Api<P, D> {
         match self
             .runtime
             .store()
-            .transact(move |u| u.retry_post(id, authority, now))
+            .transact(move |u| {
+                if outbox::acknowledged(u, id)? {
+                    return Ok(false);
+                }
+                u.retry_post(id, authority, now)
+            })
             .await
         {
             Ok(true) => Response::ok(json!({"requeued":true})),

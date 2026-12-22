@@ -45,8 +45,13 @@ def cargo(directory, suites, tests, capture=False):
     # Cargo also links the daemon for integration tests. Isolate those binaries
     # so a developer can never accidentally run a mutant from target/debug.
     target = ROOT / "target/coordination/build"
+    # The temporary sources and the checkout share package identity. Returning
+    # to an older mtime can otherwise reuse the last mutant as the baseline.
+    # build.rs tracks this variable, leaving dependency builds reusable.
+    build_id = "coordination-" + sha256((directory / WATCH).read_bytes()).hexdigest()
     return subprocess.run(args + list(tests), cwd=directory, timeout=1200, text=True,
                           env=dict(os.environ, CARGO_TARGET_DIR=str(target),
+                                   FRIDICA_BUILD_ID=build_id,
                                    CARGO_PROFILE_TEST_DEBUG="0", CARGO_INCREMENTAL="0"),
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
@@ -146,6 +151,12 @@ def run(report, jar):
                             and result["permitted"] == [projection(traces[name]["events"][-1])]):
                         raise UnexpectedVerdict("wrong mutation counterexample")
                     result["verified_counterexample"] = True
+    # Exercise the same mutant-to-original transition that a warm rerun sees.
+    report["stage"] = "restore original"
+    original = capture(ROOT, ["late", "overlap"])
+    if any(value != traces[name] for name, value in original.items()):
+        raise UnexpectedVerdict("original watch captures changed after the mutation builds")
+    report["original_recaptured"] = True
     report["stage"] = "complete"
 
 

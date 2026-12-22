@@ -85,7 +85,32 @@ cp verification/coordination/witnesses.rs "$old/tests/watch_witness_v115.rs"
 (cd "$old" && cargo test --offline --locked --test watch_witness_v115 -- witness_)
 ```
 
+## Exercise the Rust store
+
+Run these checks from the Fridica checkout. They use synthetic data.
+
+```sh
+cargo test --locked --test typed_coordination
+cargo test --locked --test duty_service -- --nocapture
+cargo test --locked --example transition_audit
+```
+
+The [coordination tests](../../tests/typed_coordination.rs) exercise stale
+plans, competing reservations and receipt replay. The [reopen test](../../tests/duty_service.rs)
+emits two `DUTY_TRACE` JSON records, `durable` and `reset`. Both recover the
+committed cursor correctly. The second case then deliberately resets it.
+The scheduler belongs to the test. [Fridica Research](https://github.com/chengcli/fridica-research)
+replays these records against experimental scheduling policies.
+
 ## Inspect an authorized database
+
+For schema 14, the [transition audit](../../examples/transition_audit.rs)
+reads a local store and reports aggregate counts for a half-open interval
+in Unix seconds. A recorded callback alone cannot establish remote delivery.
+
+```sh
+cargo run --locked --example transition_audit -- "$db" --start "$start" --end "$end"
+```
 
 [Evidence queries](evidence.sql) use read-only aggregate projections over the main schema-v13 store. Run them locally against authorized data. Avoid raw event dumps. They assume SQLite 3.38 or later. The default path below is an example. No database or personal operational logs are shipped.
 

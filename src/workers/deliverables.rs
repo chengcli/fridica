@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, HashSet};
 
 const TAG: &str = "deliverable:";
 const OPEN_LIMIT: usize = 16;
+const ACCEPTANCE_CHARS: usize = 300;
 const RECENT_DONE: usize = 4;
 pub(crate) const KEY: &str = "deliverables";
 
@@ -119,11 +120,23 @@ pub(crate) fn place<'a>(
 pub(crate) fn parent_schema(schema: &mut Value) {
     let delegation = &mut schema["properties"]["delegations"]["items"];
     delegation["properties"]["items"] = json!({"type":"array","items":{
-        "type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"acceptance":{"type":"string"},"target":{"type":"string"},"head":{"type":"string"}},"required":["id","acceptance","target","head"]}});
+        "type":"object","additionalProperties":false,"properties":{"id":{"type":"string"},"acceptance":{"type":"string","description":format!("One nonempty line, at most {ACCEPTANCE_CHARS} characters. Put details in the brief.")},"target":{"type":"string"},"head":{"type":"string"}},"required":["id","acceptance","target","head"]}});
     delegation["required"]
         .as_array_mut()
         .expect("delegation schema")
         .push(json!("items"));
+}
+
+// The parent checks these fields alongside the other bounded text before
+// admitting a decision, so the single repair can address all overflows.
+impl Assignment {
+    pub(crate) fn acceptance_error(&self) -> Option<String> {
+        let length = self.acceptance.chars().count();
+        (self.acceptance.trim().is_empty()
+            || self.acceptance.lines().count() != 1
+            || length > ACCEPTANCE_CHARS)
+            .then(|| format!("{length} characters, expected one nonempty line of at most {ACCEPTANCE_CHARS} characters"))
+    }
 }
 
 pub(crate) fn take_assignments(raw: &mut Value, session: &Value) -> Result<Vec<Vec<Assignment>>> {
@@ -162,12 +175,6 @@ pub(crate) fn take_assignments(raw: &mut Value, session: &Value) -> Result<Vec<V
                         .bytes()
                         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
                 "invalid deliverable id"
-            );
-            ensure!(
-                !a.acceptance.trim().is_empty()
-                    && a.acceptance.lines().count() == 1
-                    && a.acceptance.chars().count() <= 300,
-                "deliverable acceptance must be one line of at most 300 characters"
             );
             ensure!(
                 a.target.chars().count() <= 200

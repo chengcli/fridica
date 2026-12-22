@@ -7050,3 +7050,127 @@ async fn jira_starter_receives_measured_slack_reports_from_peers_without_jira() 
     assert_eq!(starter.parent.calls.lock().unwrap().len(), 1);
     starter.runtime.close().await.unwrap();
 }
+
+#[tokio::test]
+async fn owner_acknowledges_only_obsolete_ambiguous_progress_without_sending() {
+    let file = Arc::new(ProgressFile::default());
+    let h = Harness::with_machines(
+        vec![delegate()],
+        false,
+        file.clone(),
+        "[limits]\nprogress_interval=0.02",
+        None,
+    )
+    .await;
+    h.intake(false).await;
+    h.runtime.pass().await.unwrap();
+    let job = h.scalar("SELECT id FROM jobs").await;
+    file.0.lock().unwrap().insert(
+        format!("progress-{job}-1.md"),
+        b"Checks are running.\n".to_vec(),
+    );
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while h
+            .scalar("SELECT CAST(count(*) AS TEXT) FROM job_progress")
+            .await
+            == "0"
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // An older failure must still be visible even with a one-row page.
+    h.store
+        .call(|c| {
+            c.execute(
+                "INSERT INTO outbox(idem_key,session_id,kind,channel,thread_ts,text,state,created)
+            VALUES('old',?,'file','CROOM','100.1','Report','failed',20)",
+                [SESSION],
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+    h.sink
+        .outcomes
+        .lock()
+        .unwrap()
+        .push_back(DeliveryOutcome::Ambiguous {
+            code: "connection_lost".into(),
+        });
+    h.runtime.pass().await.unwrap();
+    let id = h
+        .scalar("SELECT CAST(id AS TEXT) FROM outbox WHERE kind='notice'")
+        .await;
+    let path = format!("/outbox/{id}/acknowledge");
+    let body = json!({"attempt":1,"reason":"Final report superseded this update"});
+    let ack = |body, authority| control_call(&h, "POST", &path, body, authority);
+    assert_eq!(ack(body.clone(), Authority::Owner).await.status, 409);
+    h.finish(1, 1).await;
+    h.runtime.pass().await.unwrap();
+    let sent = h.sink.calls.lock().unwrap().len();
+    assert_eq!(
+        ack(body.clone(), Authority::DesktopReadOnly).await.status,
+        403
+    );
+    assert_eq!(
+        ack(json!({"attempt":1,"reason":" "}), Authority::Owner)
+            .await
+            .status,
+        400
+    );
+    assert_eq!(
+        ack(json!({"attempt":2,"reason":"Ended"}), Authority::Owner)
+            .await
+            .status,
+        409
+    );
+    for _ in 0..2 {
+        let response = ack(body.clone(), Authority::Owner).await;
+        assert_eq!(response.status, 200, "{}", response.body);
+        assert_eq!(response.body["state"], "ambiguous");
+        assert_eq!(response.body["acknowledged"], true);
+    }
+    assert_eq!(
+        ack(json!({"attempt":1,"reason":"Changed"}), Authority::Owner)
+            .await
+            .status,
+        409
+    );
+    let retry = format!("/outbox/{id}/retry");
+    assert_eq!(
+        control_call(&h, "POST", &retry, json!({}), Authority::Owner)
+            .await
+            .status,
+        409
+    );
+    let status = control_call(&h, "GET", "/status", json!({}), Authority::Owner)
+        .await
+        .body;
+    assert_eq!(status["problem_posts"], 1);
+    assert_eq!(status["acknowledged_progress"], 1);
+    let list = control_call(&h, "GET", "/outbox?limit=1", json!({}), Authority::Owner)
+        .await
+        .body;
+    assert_eq!(list[0]["idem_key"], "old");
+    let history = control_call(
+        &h,
+        "GET",
+        "/outbox?state=ambiguous",
+        json!({}),
+        Authority::Owner,
+    )
+    .await
+    .body;
+    assert_eq!(history[0]["acknowledged"], true);
+    assert_eq!(history[0]["state"], "ambiguous");
+    assert_eq!(history[0]["error"], "connection_lost");
+    assert_eq!(history[0]["attempts"], 1);
+    assert_eq!(history[0]["sent_ts"], "");
+    assert!(history[0]["delivered_at"].is_null());
+    assert_eq!(h.scalar("SELECT CAST(count(*) AS TEXT) FROM audit WHERE actor='owner' AND action='outbox.acknowledge' AND json_extract(details_json,'$.reason')='Final report superseded this update'").await, "1");
+    h.runtime.pass().await.unwrap();
+    assert_eq!(h.sink.calls.lock().unwrap().len(), sent);
+    h.runtime.close().await.unwrap();
+}
