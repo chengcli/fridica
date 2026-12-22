@@ -1,4 +1,4 @@
-"""Check four service policies for two due duties using the pinned TLC release."""
+"""Check two-duty service policies and recovery controls using the pinned TLC release."""
 import argparse
 from hashlib import sha256
 import json
@@ -67,7 +67,16 @@ def outcome(result, name, fail):
     if not 0 < distinct <= generated:
         raise ValueError("invalid exploration counts")
     return dict(generated=generated, distinct=distinct, queued=0, violation="EachDutyServed",
-                **starvation(out, name == "reset_cursor"))
+                **starvation(out, name in ("reset_cursor", "reset_per_duty")))
+
+
+def reset_fairness_cases(model, config):
+    """Keep recovery and both guards fixed. Only B can be starved in this ring."""
+    reset = replace_once(config, "KeepCursor = TRUE", "KeepCursor = FALSE")
+    weak = replace_once(reset, "PerDuty = FALSE", "PerDuty = TRUE")
+    strong_b = replace_once(model, "WF_vars(ServeB)", "SF_vars(ServeB)")
+    yield "reset_per_duty", model, weak, True
+    yield "reset_strong_b", strong_b, weak, False
 
 
 def verify_parked(result):
@@ -171,6 +180,10 @@ def check(jar):
     config = (HERE / "DutyService.cfg").read_text()
     report = {name: outcome(run(jar, "DutyService", model, variant), name, fail)
               for name, variant, fail in cases(config)}
+    report["reset_fairness"] = {
+        name: outcome(run(jar, "DutyService", source, cfg), name, fail)
+        for name, source, cfg, fail in reset_fairness_cases(model, config)
+    }
     report["eligibility"] = eligibility(jar, model, config)
     report["fair_extensions"] = fair_extensions(jar, model, config)
     return report

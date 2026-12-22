@@ -67,6 +67,25 @@ The generation update can reach a state already available through a legitimate r
 - The [existing trace suite](../verification/coordination/trace/README.md) matched 55 observations in eight scripts. A truncated trace was inconclusive. Removing the claim check failed on late and overlapping replies. Removing only the generation check failed on overlap while a sequence check still protected the late-reply schedule. Compare against direct assertions on the same schedules.
 - The [read-only audit](../examples/transition_audit.rs) sampled one Fridica 1.2.0 store, schema 14, from 20 December 17:00 UTC inclusive to 21 December 17:00 UTC exclusive. It observed 149 actor commits and 16 distinct job reservations. All 16 worker intents matched earlier job and worker bindings, and all had callbacks paired by job and attempt. A callback can record failure, interruption or a stale attempt. Retention can hide missing events. In a separate idle graceful restart, all 21 open or deferred duty identifiers, states and deadlines survived, including 18 future deadlines. No experimental scheduler ran in the daemon.
 
+### Does per-duty weak fairness survive cursor resets?
+
+The passing per-duty check above allows either pending duty to run.
+On 22 December we kept the cyclic guard and the empty-slot exception,
+allowed repeated resets, and added weak fairness for each duty. TLC
+still found starvation. After serving A, repeat `ReenrollA, Restart,
+Serve(A)`. B is eligible after A runs. Once both duties are pending and
+the restart points the cursor at A, B is disabled. Weak fairness places
+no demand on B across these interruptions.
+
+Changing only B's obligation to strong fairness made `EachDutyServed`
+pass. Both checks generated 19 states and reached the same 8 distinct
+states. Strong fairness requires service if B is enabled infinitely
+often. This is an additional scheduling assumption. In this two-slot
+model only A can re-enroll. The comparison establishes neither a general
+scheduler implementation nor fairness of a deployed service. A different
+sufficient condition, finitely many cursor-changing resets, permits
+arbitrarily many restarts that leave the cursor unchanged.
+
 ### Can every finite prefix continue fairly?
 
 The 22 December service check explores `Init` and `Next` without fairness

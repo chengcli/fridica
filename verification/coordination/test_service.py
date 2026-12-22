@@ -2,7 +2,7 @@
 import subprocess
 import unittest
 
-from check_service import HERE, cases, extension_fixture, outcome, starvation, verify_parked
+from check_service import HERE, cases, extension_fixture, outcome, reset_fairness_cases, starvation, verify_parked
 
 
 RESET = r"""Error: Temporal properties were violated.
@@ -27,6 +27,25 @@ Finished in 00s at (2026-12-21 12:21:03)
 
 
 class ServiceTest(unittest.TestCase):
+    def test_reset_fairness_changes_only_b_obligation(self):
+        model = (HERE / "DutyService.tla").read_text()
+        base = (HERE / "DutyService.cfg").read_text()
+        weak, strong = reset_fairness_cases(model, base)
+        cfg = base.replace("KeepCursor = TRUE", "KeepCursor = FALSE").replace("PerDuty = FALSE", "PerDuty = TRUE")
+        self.assertEqual(weak, ("reset_per_duty", model, cfg, True))
+        self.assertEqual(strong, ("reset_strong_b", model.replace("WF_vars(ServeB)", "SF_vars(ServeB)"), cfg, False))
+        with self.assertRaises(ValueError):
+            list(reset_fairness_cases(strong[1], base))
+
+    def test_reset_can_disable_b_after_reenrollment(self):
+        reordered = RESET.replace("Restart line 27", "ReenrollA line 12", 1).replace(
+            'pending = {"B"}\n/\\ cursor = "A"\nState 4: <ReenrollA line 12>',
+            'pending = {"A", "B"}\n/\\ cursor = "B"\nState 4: <Restart line 27>')
+        result = outcome(subprocess.CompletedProcess([], 13, reordered), "reset_per_duty", True)
+        self.assertEqual(result["cycle"], ["ReenrollA", "Restart", "Serve(A)"])
+        with self.assertRaises(ValueError):
+            outcome(subprocess.CompletedProcess([], 13, reordered), "per_duty", True)
+
     def test_extensions_explore_unfiltered_prefixes_and_pin_fairness(self):
         for module, action in (("DutyService", "Service"), ("FollowUp", "Sweep")):
             model = (HERE / f"{module}.tla").read_text()
