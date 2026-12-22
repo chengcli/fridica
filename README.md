@@ -258,15 +258,12 @@ Under **Campaign management**, the parent chooses routine steps within an assign
 
 Upgrading preserves your local contract. To adopt these policies, copy the **Follow-through**, **Campaign management** and **Scheduled follow-ups** blocks from the [default contract](assets/contract.md) into your existing `## Replies` section. Fridica reads edits on the next model call. Omit the optional `## Delegation` and `## Worker reports` sections to inherit their installed defaults.
 
-### Coordinate research with Codex
+### Coordinate a research sprint
 
-The [Fridica Research skill](skills/fridica-research/SKILL.md) coordinates three roles. The owner directs the study, drafts the argument and answers questions. The writer integrates the draft with evidence, figures, tables and references. The devil's advocate independently checks the literature and challenges scope, correctness and novelty.
-
-Copy the [skill folder](skills/fridica-research) into `$CODEX_HOME/skills/` (normally `~/.codex/skills/`). Start a new Codex session and try this request.
-
-> Use $fridica-research to create a private, editable project brief for my study. Preview the first handoffs to the writer and devil's advocate.
-
-Customize the [project template](skills/fridica-research/assets/project.md) per study. It includes role instructions, destinations, permissions, a schedule and stop conditions. Save new research questions in the project's private `opportunities.md` as they arise. Each round reviews open questions before planning and links decisions and evidence in the [round record](skills/fridica-research/assets/round.md). Installing the skill leaves the daemon and existing schedules unchanged.
+[Fridica Research](https://github.com/chengcli/fridica-research) provides the
+sprint CLI, schedules and skills for owners, writers and adversaries.
+It uses Fridica to coordinate Slack discussions, Jira tracking and manuscript
+reviews. Follow its installation guide to configure a project.
 
 ### Track a project in Jira
 

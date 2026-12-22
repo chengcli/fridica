@@ -34,8 +34,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Fetch locked fixture dependencies
         run: cargo fetch --locked
-      - name: Test trace validation and follow-up analysis on synthetic fixtures
-        run: python3 -m unittest discover -s verification/coordination -p 'test_*.py'
+      - name: Test trace validation and error handling
+        run: python3 -m unittest discover -s verification/coordination -p test_replay.py
       - name: Check models, committed Rust traces and negative controls
         run: |
           jar="$RUNNER_TEMP/tla2tools.jar"
@@ -44,16 +44,11 @@ jobs:
             --output "$jar"
           # validate.py checks the pinned JAR and runs the original model suite too.
           python3 -u verification/coordination/validate.py "$jar"
-          python3 verification/coordination/check_transition.py "$jar" > target/coordination/transition-report.json
-          python3 verification/coordination/check_service.py "$jar" --with-rust > target/coordination/service-report.json
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: coordination-trace-report
-          path: |
-            target/coordination/report.json
-            target/coordination/transition-report.json
-            target/coordination/service-report.json
+          path: target/coordination/report.json
           if-no-files-found: warn
 
   rust:

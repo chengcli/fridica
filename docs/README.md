@@ -2,10 +2,6 @@
 
 **Rust coordination proposal** — [Implementation roadmap](coordination-roadmap.md) · [Architecture and operational evidence](coordination-rfc.md) · [TLA+ models and Rust reproductions](../verification/coordination/README.md)
 
-**Campaign research** — [Hard requirements, soft contracts and protected follow-ups](hard-soft-requirements.md)
-
-**Verification research** — [Soft and hard transitions, typed admission and fair service](transition-method.md)
-
 This folder holds the v0.4 notes, the architecture notes and the design document.
 The design document and `architecture.md` describe v0.3 (the Python daemon, removed
 on 2026-09-30); its build scripts read those sources, so rebuild it from tag
