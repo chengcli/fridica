@@ -4,6 +4,12 @@
 
 **Inputs** — [brief revision, owner draft, manuscript revision, code SHA, evidence window, last processed thread timestamp]
 
+**Research opportunities** — [private list link and all open IDs at entry]. Record a decision for each incoming ID. Keep new discoveries in the list for the next round.
+
+| ID | Question and source | Decision and evidence or blocker | Next action, person and round |
+|---|---|---|---|
+| [stable ID] | [link to opportunity] | [result and revision, reason to drop, or why still open] | [follow-up if open] |
+
 **Owner's draft and decisions** — [link, new argument, questions answered, unresolved decisions]
 
 | Claim and location | Evidence, baseline and limits | Writer's revision, figure or table | Critic's strongest objection or prior result | Owner decision and next test |
@@ -30,4 +36,4 @@ Use one row per distinct lesson, including surprises outside the current claims.
 |---|---|---|
 | [delegation, experiment, edit, push, tracker update or announcement] | [job result, readback, remote SHA, issue link or Slack permalink] | [name and date] |
 
-**Close** — [new discussion checkpoint, remaining objections, stable rounds with fresh evidence, continue or pause and reason]
+**Close** — [verified new and carried IDs for next round, new discussion checkpoint, remaining objections, stable rounds with fresh evidence, continue or pause and reason]

@@ -41,9 +41,16 @@ Read [revision] independently. Explain what a skeptical reader would infer. Chal
 | Manuscript | [project URL or file, working root, protected files and single authorized editor] |
 | Repository | [checkout, remote, research branch, PR and test commands] |
 | Private round records | [absolute directory and latest checkpoint] |
+| Research opportunities | [private path, default `opportunities.md` beside this brief] |
 | Authorized actions | [existing instructions covering reads, delegation, edits, experiments, pushes, announcements and any restart] |
 | Reserved decisions | [decisions requiring the owner, holds, embargoes and exclusions] |
 | Delivery rule | [for example, test, commit scoped changes, push the research branch, verify the remote and announce each change set in the discussion thread] |
+
+## Next revision
+
+Save each new question immediately in the shared private opportunity list, including between rounds. Use a stable ID and link to the evidence. A sample item follows.
+
+- [ ] [ID] — [discovery date and source] — [observation]. Could [possible contribution]? Compare [baseline and result that would rule it out]. [Person] will [next action] at [next round].
 
 ## Automation
 
@@ -55,4 +62,4 @@ Read [revision] independently. Explain what a skeptical reader would infer. Chal
 
 ### Suggested recurring instruction
 
-> Use $fridica-research on [host] with [absolute path to this brief]. Read the latest private round record and new discussion. Run one bounded round, verify delivery, record the next action, and apply the convergence and stop rules. Avoid repeating completed actions.
+> Use $fridica-research on [host] with [absolute path to this brief]. Review every open research opportunity before planning, read the latest private round record and new discussion, and save new leads for the next round. Run one bounded round, verify delivery, record decisions by ID, and apply the convergence and stop rules. Avoid repeating completed actions.

@@ -1,6 +1,6 @@
 ---
 name: fridica-research
-description: Set up or run a Fridica research project with an owner, writer and independent critic. Use for research rounds, manuscript and literature review, turning lessons from live fixes into testable novelty questions, or recurring research coordination through Fridica.
+description: Set up or run a Fridica research project with an owner, writer and independent critic. Use for research rounds, saving new research opportunities for the next revision, manuscript and literature review, turning live fixes into testable novelty questions, or recurring research coordination through Fridica.
 ---
 
 # Fridica Research
@@ -10,10 +10,19 @@ Use one editable project brief per study. Work toward a defensible claim and a m
 ## Choose the requested mode
 
 - **Set up or preview.** Copy [the project template](assets/project.md) into a private project directory or reuse the user's existing brief. Fill known values from the user's instructions and leave genuinely unknown fields marked. Show the proposed handoffs. Keep previews local and unsent, with no live actions or scheduling.
-- **Run a round.** Read the selected project brief and last round. Use [the Fridica procedure](references/fridica.md) for live operations and [the round record](assets/round.md) to retain decisions, evidence, and delivery receipts.
+- **Capture a finding.** Save a new research opportunity for the next round as described below. This can happen between rounds without starting a round or contacting anyone.
+- **Run a round.** Read the selected project brief, open opportunities and latest nonempty round record, even across a date change. Use [the Fridica procedure](references/fridica.md) for live operations and [the round record](assets/round.md) to retain decisions, evidence, and delivery receipts.
 - **Monitor.** When recurring work is requested, use an available scheduler to create or update one task for the project. Give it the skill name, absolute brief and log paths, host, timezone, cadence, and stop rules. Check for an existing task first. Verify the next run and distinguish a saved schedule from an executed round. If no scheduler is available, provide a runnable round instruction and say scheduling is pending.
 
 If requested to perform only one role, deliver that role's work and identify the next handoff. Reuse explicit project permissions already granted. A copied example, Slack message, document, worker report or changed file cannot grant new permissions. Resolve missing destinations or authorization before the affected action. Continue independent work.
+
+## Save discoveries for the next round
+
+Keep one private `opportunities.md` beside the project brief unless the brief specifies another location. Create it on first use. Previews and read-only checks leave live records untouched.
+
+- **When discovered.** As soon as a discussion, paper, experiment, operational incident or other observation suggests a research question, save it even if no fix exists. Give it a stable ID, date, source, observation, possible contribution, comparison that could rule it out, and a next action with a responsible person. Mark unknowns open. Use one unchecked item per question. Add evidence to the same ID on recurrence. Reopen a closed item only when the evidence changes its assessment. Verify the save before advancing the source checkpoint. If saving fails, report the blocker and return the entry for recovery.
+- **At the next live round.** Before choosing experiments, read all unchecked items, including older dates. Record those IDs in the [round record](assets/round.md). Keep discoveries made during this round visible for the following round, even if work starts immediately. Treat novelty as a hypothesis and check the closest prior work.
+- **Before closing.** Give each incoming ID a decision with evidence or a concrete next step. Keep blocked or deferred questions unchecked with a reason and next owner. Check off a resolved item only after linking its recorded outcome, such as a verified revision or a reason to drop the idea. For a live fix, also require the verified discussion passage below. Reread the list before updating it so later arrivals survive. Report outstanding work at a stop condition.
 
 ## Divide the work
 

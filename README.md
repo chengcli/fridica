@@ -266,7 +266,7 @@ Copy the [skill folder](skills/fridica-research) into `$CODEX_HOME/skills/` (nor
 
 > Use $fridica-research to create a private, editable project brief for my study. Preview the first handoffs to the writer and devil's advocate.
 
-Customize the [project template](skills/fridica-research/assets/project.md) per study. It includes role instructions, destinations, permissions, a schedule and stop conditions. The [round record](skills/fridica-research/assets/round.md) keeps evidence, objections and decisions together. Installing the skill leaves the daemon and existing schedules unchanged.
+Customize the [project template](skills/fridica-research/assets/project.md) per study. It includes role instructions, destinations, permissions, a schedule and stop conditions. Save new research questions in the project's private `opportunities.md` as they arise. Each round reviews open questions before planning and links decisions and evidence in the [round record](skills/fridica-research/assets/round.md). Installing the skill leaves the daemon and existing schedules unchanged.
 
 ### Track a project in Jira
 
