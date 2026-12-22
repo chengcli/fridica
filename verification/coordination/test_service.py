@@ -2,7 +2,7 @@
 import subprocess
 import unittest
 
-from check_service import HERE, cases, outcome, starvation, verify_parked
+from check_service import HERE, cases, extension_fixture, outcome, starvation, verify_parked
 
 
 RESET = r"""Error: Temporal properties were violated.
@@ -27,6 +27,23 @@ Finished in 00s at (2026-12-21 12:21:03)
 
 
 class ServiceTest(unittest.TestCase):
+    def test_extensions_explore_unfiltered_prefixes_and_pin_fairness(self):
+        for module, action in (("DutyService", "Service"), ("FollowUp", "Sweep")):
+            model = (HERE / f"{module}.tla").read_text()
+            config = (HERE / f"{module}.cfg").read_text()
+            fixture, cfg = extension_fixture(module, model, config)
+            self.assertIn("INIT Init\nNEXT Next", cfg)
+            self.assertIn("INVARIANT Drainable", cfg)
+            self.assertNotIn("PROPERTY", cfg)
+            self.assertNotIn("WF_vars", fixture)
+            self.assertIn("ENABLED <<FairStep>>_vars", fixture)
+            self.assertIn("Rank' < Rank", fixture)
+            with self.assertRaises(ValueError):
+                extension_fixture(module, model.replace(f"WF_vars({action})", "TRUE"), config)
+        with self.assertRaises(ValueError):
+            extension_fixture("DutyService", (HERE / "DutyService.tla").read_text().replace(
+                r"Service == ServeA \/ ServeB", "Service == ServeA"), (HERE / "DutyService.cfg").read_text())
+
     def test_paired_fairness_and_restart_controls(self):
         base = (HERE / "DutyService.cfg").read_text()
         configs = {name: cfg for name, cfg, _ in cases(base)}

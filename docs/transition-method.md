@@ -67,6 +67,32 @@ The generation update can reach a state already available through a legitimate r
 - The [existing trace suite](../verification/coordination/trace/README.md) matched 55 observations in eight scripts. A truncated trace was inconclusive. Removing the claim check failed on late and overlapping replies. Removing only the generation check failed on overlap while a sequence check still protected the late-reply schedule. Compare against direct assertions on the same schedules.
 - The [read-only audit](../examples/transition_audit.rs) sampled one Fridica 1.2.0 store, schema 14, from 20 December 17:00 UTC inclusive to 21 December 17:00 UTC exclusive. It observed 149 actor commits and 16 distinct job reservations. All 16 worker intents matched earlier job and worker bindings, and all had callbacks paired by job and attempt. A callback can record failure, interruption or a stale attempt. Retention can hide missing events. In a separate idle graceful restart, all 21 open or deferred duty identifiers, states and deadlines survived, including 18 future deadlines. No experimental scheduler ran in the daemon.
 
+### Can every finite prefix continue fairly?
+
+The 22 December service check explores `Init` and `Next` without fairness
+or temporal goals. From each reachable state where a non-stuttering action
+subject to weak fairness is enabled, it requires a legal step decreasing
+a bounded natural rank. Choose such steps until no fair action can change
+state, then stutter forever. This constructs a fair extension of every
+finite safety prefix (machine closure) for these instances. The certificate
+is sufficient only. A different protocol may need a fair cycle.
+
+For FollowUp the rank counts remaining ticks plus one if no sweep has
+occurred. All 238 states passed. For DutyService the rank counts pending
+duties. Disabling the service union also disables both individual
+actions. Global, per-duty, cyclic and reset policies passed on 4, 4, 7
+and 8 states respectively. Global and reset still permit unfair treatment
+of B on other fair runs. Existence of one fair continuation says nothing
+about service on every fair run.
+
+As a negative control, keep the durable cyclic policy and its fairness
+predicate but remove service of B from `Next`. After serving A, B is
+pending at the cursor. Re-enrolling A cannot move the cursor and restart
+preserves it. Every continuation leaves service of B enabled yet impossible
+under `Next`. The rank check fails immediately after A. This argument about
+the remaining actions explains why this particular failure rules out
+a fair extension.
+
 ## Reproduce a round
 
 Use [the pinned dependencies](../verification/coordination/README.md#run-the-coordination-ci-check) and a checkout of this revision. The JAR path is configurable. No live credentials are required for the offline checks.

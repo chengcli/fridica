@@ -110,6 +110,59 @@ def eligibility(jar, model, config):
     }
 
 
+def extension_fixture(module, model, config):
+    """Explore safety alone. A decreasing path can end in fair stuttering."""
+    if module == "FollowUp":
+        spec = r"Spec == Init /\ [][Next]_vars /\ WF_vars(Tick) /\ WF_vars(Sweep)"
+        prop = "EventuallyAccounted"
+        fair = r"Tick \/ Sweep"
+        rank = "(Horizon - now) + (IF swept THEN 0 ELSE 1)"
+        bound = "Horizon + 1"
+    elif module == "DutyService":
+        spec = r"""Spec == Init /\ [][Next]_vars /\ WF_vars(Service)
+             /\ (PerDuty => (WF_vars(ServeA) /\ WF_vars(ServeB)))"""
+        prop = "EachDutyServed"
+        fair = "Service"
+        # Disabling the union also disables both individual actions.
+        if r"Service == ServeA \/ ServeB" not in model.splitlines():
+            raise ValueError("expected the union of both service actions")
+        rank = r'(IF "A" \in pending THEN 1 ELSE 0) + (IF "B" \in pending THEN 1 ELSE 0)'
+        bound = "2"
+    else:
+        raise ValueError("unknown fairness obligations")
+    if "\n" + spec + "\n\n" not in model:
+        raise ValueError("review fairness obligations before checking extensions")
+    witness = rf"""Rank == {rank}
+FairStep == {fair}
+Drainable == /\ Rank \in 0..({bound})
+             /\ (ENABLED <<FairStep>>_vars) => ENABLED (Next /\ (Rank' < Rank))"""
+    cfg = replace_once(config, "SPECIFICATION Spec", "INIT Init\nNEXT Next")
+    return replace_once(model, spec, witness), replace_once(cfg, "PROPERTY " + prop, "INVARIANT Drainable")
+
+
+def fair_extensions(jar, model, config):
+    follow = extension_fixture("FollowUp", (HERE / "FollowUp.tla").read_text(),
+                               (HERE / "FollowUp.cfg").read_text())
+    results = {"follow_up": verify(run(jar, "FollowUp", *follow), None)}
+    for name, variant, _ in cases(config):
+        fixture = extension_fixture("DutyService", model, variant)
+        results[name] = verify(run(jar, "DutyService", *fixture), None)
+
+    # After A, B stays enabled in the fairness predicate but cannot run.
+    broken = replace_once(model, "Next == Service", "Next == ServeA")
+    result = run(jar, "DutyService", *extension_fixture("DutyService", broken, config))
+    out = result.stdout
+    if (result.returncode != 12 or re.findall(r"^Error: (.*)$", out, re.M) != [
+            "Invariant Drainable is violated.", "The behavior up to this point is:"]
+            or re.findall(r'^State (\d+): <(\w+).*>\n/\\ pending = \{(.*)\}\n'
+                          r'/\\ cursor = "([AB])"$', out, re.M) != [
+                ("1", "Initial", '"A", "B"', "A"), ("2", "Serve", '"B"', "B")]
+            or not re.search(r"^Finished in .* at \(.*\)\s*\Z", out, re.M)):
+        raise ValueError("unexpected fair extension control\n" + out)
+    results["missing_service_b"] = dict(violation="Drainable", actions=["Serve(A)"])
+    return results
+
+
 def check(jar):
     jar = Path(jar).resolve()
     if sha256(jar.read_bytes()).hexdigest() != JAR_HASH:
@@ -119,6 +172,7 @@ def check(jar):
     report = {name: outcome(run(jar, "DutyService", model, variant), name, fail)
               for name, variant, fail in cases(config)}
     report["eligibility"] = eligibility(jar, model, config)
+    report["fair_extensions"] = fair_extensions(jar, model, config)
     return report
 
 
