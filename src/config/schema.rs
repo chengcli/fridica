@@ -208,6 +208,10 @@ pub struct Config {
     pub alphaxiv: super::research::Settings,
     #[serde(default, skip_serializing_if = "super::research::Settings::is_default")]
     pub scix: super::research::Settings,
+    #[serde(default, skip_serializing_if = "super::research::Scholar::is_default")]
+    pub scholar: super::research::Scholar,
+    #[serde(default, skip_serializing_if = "super::research::Zotero::is_default")]
+    pub zotero: super::research::Zotero,
     #[serde(default, skip_serializing_if = "super::overleaf::Settings::is_default")]
     pub overleaf: super::overleaf::Settings,
     pub attention: Attention,

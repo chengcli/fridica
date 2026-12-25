@@ -61,7 +61,7 @@ export ADS_TOKEN="$(python3 -c 'import getpass; print(getpass.getpass("ADS token
 fridica init
 ```
 
-On first setup, `init` enables each MCP with a nonblank environment token or a matching keyring entry. An existing local `gh` login also enables GitHub MCP. Discovery runs on the daemon machine and leaves workspace permissions intact. For credentials available only on an SSH worker, enable the corresponding MCP in `config.toml`. After configuring your workspaces, run `fridica doctor` to validate credentials on eligible workers. For Overleaf Git access, `OVERLEAF_PROJECT_ID` lets doctor check the Git token against one project. It is not a default target for native tools; native comments use the separate account login. With a native account scope, doctor checks installed tools without a Git token or session forwarding; live account validation waits for an admitted task.
+On first setup, `init` enables GitHub, Jira, alphaXiv, ADS and Overleaf Git tools that have a nonblank environment token or a matching keyring entry. Scholar and Zotero always require an explicit opt-in. An existing local `gh` login also enables GitHub MCP. Discovery runs on the daemon machine and leaves workspace permissions intact. For credentials available only on an SSH worker, enable the corresponding MCP in `config.toml`. After configuring your workspaces, run `fridica doctor` to validate credentials on eligible workers. For Overleaf Git access, `OVERLEAF_PROJECT_ID` lets doctor check the Git token against one project. It is not a default target for native tools; native comments use the separate account login. With a native account scope, doctor checks installed tools without a Git token or session forwarding; live account validation waits for an admitted task.
 
 For an isolated command-line installation, use `pipx install fridica` in place of the pip command. The wheel includes the native CLI and its credential helper. To install the version in this checkout, run `python -m pip install .` from the repository root with Rust 1.91 or newer.
 
@@ -79,7 +79,7 @@ For an existing installation with legacy state, stop the daemon, back up its con
 ### Prepare the machines
 
 - **Daemon:** Install and sign in to the parent backend on this machine. The default is Claude Code. To use Codex, set `backend = "codex"` under `[parent]`.
-- **Workers:** Install and sign in to every backend listed for that machine. Fridica's helpers use `/usr/bin/python3`. On SSH machines, the account must be reachable without a prompt, and the backend commands must be on its noninteractive `PATH`. Install Fridica there too when using the bundled GitHub, alphaXiv, ADS or Overleaf tools.
+- **Workers:** Install and sign in to every backend listed for that machine. Fridica's helpers use `/usr/bin/python3`. On SSH machines, the account must be reachable without a prompt, and the backend commands must be on its noninteractive `PATH`. Install Fridica there too when using the bundled GitHub, Jira, alphaXiv, ADS, Zotero or Overleaf tools.
 
 Backend installation guides: [Claude Code](https://code.claude.com/docs/en/setup) and [Codex CLI](https://developers.openai.com/codex/cli).
 
@@ -420,9 +420,35 @@ Authenticate as the worker's execution user with `gh auth login --hostname githu
 
 **Overleaf Git mode.** Set `[overleaf].enabled = true` and provide `OVERLEAF_GIT_TOKEN`. Use `network = ["*"]` because the server accepts general Git remotes. The default `write` mode confines Overleaf, Git and TeX writes to the assigned worker directory. The execution machine needs bubblewrap with user namespaces on Linux or the system sandbox on macOS. Install Git on the worker, plus TeX Live for compilation and PDF review. For Slack manuscript work, supply the project link or 24-character ID in the requesting thread. Fridica carries that selection into later jobs in the same thread and checks the Git destination before pushing. Standalone tools can use `OVERLEAF_PROJECT_ID` as their default. Citation checks use `ADS_TOKEN`. With the token in the worker environment, `fridica overleaf-mcp --probe` checks tool discovery and reads the default project’s Git references when a project ID is set.
 
-Running `fridica doctor` checks each enabled research server on its eligible local and SSH workspaces. Its ADS check verifies authentication with a zero-result query. Its Overleaf check warns when a project ID is missing and verifies remote read access when one is supplied.
+**Scholar and Zotero.** Enable either library in `config.toml`. Fridica attaches it to local and SSH workspaces with `network = ["*"]` and no scoped fetch. Each execution host supplies its own endpoint and library. Keep these integrations disabled on deployments where those workers or their channels should not see private records.
 
-**Worker credentials.** Sign in to Claude Code or Codex as your own OS user on each machine that runs it. An SSH worker uses that machine’s CLI credentials and billing settings. Fridica forwards variables requested by attached MCP tools. A forwarded value takes precedence over the target’s existing value. If a script used to pick up a key from the daemon just because its name ended in `_KEY` or `_TOKEN`, configure that service on the execution host. A custom SSH proxy that needs its own credentials should load its profile on the SSH client host.
+```toml
+[scholar]
+enabled = true
+allow_suggestions = false
+semantic = false
+
+[zotero]
+enabled = true
+allow_imports = false
+```
+
+For Scholar, install the [agent tools](https://github.com/chengcli/fridica-scholar/blob/main/docs/agent.md) on each execution host and ensure `fridica-scholar-mcp` is on its noninteractive `PATH`.
+
+```sh
+python -m pip install 'fridica-scholar[agent]==0.8.0'
+fridica-scholar-mcp --help
+```
+
+Set `SCHOLAR_URL` to the private HTTPS or HTTP loopback base address without `/v1`. Supply `SCHOLAR_AGENT_TOKEN` from the worker host’s secret store. Fridica never forwards Scholar variables over SSH. Keep curator, database and ingestion credentials off workers. Metadata access covers every library on the service. Set `semantic = true` only where workers may receive excerpts and supply a separate `SCHOLAR_CONTENT_TOKEN` with a reader grant for one library. Fridica passes `--semantic` alone, so article search uses exact and lexical matches and reports `encoder_unavailable`. For hybrid search, use a trusted launcher on the execution host to supply the [matching encoder options](https://github.com/chengcli/fridica-scholar/blob/main/docs/agent.md#opt-into-article-search).
+
+For Zotero, install `zotero-mcp-server` on each execution host and make `zotero-mcp` available on its `PATH`. The bundled `fridica zotero-mcp` bridge runs `zotero-mcp serve` against the local library. A disconnected library offers no tools. A connected library exposes search, metadata and available full text.
+
+`allow_suggestions` enables evidence-backed authorship proposals for curator review. `allow_imports` enables publication imports after a Crossref DOI check when Zotero permits writes. Fridica only exposes these write tools on `write` or `full` placements in threads started by the owner. Both servers use the host’s normal approval policy. These settings control the MCP tool list. Shell access to an agent token or writable local library can permit direct changes. Use an isolated service account or trusted launcher where that access must be prevented.
+
+Running `fridica doctor` checks each enabled research server on its eligible local and SSH workspaces. It verifies Scholar with a read-only metadata search and checks for a connected Zotero library. Its ADS check verifies authentication with a zero-result query. Its Overleaf check warns when a project ID is missing and verifies remote read access when one is supplied.
+
+**Worker credentials.** Sign in to Claude Code or Codex as your own OS user on each machine that runs it. An SSH worker uses that machine’s CLI credentials and billing settings. Fridica forwards variables requested by attached MCP tools except target-local Scholar settings. A forwarded value takes precedence over the target’s existing value. If a script used to pick up a key from the daemon just because its name ended in `_KEY` or `_TOKEN`, configure that service on the execution host. A custom SSH proxy that needs its own credentials should load its profile on the SSH client host.
 
 To keep an enabled tool’s key on each host, name the variable in your config:
 
@@ -491,7 +517,7 @@ List responses use an `items` array. Pass the `next` cursor from
 encoded as hex and a SHA-256 digest. Use a stable `client_id` for instructions
 and posts. Check state after a lost response before retrying.
 
-The GitHub, Jira, alphaXiv, SciX and Overleaf MCP servers remain separate.
+The GitHub, Jira, alphaXiv, SciX, Scholar, Zotero and Overleaf MCP servers remain separate.
 Credential management, installation, migrations and daemon startup stay in the CLI.
 
 ## State and recovery

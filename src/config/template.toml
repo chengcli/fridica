@@ -151,6 +151,18 @@ path = "~/.local/state/fridica/state.sqlite3"
 [alphaxiv]
 enabled = false
 
+# Shared library on targets with network = ["*"]. Install fridica-scholar-mcp
+# and supply SCHOLAR_URL and SCHOLAR_AGENT_TOKEN on each execution target.
+[scholar]
+enabled = false
+allow_suggestions = false # writable placements in owner-started threads only
+semantic = false          # requires a library reader's SCHOLAR_CONTENT_TOKEN
+
+# Desktop library on targets with network = ["*"] and zotero-mcp installed.
+[zotero]
+enabled = false
+allow_imports = false     # writable placements in owner-started threads only
+
 # Jira on workspaces with access to mcp.atlassian.com. Use JIRA_API_TOKEN or jira/token. Writes require a writable
 # placement and a thread started by this owner. Other participants get read-only Jira tools.
 [jira]

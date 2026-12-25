@@ -18,7 +18,7 @@ path = "src/bin/fridica.rs"
 [dependencies]
 fridica-core = { version = "0.7.1", features = ["native-secrets"] }
 fridica-store-sqlite = "0.5.1"
-fridica-agent = { version = "0.8.2", features = ["github", "alphaxiv", "scix", "overleaf", "jira"] }
+fridica-agent = { version = "0.9.0", features = ["github", "alphaxiv", "scix", "overleaf", "jira", "scholar", "zotero"] }
 fridica-slack = "0.2.3"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -43,7 +43,7 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 http-body-util = "0.1"
 rpassword = "7"
-rmcp = { version = "3.10", default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.10", default-features = false, features = ["server", "client", "transport-io"] }
 
 [dev-dependencies]
 fridica-store-sqlite = { version = "0.5.1", features = ["testing"] }

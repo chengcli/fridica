@@ -42,6 +42,12 @@ enum Command {
         #[arg(long)]
         probe: bool,
     },
+    /// Serve literature tools through zotero-mcp on this machine.
+    ZoteroMcp {
+        /// Omit publication imports.
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Serve NASA ADS literature and library tools over stdio.
     ScixMcp {
         /// Verify the token with an ADS query requesting zero results.
@@ -279,6 +285,7 @@ async fn run(cli: Cli) -> Result<()> {
                 fridica_agent::alphaxiv::run().await?;
             }
         }
+        Command::ZoteroMcp { read_only } => fridica_agent::zotero::run(read_only).await?,
         Command::ScixMcp { probe } => {
             if probe {
                 fridica_agent::scix::probe().await?;

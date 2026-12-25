@@ -1443,6 +1443,73 @@ async fn a_fork_worker_job_falls_back_to_the_thread_snapshot_when_the_source_can
 }
 
 #[tokio::test]
+async fn library_writes_follow_the_slack_root_author_without_jira() {
+    for (root, reply, writable) in [("UOWNER", "UPEER", true), ("UPEER", "UOWNER", false)] {
+        let h = Harness::with(Arc::new(NoJobIo), |config| {
+            config.jira.enabled = false;
+            config.scholar.enabled = true;
+            config.scholar.allow_suggestions = true;
+            config.zotero.enabled = true;
+            config.zotero.allow_imports = true;
+            let gpu = config
+                .machines
+                .machines
+                .iter_mut()
+                .find(|m| m.name == "gpu")
+                .unwrap();
+            for workspace in &mut gpu.workspaces {
+                workspace.policy.mode = "write".into();
+                workspace.policy.network = vec!["*".into()];
+                workspace.policy.fetch_repos.clear();
+            }
+        })
+        .await;
+        h.store.call(move |c| {
+            c.execute(
+                "INSERT INTO messages(event_id,workspace,channel,ts,root_ts,thread_ts,sender,text,source,received_at)
+                 VALUES ('root','TTEAM','CROOM','100.1','100.1',NULL,?,'ask','socket',1),
+                        ('reply','TTEAM','CROOM','100.2','100.1','100.1',?,'reply','socket',2)",
+                [root, reply],
+            )?;
+            Ok(())
+        }).await.unwrap();
+        h.add("a", "gpu", 0, false, 1).await;
+        assert_eq!(h.supervisor.schedule().await.unwrap(), ["a-0"]);
+        let worker = h.factory.latest("a");
+        let args = |name: &str| {
+            worker
+                .spec
+                .mcp_servers
+                .iter()
+                .find(|s| s.name == name)
+                .unwrap()
+                .args
+                .as_slice()
+        };
+        if writable {
+            assert_eq!(args("scholar"), ["--allow-suggestions"]);
+            assert_eq!(args("zotero"), ["zotero-mcp"]);
+        } else {
+            assert!(args("scholar").is_empty());
+            assert_eq!(args("zotero"), ["zotero-mcp", "--read-only"]);
+        }
+        let instructions = &worker.spec.instructions;
+        for tool in ["scholar_propose_authorship", "zotero_add_publication"] {
+            assert_eq!(instructions.contains(tool), writable);
+        }
+        for library in ["Scholar", "Zotero"] {
+            assert_eq!(
+                instructions.contains(&format!("{library} is read-only")),
+                !writable
+            );
+        }
+        worker.release.add_permits(1);
+        h.wait_status("a-0", "done").await;
+        h.supervisor.close().await.unwrap();
+    }
+}
+
+#[tokio::test]
 async fn changing_explicit_mcp_servers_restarts_a_warm_worker_without_resuming() {
     let h = Harness::new().await;
     let mut config = (*h.config).clone();

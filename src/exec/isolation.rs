@@ -264,7 +264,8 @@ impl Isolation {
         env.insert("HOME".into(), transport.home.clone().into_os_string());
         let mut argv = crate::exec::helper::argv(vec![BOOTSTRAP.into(),
             HELPER.into(),
-            json!({"home":transport.home,"workspace":cwd,"private":self.private,"create":create,"preflight":preflight,"probe_backend":probe_backend})
+            json!({"home":transport.home,"workspace":cwd,"private":self.private,"create":create,
+                "preflight":preflight,"probe_backend":probe_backend,"excluded_env":transport.excluded_env})
                 .to_string(),
         ]);
         argv.extend(command);
