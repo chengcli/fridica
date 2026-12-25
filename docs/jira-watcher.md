@@ -40,15 +40,16 @@ threads in the configured Slack workspace and channels qualify.
      estimate counts as `default_points`.
    - idle = now − Jira's `updated` time. A comment, transition or edit all
      count as activity.
-   - A stall begins when idle time exceeds the allowance. An open,
+   - A stall begins when idle time exceeds the allowance and the board
+     shows no [known wait](#known-waits-and-shared-sprints). An open,
      deferred, declined or awaiting-delivery ask suppresses another report
      for that revision. A later Jira update starts a new stretch.
 4. **Tell the parent**: one ask in the thread per poll that found something,
    due at once, with `source.kind = "jira_watch"` and, for each issue, its
    key, link, status, priority, weight, assignee, points, idle hours and allowance. It shows in
    `fridica obligations` like any other ask.
-5. **Withdraw** reports nobody acted on once no issue is stalled any more:
-   they are declined with the reason that the issues have moved.
+5. **Withdraw** each untouched report when none of its issues still needs
+   an inactivity check. A deferred report keeps the parent's scheduled wake.
 6. **End** after reporting that all observed issues are Done. The parent
    verifies the goal and Jira sprint state separately.
 
@@ -60,6 +61,30 @@ including errors. Calibration uses a bounded sample independently.
 
 A Jira error opens nothing. The watch backs off (the interval doubles, up to
 6 hours) and one `jira_watch_failed` health note is written for the streak.
+
+## Known waits and shared sprints
+
+The watcher skips inactivity alerts for work marked Blocked, On Hold or
+In Review, work with a future Start date, and work with a visible open
+prerequisite. It checks both directions of Jira Blocks links. A missing
+prerequisite alone cannot establish a wait. The ruling workflow handles
+issues found by the open rulings search. Progress checks still run.
+
+The `waiting` field shows the issue keys and reasons. Once a wait clears,
+the watcher checks the original Jira update time again. Time spent waiting
+can therefore count toward the first alert. A wait described only in Slack
+or GitHub still needs the parent's judgment.
+
+When several threads on one daemon track the same sprint, the first poll
+to save an inactivity alert covers that issue, Jira update time and idle
+interval for all of them. Each thread still polls independently. An answered
+report can repeat after another interval. Open, deferred, declined and
+awaiting-delivery reports cover the whole revision. A new Jira update
+starts a fresh stretch. The watcher never copies an ask into another thread.
+
+Pausing board reads leaves the thread's existing follow-ups in effect.
+Pausing or closing the thread itself lets another active thread take over.
+Progress and ruling requests remain specific to each thread.
 
 ## Progress checks
 
@@ -159,7 +184,8 @@ The current `jira_watch` checkpoint lives in the thread context.
 | `next_due`, `failures` | Earliest poll time and consecutive failures |
 | `last_poll`, `last_error` | When it last read the board, and the failure if it failed |
 | `hours_per_point`, `samples` | The rate in use and how many finished issues it came from |
-| `open`, `in_progress`, `stalled` | Counts at the last poll |
+| `open`, `in_progress`, `stalled` | Board counts and the number of current stalls reported by this thread |
+| `waiting` | In-progress issues with a status hold, future start, open blocker or separate ruling check |
 | `alerted` | Each stalled issue’s update time, report count, last ask ID and any skipped intervals |
 | `progress` | Current sprint conditions used to suppress duplicate follow-ups |
 | `asks` | The reports it opened that may still be waiting |
@@ -177,9 +203,10 @@ See [coordination rollout](coordination-implementation.md) for the optional deci
 | Read the board now, changing nothing | `fridica watch THREAD --check` |
 
 `--check` runs in the CLI with your Jira credential, not in the daemon. It
-prints the counts, the rate, what would be reported, and every watched issue
+prints the counts, the rate, known waits, candidate alerts and every watched issue
 with its idle hours and allowance, nearest its allowance first. Use it to see
-whether `factor` suits a board before relying on the watch.
+whether `factor` suits a board before relying on the watch. Only the daemon
+checks other threads and outstanding obligations before opening an ask.
 
 `--resume` also restarts a watch that ended. The control API route is
 `POST /threads/<id>/watch` with `{"paused": true|false}`.

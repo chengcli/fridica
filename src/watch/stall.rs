@@ -322,33 +322,32 @@ pub fn stalled(
             before["interval"].as_u64().unwrap_or(reports)
         };
         let due = idle > allowance * (last as f64 + 1.);
-        let reports = reports + u64::from(due);
+        if !due {
+            // The previous ask still owns this revision.
+            record.insert(issue.key.clone(), before.clone());
+            continue;
+        }
+        let reports = reports + 1;
         let mut entry = json!({"updated":issue.updated_text,"reports":reports});
-        let interval = if due {
-            ((idle / allowance).ceil() as u64).saturating_sub(1)
-        } else {
-            last
-        };
+        let interval = ((idle / allowance).ceil() as u64).saturating_sub(1);
         if interval > reports {
             entry["interval"] = json!(interval);
         }
         record.insert(issue.key.clone(), entry);
-        if due {
-            findings.push(Finding {
-                key: issue.key.clone(),
-                summary: issue.summary.chars().take(160).collect(),
-                status: issue.status.clone(),
-                assignee: issue.assignee.clone(),
-                priority: issue.priority.clone(),
-                priority_weight: issue.priority_weight(),
-                points,
-                estimated: issue.points.is_some(),
-                idle_hours: round(idle),
-                allowance_hours: round(allowance),
-                updated: issue.updated_text.clone(),
-                report: reports,
-            });
-        }
+        findings.push(Finding {
+            key: issue.key.clone(),
+            summary: issue.summary.chars().take(160).collect(),
+            status: issue.status.clone(),
+            assignee: issue.assignee.clone(),
+            priority: issue.priority.clone(),
+            priority_weight: issue.priority_weight(),
+            points,
+            estimated: issue.points.is_some(),
+            idle_hours: round(idle),
+            allowance_hours: round(allowance),
+            updated: issue.updated_text.clone(),
+            report: reports,
+        });
     }
     // Longest overdue first.
     findings.sort_by(|a, b| {

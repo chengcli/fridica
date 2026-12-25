@@ -7,6 +7,7 @@
 //! starts one, and closing the thread, finishing the sprint or pausing stops
 //! it. All it keeps is `jira_watch` in the thread's context.
 mod board;
+mod inactivity;
 pub mod progress;
 pub mod ruling;
 mod shadow;
@@ -20,12 +21,12 @@ use crate::{
 use anyhow::{anyhow, ensure, Context as _, Result};
 pub use fridica_agent::jira::{Coverage as PageCoverage, SearchResult};
 use fridica_core::coordination::{observe, Coverage, Observation, WatchCursor};
-use fridica_core::store::{transact, NewAsk, ObligationChange, Unit};
+use fridica_core::store::{transact, NewAsk, Unit};
 use serde::Serialize;
 use serde_json::{json, Value};
 use stall::{Finding, Issue};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
     time::Duration,
 };
@@ -133,6 +134,8 @@ pub struct Report {
     /// the configured one; below the configured minimum it is too.
     pub samples: usize,
     pub stalled: Vec<Finding>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub waiting: BTreeMap<String, progress::Wait>,
     pub progress: Vec<progress::Signal>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rulings: Vec<ruling::Decision>,
@@ -156,10 +159,8 @@ fn record_from(state: &Value, target: &Target) -> Value {
     let mut record = serde_json::Map::new();
     for row in state["alerted"].as_array().into_iter().flatten() {
         if let Some(key) = row["key"].as_str() {
-            let mut entry = json!({"updated":row["updated"],"reports":row["reports"]});
-            if let Some(interval) = row["interval"].as_u64() {
-                entry["interval"] = json!(interval);
-            }
+            let mut entry = row.clone();
+            entry.as_object_mut().unwrap().remove("key");
             record.insert(key.to_owned(), entry);
         }
     }
@@ -324,13 +325,17 @@ pub async fn check(
         );
         ruling::reconcile(state, target, &mut rulings);
     }
-    let (stalled, record) = stall::stalled(
-        &issues,
-        rate.hours_per_point,
-        settings,
-        &record_from(state, target),
-        now,
-    );
+    let (progress, waiting) = progress::assess(&issues, &rulings, now);
+    let previous = record_from(state, target);
+    let (mut stalled, mut record) =
+        stall::stalled(&issues, rate.hours_per_point, settings, &previous, now);
+    stalled.retain(|f| {
+        if waiting.contains_key(&f.key) {
+            inactivity::restore(&mut record, &previous, &f.key);
+            return false;
+        }
+        true
+    });
     let report = Report {
         sprint: target.url.clone(),
         open,
@@ -338,7 +343,8 @@ pub async fn check(
         hours_per_point: rate.hours_per_point,
         samples: rate.samples,
         stalled,
-        progress: progress::scan(&issues, &rulings, now),
+        waiting,
+        progress,
         rulings,
         done,
     };
@@ -425,6 +431,14 @@ pub fn watches(u: &mut dyn Unit, config: &Config) -> Result<Vec<Watched>> {
 }
 
 fn due_watches(u: &mut dyn Unit, config: &Config, now: f64) -> Result<Vec<Watched>> {
+    let mut found = owned_watches(u, config, now)?;
+    found.retain(|watch| watch.state["paused"] != true);
+    Ok(found)
+}
+
+// Pausing board reads does not pause the parent or its existing obligations.
+// Thread controls, in contrast, are applied by the store's due_watches query.
+fn owned_watches(u: &mut dyn Unit, config: &Config, now: f64) -> Result<Vec<Watched>> {
     let site = &config.jira.story_points.site;
     let mut found = Vec::new();
     for thread in u.due_watches(now)? {
@@ -435,7 +449,6 @@ fn due_watches(u: &mut dyn Unit, config: &Config, now: f64) -> Result<Vec<Watche
         let state = &context["jira_watch"];
         let same = state["sprint"] == target.url.as_str();
         if &target.site != site
-            || state["paused"] == true
             || (same && state["done"] == true)
             || !config.slack.channels.contains(&thread.channel)
             || thread.workspace != config.slack.workspace
@@ -661,6 +674,7 @@ impl<B: Board> Watcher<B> {
         now: f64,
     ) -> Result<Option<Report>> {
         let watched = watched.clone();
+        let config = self.config.clone();
         let shadow = self.config.jira.watch.shadow;
         let board = self
             .config
@@ -671,31 +685,8 @@ impl<B: Board> Watcher<B> {
         let next_due = self.clock.now() + f64::from(self.config.jira.watch.interval_minutes) * 60.;
         transact(&*self.store, move |u| {
             let Some(state) = watched.validate(u, claim)? else { return Ok(None) };
+            inactivity::coordinate(u, &config, &watched, &mut report.stalled, &mut record)?;
             let Watched {session, target, ..} = watched;
-            // An acknowledged wait belongs to this exact Jira revision.
-            // A deferral already owns its next wake-up. Keep the original
-            // report count while the parent is handling or declining it.
-            if state["sprint"] == target.url.as_str() {
-                for old in state["alerted"].as_array().into_iter().flatten() {
-                    let (Some(key), Some(id)) = (old["key"].as_str(), old["ask"].as_str()) else {
-                        continue;
-                    };
-                    let Some(entry) = record.get_mut(key) else {
-                        continue;
-                    };
-                    if old["updated"] != entry["updated"] {
-                        continue;
-                    }
-                    entry["ask"] = json!(id);
-                    if report.stalled.iter().any(|f| f.key == key)
-                        && matches!(u.obligation_state(id)?.as_str(), "open" | "awaiting_delivery" | "declined" | "deferred")
-                    {
-                        report.stalled.retain(|f| f.key != key);
-                        *entry = old.clone();
-                        entry.as_object_mut().unwrap().remove("key");
-                    }
-                }
-            }
             let progress = progress::ask(&session, &target, &state, &report.progress, now);
             let new_progress = if let Some(ask) = progress {
                 let n = if shadow {
@@ -728,20 +719,7 @@ impl<B: Board> Watcher<B> {
             } else {
                 vec![]
             };
-            // Once no issue is stalled, reports nobody has acted on say
-            // nothing true any more: withdraw them.
-            let mut withdrawn = 0;
-            if record.as_object().is_none_or(serde_json::Map::is_empty) {
-                for id in asks.drain(..) {
-                    let change = ObligationChange {
-                        id,
-                        state: "declined".into(),
-                        details: r#"{"reason":"the issues have had Jira activity since"}"#.into(),
-                        due: None,
-                    };
-                    withdrawn += usize::from(u.change_obligations(&session, &[change], now)?);
-                }
-            }
+            let withdrawn = inactivity::withdraw(u, &session, &mut asks, &mut record, &report, now)?;
             let mut asked = Value::Null;
             if !report.stalled.is_empty() {
                 let ask = ask(&session, &target, &report, now);
@@ -757,11 +735,14 @@ impl<B: Board> Watcher<B> {
             let board_state = if board {
                 Some(board::update(u,&session,&state,claim,&report,&issues,now)?)
             } else { None };
+            let stalled = record.as_object().into_iter().flatten()
+                .filter(|(key,_)| !report.waiting.contains_key(*key)).count();
+            let waiting: Vec<_> = report.waiting.iter().map(|(key, reason)| json!({"key":key,"reason":reason})).collect();
             let mut state = json!({"jira_watch":{
                 "sprint":target.url, "last_poll":now, "last_error":null, "next_due":next_due, "failures":null,
                 "hours_per_point":report.hours_per_point, "samples":report.samples,
                 "open":report.open, "in_progress":report.in_progress,
-                "stalled":record.as_object().map_or(0, serde_json::Map::len),
+                "stalled":stalled, "waiting":waiting,
                 "alerted":record_rows(&record),
                 "asks":asks, "rulings":rulings, "progress":report.progress,
                 "done":report.done.then_some(true),
