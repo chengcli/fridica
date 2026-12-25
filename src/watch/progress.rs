@@ -19,7 +19,32 @@ pub enum Signal {
     SprintDone,
 }
 
+/// Positive evidence that inactivity is expected. Only the ruling workflow
+/// handles decisions that it actually inspected on this poll.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wait {
+    Status,
+    FutureStart,
+    OpenBlocker,
+    Ruling,
+}
+
+fn waiting_status(issue: &Issue) -> bool {
+    ["In Review", "Blocked", "On Hold"]
+        .iter()
+        .any(|status| status.eq_ignore_ascii_case(issue.status.trim()))
+}
+
 pub fn scan(issues: &[Issue], rulings: &[ruling::Decision], now: f64) -> Vec<Signal> {
+    assess(issues, rulings, now).0
+}
+
+pub(super) fn assess(
+    issues: &[Issue],
+    rulings: &[ruling::Decision],
+    now: f64,
+) -> (Vec<Signal>, BTreeMap<String, Wait>) {
     let by_key: BTreeMap<_, _> = issues.iter().map(|i| (i.key.as_str(), i)).collect();
     let mut children = BTreeMap::<&str, Vec<&Issue>>::new();
     let mut blockers = BTreeMap::<&str, BTreeSet<&str>>::new();
@@ -35,17 +60,32 @@ pub fn scan(issues: &[Issue], rulings: &[ruling::Decision], now: f64) -> Vec<Sig
         }
     }
     let mut signals = vec![];
+    let mut waiting = BTreeMap::new();
     let is_ruling = |issue: &Issue| issue.ruling || rulings.iter().any(|r| r.key == issue.key);
-    let implementing = |issue: &Issue| {
-        issue.watched()
-            && !is_ruling(issue)
-            && !["In Review", "Blocked", "On Hold"]
-                .iter()
-                .any(|status| status.eq_ignore_ascii_case(issue.status.trim()))
-    };
+    let implementing =
+        |issue: &Issue| issue.watched() && !is_ruling(issue) && !waiting_status(issue);
     let mut implementation = false;
     let mut active = false;
     for (&key, issue) in &by_key {
+        if issue.watched() {
+            let reason = if rulings.iter().any(|r| r.key == key) {
+                Some(Wait::Ruling)
+            } else if waiting_status(issue) {
+                Some(Wait::Status)
+            } else if issue.started.is_some_and(|start| start > now) {
+                Some(Wait::FutureStart)
+            } else if blockers.get(key).is_some_and(|deps| {
+                deps.iter()
+                    .any(|&k| k != key && by_key.get(k).is_some_and(|i| i.open()))
+            }) {
+                Some(Wait::OpenBlocker)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                waiting.insert(key.to_owned(), reason);
+            }
+        }
         if !issue.open() || is_ruling(issue) {
             continue;
         }
@@ -98,7 +138,7 @@ pub fn scan(issues: &[Issue], rulings: &[ruling::Decision], now: f64) -> Vec<Sig
     if !issues.is_empty() && issues.iter().all(|i| !i.open()) {
         signals.push(Signal::SprintDone);
     }
-    signals
+    (signals, waiting)
 }
 
 /// Persist the active set, so an unchanged condition survives restarts

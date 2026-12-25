@@ -1017,6 +1017,24 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
                 return cached.ok_or_else(|| failure(Failure::Refusal, "saved_file_not_verified"));
             }
         }
+        // Also reserved: the daemon starts a command the owner registered. The
+        // job only names it, and no backend session is involved.
+        if let Some(name) = super::launches::requested(&t.job.brief) {
+            if t.spec.machine.transport != "local" {
+                return Err(failure(Failure::Refusal, "launch_requires_local_machine"));
+            }
+            return super::launches::start(
+                &t.config,
+                name,
+                &t.job.id,
+                t.clock.now(),
+                std::env::vars_os().collect(),
+                &t.spec.excluded_env,
+            )
+            .await
+            .map(|outcome| (outcome, vec![]))
+            .map_err(|_| failure(Failure::Execution, "launch_record_failed"));
+        }
         t.factory.prepare(t.spec.clone()).await;
         let prepared = t.io.prepare(t.spec.clone(), t.job.clone()).await?;
         // A clean job leaves the worker's own session and fingerprint intact.

@@ -7,6 +7,7 @@ pub mod fetch;
 pub mod inputs;
 pub mod instructions;
 pub mod launcher;
+pub(crate) mod launches;
 pub(crate) mod mcp_probe;
 pub(crate) mod profiles;
 pub mod progress;

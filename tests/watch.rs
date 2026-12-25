@@ -13,6 +13,8 @@ use std::sync::{
 
 #[path = "support/coordination_trace.rs"]
 mod coordination_trace;
+#[path = "support/watch_shared.rs"]
+mod shared;
 #[path = "support/watch_trace.rs"]
 mod watch_trace;
 use coordination_trace::Trace;
@@ -447,6 +449,38 @@ fn decision(comments: Vec<Value>) -> Value {
 const SUGGESTION: &str = "Suggested ruling [CANOE-147]\nUse the reference floor.";
 
 #[tokio::test]
+async fn an_in_progress_ruling_uses_only_the_decision_workflow() {
+    let mut h = Harness::new().await;
+    *h.board.sprint.lock().unwrap() = vec![row("CANOE-147", "In Progress", None)];
+    let mut comments = vec![comment(1, "pi", SUGGESTION)];
+    *h.board.rulings.lock().unwrap() = vec![decision(comments.clone())];
+    let reports = h.pass().await;
+    assert!(reports[0].1.stalled.is_empty());
+    assert_eq!(
+        reports[0].1.waiting["CANOE-147"],
+        watch::progress::Wait::Ruling
+    );
+    assert_eq!(
+        h.scalar("SELECT count(*) || '' FROM obligations").await,
+        "0"
+    );
+
+    comments.push(comment(2, "pi", "Agree"));
+    *h.board.rulings.lock().unwrap() = vec![decision(comments)];
+    h.later(1.);
+    assert!(h.pass().await[0].1.stalled.is_empty());
+    assert_eq!(
+        h.scalar("SELECT group_concat(json_extract(source_json,'$.action')) FROM obligations")
+            .await,
+        "agree"
+    );
+    assert_eq!(
+        h.scalar("SELECT count(*) || '' FROM obligations").await,
+        "1"
+    );
+}
+
+#[tokio::test]
 async fn pi_decision_wakes_without_a_stall_and_survives_repolls() {
     let mut h = Harness::new().await;
     *h.board.sprint.lock().unwrap() = vec![row("CANOE-147", "To Do", None)];
@@ -763,6 +797,103 @@ fn progress_respects_link_direction_missing_blockers_and_review_only_work() {
 }
 
 #[tokio::test]
+async fn known_waits_keep_progress_checks_and_resume_without_spending_an_alert() {
+    use watch::progress::{Signal, Wait};
+    let mut h = Harness::new().await;
+    let mut rows = vec![];
+    for (key, status) in [
+        ("PM-1", "Blocked"),
+        ("PM-2", " on HOLD "),
+        ("PM-3", "In Review"),
+    ] {
+        let mut held = row(key, "In Progress", None);
+        held["fields"]["status"]["name"] = json!(status);
+        rows.push(held);
+    }
+    rows[0]["fields"]["assignee"] = Value::Null;
+    let mut future = row("PM-4", "In Progress", None);
+    future["fields"]["customfield_10015"] = json!("2026-12-15");
+    rows.push(future);
+    *h.board.sprint.lock().unwrap() = rows;
+    let reports = h.pass().await;
+    let report = &reports[0].1;
+    assert_eq!(report.in_progress, 4);
+    assert!(report.stalled.is_empty());
+    assert_eq!(report.waiting.len(), 4);
+    assert_eq!(report.waiting["PM-2"], Wait::Status);
+    assert_eq!(report.waiting["PM-4"], Wait::FutureStart);
+    assert!(report
+        .progress
+        .contains(&Signal::UnassignedWork { key: "PM-1".into() }));
+    assert_eq!(h.state().await["alerted"], json!([]));
+
+    h.later(8.);
+    let reports = h.pass().await;
+    assert_eq!(reports[0].1.stalled.len(), 1);
+    assert_eq!(reports[0].1.stalled[0].key, "PM-4");
+    assert_eq!(reports[0].1.stalled[0].report, 1);
+    assert_eq!(h.state().await["waiting"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn only_confirmed_open_blockers_quiet_idle_work_in_either_direction() {
+    let mut h = Harness::new().await;
+    let mut blocker = row("PM-1", "To Do", None);
+    blocker["fields"]["issuelinks"] =
+        json!([{"type":{"outward":"blocks"},"outwardIssue":{"key":"PM-2"}}]);
+    let dependent = |key: &str, prerequisite: &str| {
+        let mut issue = row(key, "In Progress", None);
+        issue["fields"]["issuelinks"] =
+            json!([{"type":{"inward":"is blocked by"},"inwardIssue":{"key":prerequisite}}]);
+        issue
+    };
+    *h.board.sprint.lock().unwrap() = vec![
+        blocker,
+        row("PM-2", "In Progress", None),
+        dependent("PM-3", "PM-1"),
+        dependent("PM-4", "MISSING-1"),
+    ];
+    let reports = h.pass().await;
+    let report = &reports[0].1;
+    assert_eq!(
+        json!(report.waiting),
+        json!({"PM-2":"open_blocker","PM-3":"open_blocker"})
+    );
+    assert_eq!(report.stalled.len(), 1);
+    assert_eq!(report.stalled[0].key, "PM-4");
+    h.board.sprint.lock().unwrap()[0]["fields"]["status"]["statusCategory"]["name"] = json!("Done");
+    h.later(1.);
+    let reports = h.pass().await;
+    let report = &reports[0].1;
+    assert!(report.waiting.is_empty());
+    assert_eq!(report.progress.len(), 2);
+    assert_eq!(report.stalled.len(), 2);
+    assert_eq!(h.state().await["waiting"], json!([]));
+}
+
+#[tokio::test]
+async fn an_open_blocker_withdraws_only_the_affected_ask_and_allows_it_to_return() {
+    let mut h = Harness::new().await;
+    let mut task = row("PM-1", "In Progress", None);
+    task["fields"]["issuelinks"] =
+        json!([{"type":{"inward":"is blocked by"},"inwardIssue":{"key":"PM-2"}}]);
+    *h.board.sprint.lock().unwrap() = vec![task, row("PM-2", "Done", None)];
+    assert_eq!(h.pass().await[0].1.stalled.len(), 1);
+    {
+        let mut rows = h.board.sprint.lock().unwrap();
+        rows[1] = row("PM-2", "To Do", None);
+        rows.push(row("PM-3", "In Progress", None));
+    }
+    h.later(1.);
+    let reports = h.pass().await;
+    assert_eq!(reports[0].1.stalled[0].key, "PM-3");
+    assert_eq!(h.scalar("SELECT state FROM obligations WHERE json_extract(source_json,'$.issues[0].key')='PM-1'").await, "declined");
+    h.board.sprint.lock().unwrap()[1] = row("PM-2", "Done", None);
+    h.later(1.);
+    assert_eq!(h.pass().await[0].1.stalled[0].key, "PM-1");
+}
+
+#[tokio::test]
 async fn a_deferred_report_keeps_its_checkpoint_without_another_ask() {
     let mut h = Harness::new().await;
     *h.board.sprint.lock().unwrap() = vec![row("PM-1", "In Progress", None)];
@@ -780,13 +911,27 @@ async fn a_deferred_report_keeps_its_checkpoint_without_another_ask() {
         .unwrap();
     h.later(24.);
     assert!(h.pass().await[0].1.stalled.is_empty());
+    // A new Jira revision records the hold. Keep the parent's scheduled wake.
+    {
+        let mut rows = h.board.sprint.lock().unwrap();
+        rows[0]["fields"]["status"]["name"] = json!("On Hold");
+        rows[0]["fields"]["updated"] = json!("2026-12-15T16:14-0500");
+    }
+    h.later(4.);
+    assert!(h.pass().await[0].1.stalled.is_empty());
     assert_eq!(
-        h.scalar("SELECT group_concat(state) FROM obligations")
+        h.scalar("SELECT group_concat(state) FROM obligations WHERE json_extract(source_json,'$.kind')='jira_watch'")
             .await,
         "deferred"
     );
     assert_eq!(
-        h.store.transact(move |u| u.queue_due(until)).await.unwrap(),
+        h.store
+            .transact(move |u| {
+                u.queue_due(until - 1.)?;
+                u.queue_due(until)
+            })
+            .await
+            .unwrap(),
         1
     );
 }

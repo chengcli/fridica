@@ -105,6 +105,12 @@ project = "~/project"             # an existing directory; each job slot works i
 # [machines.greatlakes.workspaces]
 # scratch = "/scratch/myaccount/me"
 
+# [launches.nightly]              # a long-running command Fridica may start for you, outside a worker job.
+# argv = ["/opt/runs/start_queue.py"]   # exact command, no shell; jobs can only name it
+# sha256 = "<sha256sum of argv[0]>"     # a changed program is refused
+# description = "Nine nightly runs on the GPU, about 9 h"
+# confirm_seconds = 300           # how long the job waits for the command to exit before reporting "still running"
+
 # [credentials]
 # host_only_env = ["ADS_TOKEN"]   # keep the host token local even when an attached MCP server requests it
 
