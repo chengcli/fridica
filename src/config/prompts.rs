@@ -6,5 +6,7 @@
 pub const ACTION: &str = include_str!("../../assets/prompts/parent-action.md").trim_ascii_end();
 /// The triage call's answer.
 pub const TRIAGE: &str = include_str!("../../assets/prompts/parent-triage.md").trim_ascii_end();
+/// How the parent uses `[launches]`, added only when some are registered.
+pub const LAUNCHES: &str = include_str!("../../assets/prompts/parent-launches.md").trim_ascii_end();
 /// Closes every parent and worker prompt, before the data.
 pub const UNTRUSTED: &str = include_str!("../../assets/prompts/untrusted.md").trim_ascii_end();
