@@ -1983,6 +1983,58 @@ async fn report_files_stay_private_and_local_redelivery_requires_verified_bytes(
     h.runtime.close().await.unwrap();
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn a_registered_launch_runs_in_the_daemon_once_and_never_reaches_a_worker() {
+    use std::os::unix::fs::PermissionsExt;
+    let tools = tempfile::tempdir().unwrap();
+    let program = tools.path().canonicalize().unwrap().join("queue.sh");
+    let script = "#!/bin/sh\necho started >> count\necho QUEUE-UP\n";
+    std::fs::write(&program, script).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let launches = format!(
+        "[launches.queue]\nargv=[\"{}\"]\nsha256=\"{:x}\"\ndescription=\"Nine runs\"\n",
+        program.display(),
+        <sha2::Sha256 as sha2::Digest>::digest(script.as_bytes())
+    );
+    let start = |name: &str| {
+        json!({"delegations":[{"brief":format!("Start registered launch {name}"),
+            "machine":"local","workspace":"project","ephemeral":true}]})
+    };
+    let h = Harness::with_machines(
+        vec![start("queue"), json!({})],
+        false,
+        Arc::new(CollectedFiles),
+        &launches,
+        None,
+    )
+    .await;
+    h.intake(false).await;
+    h.runtime.pass().await.unwrap();
+    // No permit is released to the scripted worker: only the daemon can finish.
+    h.finish(0, 1).await;
+    h.runtime.pass().await.unwrap();
+    for (name, total) in [("queue", 2), ("quue", 3)] {
+        // A report posted as it stands takes no parent turn and leaves its answer.
+        h.parent.responses.lock().unwrap().clear();
+        instruction(&h, start(name)).await;
+        h.runtime.pass().await.unwrap();
+        h.finish(0, total).await;
+        h.parent.responses.lock().unwrap().push_back(json!({}));
+        h.runtime.pass().await.unwrap();
+    }
+    let results = h
+        .scalar("SELECT group_concat(result_json,'|') FROM (SELECT result_json FROM jobs ORDER BY rowid)")
+        .await;
+    let results: Vec<_> = results.split('|').collect();
+    assert!(results[0].contains("QUEUE-UP") && results[0].contains("exited with code 0"));
+    assert!(results[1].contains("at most once"), "{}", results[1]);
+    assert!(results[2].contains("no launch with that name"));
+    let count = std::fs::read_to_string(tools.path().join("count")).unwrap();
+    assert_eq!(count, "started\n");
+    h.runtime.close().await.unwrap();
+}
+
 #[tokio::test]
 async fn remote_startup_failure_recovers_a_verified_file_once_on_a_local_worker() {
     use sha2::{Digest, Sha256};

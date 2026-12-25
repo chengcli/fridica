@@ -89,6 +89,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
             "isolation",
             "placement",
             "egress",
+            "launches",
         ],
         "top level",
     )?;
@@ -142,6 +143,8 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     removed_isolation_settings(root)?;
     let isolation: super::isolation::Settings = decode(root.get("isolation"))?;
     progress_bounds(&limits)?;
+    let launches: super::launches::Launches = decode(root.get("launches"))?;
+    super::launches::validate(&launches, limits.job_timeout)?;
     let config = Config {
         owner,
         slack,
@@ -162,6 +165,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         isolation,
         placement,
         egress,
+        launches,
         path,
         fingerprint: format!("{:x}", Sha256::digest(source.as_bytes())),
     };

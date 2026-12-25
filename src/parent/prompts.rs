@@ -1,5 +1,5 @@
 pub use crate::config::prompts::UNTRUSTED;
-use crate::config::prompts::{ACTION, TRIAGE};
+use crate::config::prompts::{ACTION, LAUNCHES, TRIAGE};
 use crate::{
     config::{contract, Config},
     core::parent::ParentRequest,
@@ -34,6 +34,11 @@ pub fn build(
     };
     if matches!(request.call.as_str(), "decide" | "repair") {
         crate::workers::deliverables::parent_schema(&mut schema);
+    }
+    let launches = !config.launches.is_empty() && request.call != "triage";
+    if launches {
+        instructions.push_str(LAUNCHES);
+        instructions.push('\n');
     }
     if config.jira.enabled && matches!(request.call.as_str(), "decide" | "repair") {
         instructions.push('\n');
@@ -105,6 +110,9 @@ pub fn build(
             m.workspaces.iter().filter_map(|w| crate::github::mcp::target(config, &m.name, &w.policy)
                 .map(|_| json!({"machine":m.name,"workspace":w.name,"read_only":w.policy.mode=="read-only"}))))
             .collect::<Vec<_>>());
+    }
+    if launches {
+        data["registered_launches"] = json!(crate::workers::launches::listing(config));
     }
     if request.call != "triage" && !request.github_state.is_empty() {
         data["github_state"] = json!(request.github_state);

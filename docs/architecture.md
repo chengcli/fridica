@@ -125,6 +125,10 @@ without creating a Slack message.
 - **Workers across daemon restarts.** Workers do not survive a daemon restart; jobs
   that were running become interrupted. A future option is `codex app-server daemon`
   with `proxy` over SSH, the same pattern Codex Desktop uses.
+- **Long-running commands.** Nothing a sandboxed worker starts outlives its job. A
+  command registered in `[launches]` is started by the daemon instead, through a
+  reserved job (`workers/launches.rs`) that names it and uses no backend session.
+  It is claimed durably before the start, so each name starts at most once.
 - **Approvals.** Claude's `can_use_tool` control protocol is internal to the Agent
   SDK. `policy.claude_prompts = "none"` falls back to deny-all prompts.
 - **Codex configuration.** `codex app-server` loads the machine owner's

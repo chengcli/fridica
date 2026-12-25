@@ -111,6 +111,41 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
 }
 
 #[test]
+fn registered_launches_need_an_exact_program_and_hash() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    setup(&root);
+    let source = basic(&root);
+    let parse = |section: &str| {
+        let source = format!("{source}\n{section}");
+        loader::parse(&source, &root.join("config.toml"), &context(&root))
+    };
+    let hash = "a".repeat(64);
+    assert!(parse("").unwrap().launches.is_empty());
+    let good = format!("[launches.nightly]\nargv=['/opt/start', '--all']\nsha256='{hash}'");
+    let launches = parse(&good).unwrap().launches;
+    assert_eq!(launches["nightly"].argv, ["/opt/start", "--all"]);
+    assert_eq!(launches["nightly"].confirm_seconds, 300.);
+    for (old, new) in [
+        ("nightly", "'../nightly'"),
+        ("'/opt/start'", "'start'"),
+        ("['/opt/start', '--all']", "[]"),
+        (hash.as_str(), "abc"),
+    ] {
+        assert!(parse(&good.replace(old, new)).is_err(), "{new}");
+    }
+    for extra in [
+        "shell=true",
+        "cwd='relative'",
+        "confirm_seconds=0",
+        "confirm_seconds=1e9",
+    ] {
+        assert!(parse(&format!("{good}\n{extra}")).is_err(), "{extra}");
+    }
+    assert!(parse("[launches.nightly]\nargv=['/opt/start']").is_err());
+}
+
+#[test]
 fn ruling_account_ids_are_optional_as_a_pair_and_validated() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

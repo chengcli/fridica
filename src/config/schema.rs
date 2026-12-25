@@ -217,6 +217,9 @@ pub struct Config {
     pub placement: Placement,
     #[serde(default, skip_serializing_if = "Egress::is_default")]
     pub egress: Egress,
+    /// Long-running commands the daemon may start, keyed by name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub launches: super::launches::Launches,
     pub path: PathBuf,
     pub fingerprint: String,
 }
