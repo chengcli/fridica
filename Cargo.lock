@@ -1062,13 +1062,16 @@ dependencies = [
 
 [[package]]
 name = "fridica-agent"
-version = "0.8.2"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c819dd26cfb1d7769a4c9e1e4849edd02c2d40468da30720225f69b7b71247c6"
+checksum = "a89398ce6fa0d4e1413e0b849acce62acbc50bfe9d893465ea1c95da3da1d0ea"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
+ "chrono",
+ "fridica-scholar",
  "gix",
+ "hosted-mcp-bridge",
  "interleaf",
  "octocrab",
  "percent-encoding",
@@ -1095,6 +1098,21 @@ dependencies = [
  "unicode-casefold",
  "users",
  "uuid",
+]
+
+[[package]]
+name = "fridica-scholar"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "076f6b409855bfd604de5158d81291c6f7877cdfcd31cea719bd0411decb5620"
+dependencies = [
+ "anyhow",
+ "hosted-mcp-bridge",
+ "reqwest 0.13.5",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -2035,6 +2053,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
 dependencies = [
  "digest 0.11.3",
+]
+
+[[package]]
+name = "hosted-mcp-bridge"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57a0cae821113ed27bb39e69d12962d5b36a4a992a970a79c40c44f286fb9531"
+dependencies = [
+ "anyhow",
+ "reqwest 0.13.5",
+ "rmcp",
+ "tokio",
 ]
 
 [[package]]

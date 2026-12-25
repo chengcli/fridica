@@ -44,6 +44,8 @@ impl Fixture {
             ("PATH", "/usr/bin:/bin"),
             ("KEPT", "yes"),
             ("SLACK_USER_TOKEN", "xoxp-private"),
+            ("SCHOLAR_AGENT_TOKEN", "scholar-private"),
+            ("SCHOLAR_TOKEN", "curator-private"),
         ]
         .map(|(k, v)| (k.into(), v.into()))
         .to_vec();
@@ -84,13 +86,13 @@ fn only_the_prefix_selects_a_launch_and_extra_text_is_not_a_known_name() {
 #[tokio::test]
 async fn a_launcher_that_detaches_its_work_reports_its_exit_and_leaves_the_work_running() {
     let f = fixture(
-        "echo \"args:$1 kept:$KEPT slack:$SLACK_USER_TOKEN\"\n(while [ ! -e stop ]; do sleep 0.05; done; touch finished) >/dev/null 2>&1 &\necho RUNNING",
+        "echo \"args:$1 kept:$KEPT slack:$SLACK_USER_TOKEN scholar:$SCHOLAR_AGENT_TOKEN$SCHOLAR_TOKEN\"\n(while [ ! -e stop ]; do sleep 0.05; done; touch finished) >/dev/null 2>&1 &\necho RUNNING",
         20.,
     );
     let (status, report, details) = f.start("run").await;
     assert_eq!(status, "done", "{report}");
     assert!(report.contains("exited with code 0"), "{report}");
-    assert!(report.contains("args:one arg kept:yes slack: RUNNING"));
+    assert!(report.contains("args:one arg kept:yes slack: scholar: RUNNING"));
     assert_eq!(details["state"], "exited");
     // The job is over; the work it left behind still answers.
     assert!(!f.tools().join("finished").exists());

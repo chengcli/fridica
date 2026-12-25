@@ -178,12 +178,7 @@ pub fn driver_spec(spec: &WorkerSpec, backend: Backend) -> fridica_agent::Spec {
         model: spec.model.clone(),
         reasoning_effort: spec.reasoning_effort.clone(),
         cwd: spec.workspace.path.clone(),
-        policy: fridica_agent::Policy {
-            mode: p.mode.clone(),
-            approvals: p.approvals.clone(),
-            network: p.network.clone(),
-            claude_prompts: p.claude_prompts.clone(),
-        },
+        policy: crate::config::research::agent_policy(p),
         confined: spec.confined(),
         // Scoped fetch must not run beside MCP servers that could reach out.
         forbid_mcp: !p.fetch_repos.is_empty(),

@@ -82,7 +82,8 @@ impl SystemLauncher {
     }
 }
 impl Launcher for SystemLauncher {
-    fn prepare(&self, spec: WorkerSpec) -> AdapterFuture<'_, ()> {
+    fn prepare(&self, mut spec: WorkerSpec) -> AdapterFuture<'_, ()> {
+        spec.mcp_servers.retain(|s| s.name != "scholar");
         Box::pin(async move { self.cleanup(&spec).await })
     }
     fn validate_config(&self, config: &Config) -> anyhow::Result<()> {
@@ -101,9 +102,10 @@ impl Launcher for SystemLauncher {
     fn admit(
         &self,
         config: Arc<Config>,
-        spec: WorkerSpec,
+        mut spec: WorkerSpec,
     ) -> AdapterFuture<'_, Result<(), WorkerFailure>> {
         Box::pin(async move {
+            spec.mcp_servers.retain(|s| s.name != "scholar");
             self.validate_config(&config)
                 .map_err(|_| failure(Failure::Refusal, "worker_isolation_configuration_changed"))?;
             if crate::github::mcp::target(&config, &spec.machine.name, &spec.workspace.policy)
@@ -208,13 +210,42 @@ impl Launcher for SystemLauncher {
             .is_some_and(|expected| spec.mcp_servers.iter().any(|s| s == &expected));
         let mut spec = spec.clone();
         let jira = spec.mcp_servers.iter().find(|s| s.name == "jira");
-        let mut strip_jira = crate::config::jira::RETIRED_TOKENS.to_vec();
+        let mut strip = crate::config::jira::RETIRED_TOKENS.to_vec();
         let token = crate::config::jira::TOKEN_ENV;
         if !jira.is_some_and(|s| s.env_vars.iter().any(|v| v == token)) {
-            strip_jira.push(token);
+            strip.push(token);
+        }
+        // Service and ingestion credentials never belong in a worker. Keep only
+        // target-local variables requested by the attached Scholar registration.
+        strip.extend([
+            "SCHOLAR_TOKEN",
+            "SCHOLAR_DATABASE_URL",
+            "SCHOLAR_WORKER_TOKEN",
+            "SCHOLAR_CONTENT_GRANTS",
+            "SCHOLAR_OPENALEX_API_KEY",
+        ]);
+        let scholar = spec.mcp_servers.iter().find(|s| s.name == "scholar");
+        let mut local_scholar = BTreeMap::new();
+        for name in [
+            "SCHOLAR_URL",
+            "SCHOLAR_AGENT_TOKEN",
+            "SCHOLAR_CONTENT_TOKEN",
+        ] {
+            if !scholar.is_some_and(|s| s.env_vars.iter().any(|v| v == name)) {
+                strip.push(name);
+            } else if spec.machine.transport == "local" {
+                let key = std::ffi::OsStr::new(name);
+                if let Some(value) = self.environment.get(key) {
+                    if process::worker_variable_allowed(key, value, &spec.excluded_env) {
+                        local_scholar.insert(key.to_owned(), value.clone());
+                    } else {
+                        strip.push(name);
+                    }
+                }
+            }
         }
         spec.excluded_env
-            .extend(strip_jira.iter().map(|name| (*name).into()));
+            .extend(strip.iter().map(|name| (*name).into()));
         if !native_allowed {
             spec.excluded_env.push(NATIVE_ENV.into());
         }
@@ -281,7 +312,7 @@ impl Launcher for SystemLauncher {
         // Python activation. Confined/Codex-startup helpers use excluded_env instead.
         let guarded = |command: Vec<String>| {
             let mut words = vec!["/usr/bin/env".into()];
-            for name in strip_jira
+            for name in strip
                 .iter()
                 .copied()
                 .chain((!native_available).then_some(NATIVE_ENV))
@@ -419,7 +450,7 @@ impl Launcher for SystemLauncher {
                         *script = crate::exec::shell::join(&prefix);
                     }
                 }
-                let launch = crate::exec::python::activate(
+                let mut launch = crate::exec::python::activate(
                     launch,
                     &spec.machine.transport,
                     &spec.python_env,
@@ -433,6 +464,7 @@ impl Launcher for SystemLauncher {
                         .collect::<Vec<_>>();
                     crate::exec::credentials::forward(launch, &spec.excluded_env, &names)
                 } else {
+                    launch.env.extend(local_scholar);
                     Ok(launch)
                 }
             })

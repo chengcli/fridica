@@ -4,7 +4,7 @@
 
 ## Branch and compatibility
 
-The [daemon manifest](../Cargo.toml) and [lockfile](../Cargo.lock) support a standalone checkout. Cargo resolves [fridica-core 0.7.1](https://crates.io/crates/fridica-core/0.7.1), [fridica-store-sqlite 0.5.1](https://crates.io/crates/fridica-store-sqlite/0.5.1), [fridica-agent 0.8.2](https://crates.io/crates/fridica-agent/0.8.2) and [fridica-slack 0.2.3](https://crates.io/crates/fridica-slack/0.2.3) from crates.io.
+The [daemon manifest](../Cargo.toml) and [lockfile](../Cargo.lock) support a standalone checkout. Cargo resolves [fridica-core 0.7.1](https://crates.io/crates/fridica-core/0.7.1), [fridica-store-sqlite 0.5.1](https://crates.io/crates/fridica-store-sqlite/0.5.1), [fridica-agent 0.9.0](https://crates.io/crates/fridica-agent/0.9.0) and [fridica-slack 0.2.3](https://crates.io/crates/fridica-slack/0.2.3) from crates.io.
 
 Run `cargo tree --locked -i fridica-core` to verify that the daemon and SQLite store share one core crate. The store's `testing` feature enables migration fault injection in tests. The [development checks](../README.md#development) cover the standalone build, tests and packaging.
 

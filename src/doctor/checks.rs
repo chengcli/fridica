@@ -380,6 +380,8 @@ async fn machine(
                 }
                 use crate::research::Service;
                 let (label, success) = match service {
+                    Service::Scholar => ("Scholar", "authenticated a read-only metadata search"),
+                    Service::Zotero => ("Zotero", "found search tools for the connected library"),
                     Service::Jira => ("Jira", "listed projects on the configured Jira site"),
                     Service::Scix => ("NASA ADS (SciX)", "ADS accepted the worker token"),
                     Service::Overleaf => (
@@ -425,6 +427,11 @@ async fn machine(
                     server,
                     Some(&probe.control),
                 ) {
+                    Ok((launch, _control))
+                        if matches!(service, Service::Scholar | Service::Zotero) =>
+                    {
+                        crate::workers::mcp_probe::library(launch, service, probe.timeout).await
+                    }
                     Ok((launch, _control)) => {
                         let marker = format!("fridica-{}-mcp:ready\n", service.name());
                         match crate::exec::probe::run(launch, probe.timeout).await {
@@ -453,7 +460,12 @@ async fn machine(
                 if passed {
                     report.add(Status::Pass, name, success);
                 } else {
-                    report.add(Status::Fail, name, format!("check the worker binary, credentials and service configuration with fridica {}-mcp --probe", service.name()));
+                    let advice = match service {
+                        Service::Scholar => "check fridica-scholar-mcp, SCHOLAR_URL and Scholar agent credentials on the worker".into(),
+                        Service::Zotero => "check fridica, zotero-mcp and the connected Zotero library on the worker".into(),
+                        _ => format!("check the worker binary, credentials and service configuration with fridica {}-mcp --probe", service.name()),
+                    };
+                    report.add(Status::Fail, name, advice);
                 }
             }
         }

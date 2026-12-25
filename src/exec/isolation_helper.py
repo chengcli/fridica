@@ -43,6 +43,9 @@ def main():
     if home == "/" or not sys.argv[2:]:
         raise Refused()
     environment = worker_environment(request.get("excluded_env", []))
+    if preflight:
+        # SSH login or Python activation may have supplied target credentials.
+        environment = {k: v for k, v in environment.items() if not k.startswith("SCHOLAR_")}
     # Resolve private aliases too, but never use them as worker mount sources.
     private += [path(os.path.realpath(p)) for p in private]
     # A second hard-link name could live outside every masked directory. Do not

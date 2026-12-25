@@ -3,7 +3,7 @@ use anyhow::{bail, Context, Result};
 use rustix::process::{kill_process, kill_process_group, Pid, Signal};
 use std::{
     collections::BTreeMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     os::unix::process::ExitStatusExt,
     path::PathBuf,
     process::{ExitStatus, Stdio},
@@ -36,16 +36,22 @@ pub fn scrubbed_environment(
     let mut environment: BTreeMap<_, _> = inherited.into_iter().collect();
     environment.extend(extra.iter().map(|(k, v)| (k.into(), v.into())));
     environment.retain(|key, value| {
-        let name = key.to_string_lossy();
-        !excluded.iter().any(|k| key == k.as_str())
-            && !crate::config::jira::RETIRED_TOKENS.contains(&name.as_ref())
-            && !name.to_ascii_uppercase().contains("SLACK")
-            && !name.to_ascii_uppercase().starts_with("FRIDICA_")
-            && !TOKEN_PREFIXES
-                .iter()
-                .any(|prefix| value.to_string_lossy().starts_with(prefix))
+        !key.as_encoded_bytes().starts_with(b"SCHOLAR_")
+            && worker_variable_allowed(key, value, excluded)
     });
     environment
+}
+
+/// Also applies to target-local credentials attached after transport setup.
+pub(crate) fn worker_variable_allowed(key: &OsStr, value: &OsStr, excluded: &[String]) -> bool {
+    let name = key.to_string_lossy();
+    !excluded.iter().any(|k| key == k.as_str())
+        && !crate::config::jira::RETIRED_TOKENS.contains(&name.as_ref())
+        && !name.to_ascii_uppercase().contains("SLACK")
+        && !name.to_ascii_uppercase().starts_with("FRIDICA_")
+        && !TOKEN_PREFIXES
+            .iter()
+            .any(|prefix| value.to_string_lossy().starts_with(prefix))
 }
 
 /// Redact before truncation, including tokens not supplied in the secret list.

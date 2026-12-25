@@ -270,7 +270,10 @@ impl Supervisor {
             };
             let mut view = w.clone();
             view.slot = slot;
-            let jira_writer = if config.jira.enabled {
+            let owner_thread = if config.jira.enabled
+                || (config.scholar.enabled && config.scholar.allow_suggestions)
+                || (config.zotero.enabled && config.zotero.allow_imports)
+            {
                 let session = j.session_id.clone();
                 let owner = config.owner.slack_user.clone();
                 let workspace = config.slack.workspace.clone();
@@ -293,15 +296,19 @@ impl Supervisor {
                     &view,
                     &j.session_id,
                     crate::overleaf::worker::job_project(&j.brief),
-                    jira_writer,
+                    owner_thread,
                 )
                 .and_then(|mut spec| {
                     spec.instructions = self.factory.instructions(&config, &view)?;
                     if spec.instructions.trim().is_empty() {
                         bail!("worker instructions are empty");
                     }
-                    if spec.mcp_servers.iter().any(|s| s.name == "jira") && !jira_writer {
+                    if spec.mcp_servers.iter().any(|s| s.name == "jira") && !owner_thread {
                         spec.instructions.push_str("\nJira is read-only for this thread. Return evidence and proposed updates to the thread starter.");
+                    }
+                    for rule in spec.mcp_servers.iter().filter_map(crate::research::library_permissions) {
+                        spec.instructions.push('\n');
+                        spec.instructions.push_str(rule);
                     }
                     spec.profile = profile.cloned();
                     Ok(spec)
@@ -709,7 +716,7 @@ fn make_spec(
     w: &WorkerRecord,
     session_id: &str,
     project: Option<&str>,
-    jira_writer: bool,
+    owner_thread: bool,
 ) -> Result<WorkerSpec> {
     let m = config.machines.get(&w.machine).context("machine removed")?;
     if m.transport == "slurm" {
@@ -726,7 +733,13 @@ fn make_spec(
         mcp_servers: crate::github::mcp::servers(config, &m.name, &space.policy)
             .into_iter()
             .chain(crate::research::SERVICES.into_iter().filter_map(|service| {
-                service.server_at(config, &m.name, &workspace.policy, Some(&workspace.path))
+                service.server_for_thread(
+                    config,
+                    &m.name,
+                    &workspace.policy,
+                    Some(&workspace.path),
+                    owner_thread,
+                )
             }))
             .collect(),
         thread_project: project.map(str::to_owned),
@@ -757,11 +770,6 @@ fn make_spec(
         slot: w.slot,
         profile: None,
     };
-    if !jira_writer {
-        if let Some(jira) = spec.mcp_servers.iter_mut().find(|s| s.name == "jira") {
-            crate::research::restrict_jira(jira);
-        }
-    }
     if let Some(server) = crate::overleaf::worker::server(config, &spec) {
         if let Some(builtin) = spec.mcp_servers.iter_mut().find(|s| s.name == "overleaf") {
             *builtin = server;
