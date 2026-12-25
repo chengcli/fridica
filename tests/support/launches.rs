@@ -70,7 +70,10 @@ async fn until(what: &str, ready: impl Fn() -> bool) {
 
 #[test]
 fn only_the_prefix_selects_a_launch_and_extra_text_is_not_a_known_name() {
-    assert_eq!(requested("Start registered launch nightly\n"), Some("nightly"));
+    assert_eq!(
+        requested("Start registered launch nightly\n"),
+        Some("nightly")
+    );
     assert_eq!(
         requested("Start registered launch nightly --force"),
         Some("nightly --force")
