@@ -224,6 +224,9 @@ pub struct Config {
     /// Long-running commands the daemon may start, keyed by name.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub launches: super::launches::Launches,
+    /// Whether, and for how long, a worker's prepared run may outlive its job.
+    #[serde(default, skip_serializing_if = "super::detached::Settings::is_default")]
+    pub detached: super::detached::Settings,
     pub path: PathBuf,
     pub fingerprint: String,
 }

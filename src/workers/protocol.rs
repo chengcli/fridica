@@ -130,6 +130,15 @@ pub trait Factory: Send + Sync {
         config: &crate::config::Config,
         worker: &WorkerRecord,
     ) -> anyhow::Result<String>;
+    /// A command in the worker's confinement, without its backend's tools or
+    /// their credentials: a detached run is not a backend session.
+    fn detached(
+        &self,
+        _spec: &WorkerSpec,
+        _command: Vec<String>,
+    ) -> Result<crate::exec::process::Launch, WorkerFailure> {
+        Err(failure(Failure::Refusal, "detached_runs_unavailable"))
+    }
     /// Construct a handle only; external startup belongs in run(), after durable admission.
     fn create(&self, spec: WorkerSpec) -> Result<Arc<dyn Worker>, WorkerFailure>;
 }

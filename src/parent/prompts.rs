@@ -1,5 +1,5 @@
 pub use crate::config::prompts::UNTRUSTED;
-use crate::config::prompts::{ACTION, LAUNCHES, TRIAGE};
+use crate::config::prompts::{ACTION, DETACHED, LAUNCHES, TRIAGE};
 use crate::{
     config::{contract, Config},
     core::parent::ParentRequest,
@@ -38,6 +38,22 @@ pub fn build(
     let launches = !config.launches.is_empty() && request.call != "triage";
     if launches {
         instructions.push_str(LAUNCHES);
+        instructions.push('\n');
+    }
+    let detached: Vec<_> = config
+        .machines
+        .machines
+        .iter()
+        .flat_map(|m| {
+            m.workspaces
+                .iter()
+                .filter(|w| crate::config::detached::available(config, &m.name, &w.policy))
+                .map(|w| json!({"machine":m.name,"workspace":w.name}))
+        })
+        .collect();
+    let detached = (!detached.is_empty() && request.call != "triage").then_some(detached);
+    if detached.is_some() {
+        instructions.push_str(DETACHED);
         instructions.push('\n');
     }
     if config.jira.enabled && matches!(request.call.as_str(), "decide" | "repair") {
@@ -113,6 +129,10 @@ pub fn build(
     }
     if launches {
         data["registered_launches"] = json!(crate::workers::launches::listing(config));
+    }
+    if let Some(workspaces) = detached {
+        data["detached_run_workspaces"] =
+            json!({"max_hours":config.detached.max_hours,"workspaces":workspaces});
     }
     if request.call != "triage" && !request.github_state.is_empty() {
         data["github_state"] = json!(request.github_state);

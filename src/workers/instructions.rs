@@ -46,6 +46,10 @@ impl super::backend::Instructions for OwnerInstructions {
                 worker.session_id.replace([':', '.'], "-")
             ));
         }
+        if crate::config::detached::available(config, &machine.name, &workspace.policy) {
+            research.push('\n');
+            research.push_str(crate::config::prompts::WORKER_DETACHED);
+        }
         Ok(format!(
             "{}\n\n{}\n{UNTRUSTED}\n{NO_SIGN_OFF}\n{tools}\n{research}\n\nWorker data:\n{}",
             crate::config::provisions::shared(),

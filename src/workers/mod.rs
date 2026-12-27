@@ -3,6 +3,7 @@ pub mod backend;
 pub mod claude;
 pub mod codex;
 pub(crate) mod deliverables;
+pub(crate) mod detached;
 pub mod fetch;
 pub mod inputs;
 pub mod instructions;

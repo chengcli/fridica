@@ -13,7 +13,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsString,
     fs,
-    io::Read,
+    io::{Read, Seek, SeekFrom},
     path::{Component, Path, PathBuf},
 };
 
@@ -113,6 +113,29 @@ fn open_directory(path: &Path) -> Result<OwnedFd> {
     Ok(directory)
 }
 pub fn read_file(path: &Path, roots: &[PathBuf], limit: usize) -> Result<Vec<u8>> {
+    let mut data = vec![];
+    open_file(path, roots)?
+        .take(
+            u64::try_from(limit)?
+                .checked_add(1)
+                .context("artifact limit too large")?,
+        )
+        .read_to_end(&mut data)?;
+    if data.len() > limit {
+        bail!("artifact exceeded the size limit");
+    }
+    Ok(data)
+}
+/// The last `limit` bytes of a file of any size, opened as safely as the rest.
+pub(crate) fn read_tail(path: &Path, roots: &[PathBuf], limit: u64) -> Result<Vec<u8>> {
+    let mut file = open_file(path, roots)?;
+    let length = file.metadata()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(limit)))?;
+    let mut data = vec![];
+    file.take(limit).read_to_end(&mut data)?;
+    Ok(data)
+}
+fn open_file(path: &Path, roots: &[PathBuf]) -> Result<fs::File> {
     if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
         bail!("artifact path must be absolute without parent traversal");
     }
@@ -157,15 +180,5 @@ pub fn read_file(path: &Path, roots: &[PathBuf], limit: usize) -> Result<Vec<u8>
     if !file.metadata()?.is_file() {
         bail!("artifact is not a regular file");
     }
-    let mut data = vec![];
-    file.take(
-        u64::try_from(limit)?
-            .checked_add(1)
-            .context("artifact limit too large")?,
-    )
-    .read_to_end(&mut data)?;
-    if data.len() > limit {
-        bail!("artifact exceeded the size limit");
-    }
-    Ok(data)
+    Ok(file)
 }

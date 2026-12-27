@@ -111,6 +111,10 @@ project = "~/project"             # an existing directory; each job slot works i
 # description = "Nine nightly runs on the GPU, about 9 h"
 # confirm_seconds = 300           # how long the job waits for the command to exit before reporting "still running"
 
+# [detached]                      # runs a worker prepared that outlive its job and a Fridica restart
+# max_hours = 24                  # longest time one run may take; 0 turns them off (the default). A run keeps the
+#                                 # worker's sandbox, so this needs a confined workspace on this machine (gpu_confine).
+
 # [credentials]
 # host_only_env = ["ADS_TOKEN"]   # keep the host token local even when an attached MCP server requests it
 

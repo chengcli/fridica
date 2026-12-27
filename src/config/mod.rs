@@ -3,6 +3,7 @@ pub mod overleaf;
 pub mod research;
 pub use research as alphaxiv;
 pub mod contract;
+pub mod detached;
 pub mod editor;
 pub mod egress;
 pub mod github_mcp;
