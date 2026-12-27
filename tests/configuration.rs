@@ -111,6 +111,33 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
 }
 
 #[test]
+fn detached_runs_are_off_by_default_and_need_a_confined_local_workspace() {
+    use fridica::config::detached::available;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    setup(&root);
+    let source = basic(&root);
+    let parse = |section: &str| {
+        let source = format!("{source}\n{section}");
+        loader::parse(&source, &root.join("config.toml"), &context(&root))
+    };
+    assert!(!parse("").unwrap().detached.enabled());
+    for bad in ["max_hours=-1", "max_hours=nan", "max_hours=1e9", "hours=1"] {
+        assert!(parse(&format!("[detached]\n{bad}")).is_err(), "{bad}");
+    }
+    let config = parse("[detached]\nmax_hours=24").unwrap();
+    let machine = &config.machines.machines[0];
+    let mut policy = machine.workspaces[0].policy.clone();
+    policy.mode = "write".into();
+    policy.gpu_confine = Some(true);
+    assert!(available(&config, &machine.name, &policy));
+    assert!(!available(&config, "elsewhere", &policy));
+    assert!(!available(&parse("").unwrap(), &machine.name, &policy));
+    policy.gpu_confine = Some(false);
+    assert!(!available(&config, &machine.name, &policy));
+}
+
+#[test]
 fn registered_launches_need_an_exact_program_and_hash() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

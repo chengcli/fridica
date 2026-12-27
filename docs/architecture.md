@@ -129,6 +129,14 @@ without creating a Slack message.
   command registered in `[launches]` is started by the daemon instead, through a
   reserved job (`workers/launches.rs`) that names it and uses no backend session.
   It is claimed durably before the start, so each name starts at most once.
+  With `[detached]`, a worker's own script can also outlive its job
+  (`workers/detached.rs`): a reserved job starts it in the worker's unchanged
+  confinement under an owner process (`detached.py`), then waits. The owner holds
+  a file lock for the life of the run and records its end beside the database, so
+  a later daemon can tell a live run from a lost one. Its key is the folder, path
+  and content of the script; the same request attaches instead of starting again.
+  Waiting occupies a job slot, and the parent must repeat the request after a
+  restart. Remote machines are not supported.
 - **Approvals.** Claude's `can_use_tool` control protocol is internal to the Agent
   SDK. `policy.claude_prompts = "none"` falls back to deny-all prompts.
 - **Codex configuration.** `codex app-server` loads the machine owner's

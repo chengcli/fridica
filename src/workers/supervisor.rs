@@ -1002,6 +1002,10 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
         t.record.backend_session_id.clone()
     };
     let in_backend = AtomicBool::new(false);
+    let detached = std::sync::OnceLock::new();
+    // A detached run has its own limit, kept by its owner process, and may
+    // first wait for another run to end.
+    let unlimited = super::detached::requested(&t.job.brief).is_some();
     let mut operation = Box::pin(async {
         t.factory.admit(t.config.clone(), t.spec.clone()).await?;
         // This reserved file-only job needs neither a backend session nor
@@ -1042,6 +1046,34 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
             .await
             .map(|outcome| (outcome, vec![]))
             .map_err(|_| failure(Failure::Execution, "launch_record_failed"));
+        }
+        // Also reserved: a script the worker prepared runs on in its sandbox.
+        // The job only waits for it, so an interrupted job can attach again.
+        if let Some(script) = super::detached::requested(&t.job.brief) {
+            let run = super::detached::Run::new(&t.config, &t.spec, script).await?;
+            let run = detached.get_or_init(|| run);
+            let finish = run.finish(&t.config, &t.job.id, |command| {
+                t.factory.detached(&t.spec, command)
+            });
+            let job = t.job.clone();
+            let watching = t.config.limits.progress_interval > 0.
+                && t.store
+                    .transact(move |u| super::progress::may_post(u, &job))
+                    .await
+                    .unwrap_or(false);
+            let outcome = if watching {
+                // Notes from before this job belong to one that already posted them.
+                let file = run.progress_file();
+                let earlier = t.io.progress(t.spec.clone(), file.clone()).await;
+                let poll = poll_progress(&t, file, Tracker::starting_at(earlier.as_deref()));
+                tokio::select! {
+                    outcome = finish => outcome,
+                    never = poll => match never {},
+                }
+            } else {
+                finish.await
+            };
+            return outcome.map(|outcome| (outcome, vec![]));
         }
         t.factory.prepare(t.spec.clone()).await;
         let prepared = t.io.prepare(t.spec.clone(), t.job.clone()).await?;
@@ -1217,13 +1249,18 @@ async fn run_task(t: Task, mut control: watch::Receiver<Signal>) -> Result<TaskE
             }else{Err(interrupted(signal))};
             (result,signal)
         },
-        _=&mut timeout=>{
+        _=&mut timeout, if !unlimited=>{
             let _=tokio::time::timeout(t.grace,t.worker.interrupt()).await;
             (Err(failure(Failure::Execution,"job_timeout")),Signal::Run)
         },
         result=&mut operation=>(result,Signal::Run),
     };
     drop(operation);
+    // Only an explicit stop or interrupt ends a detached run; a daemon that
+    // shuts down leaves it running.
+    if let (Some(run), Signal::Stop | Signal::Interrupt) = (detached.get(), signal) {
+        run.stop(t.grace).await;
+    }
     // The clean job's process is retired, and its session is not stored on the
     // worker, so the next job resumes the worker's own conversation.
     let result = match result {

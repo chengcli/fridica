@@ -185,6 +185,17 @@ impl Factory for Fakes {
     fn instructions(&self, _: &Config, _: &WorkerRecord) -> anyhow::Result<String> {
         Ok(self.0.instructions.lock().unwrap().clone())
     }
+    fn detached(
+        &self,
+        spec: &WorkerSpec,
+        argv: Vec<String>,
+    ) -> Result<fridica::exec::process::Launch, WorkerFailure> {
+        Ok(fridica::exec::process::Launch {
+            argv,
+            cwd: Some(spec.workspace.path.clone()),
+            env: [("PATH".into(), "/usr/bin:/bin".into())].into(),
+        })
+    }
     fn create(&self, _: WorkerSpec) -> Result<Arc<dyn Worker>, WorkerFailure> {
         Ok(Arc::new(Fake {
             script: self.0.clone(),
@@ -1981,6 +1992,70 @@ async fn report_files_stay_private_and_local_redelivery_requires_verified_bytes(
         "2"
     );
     h.runtime.close().await.unwrap();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_detached_run_wakes_the_thread_at_its_end_and_survives_a_shutdown() {
+    let lab = tempfile::tempdir().unwrap();
+    let slot = lab.path().canonicalize().unwrap().join("worker1");
+    std::fs::create_dir(&slot).unwrap();
+    std::fs::write(slot.join("quick.sh"), "echo RESULT-42").unwrap();
+    std::fs::write(
+        slot.join("long.sh"),
+        "touch began; while [ ! -e go ]; do sleep 0.05; done; touch finished",
+    )
+    .unwrap();
+    let machines = format!(
+        "[machines.lab]\ntransport=\"local\"\nbackends=[\"codex\"]\nresources={{gpus=[0]}}\n[machines.lab.workspaces]\nruns=\"{}\"\n[detached]\nmax_hours=1\n",
+        lab.path().display()
+    );
+    let start = |script: &str, worker: &str| {
+        json!({"delegations":[{"brief":format!("Start detached run {script}"),
+            "worker_id":worker,"machine":"lab","workspace":"runs"}]})
+    };
+    let h = Harness::with_machines(
+        vec![start("quick.sh", "")],
+        false,
+        Arc::new(CollectedFiles),
+        &machines,
+        None,
+    )
+    .await;
+    h.intake(false).await;
+    h.runtime.pass().await.unwrap();
+    // No permit is released to the scripted worker: no model takes part.
+    h.finish(0, 1).await;
+    let result = h.scalar("SELECT result_json FROM jobs").await;
+    assert!(result.contains("RESULT-42"), "{result}");
+    // The script is in this worker's folder, so the same worker continues.
+    let worker = h.scalar("SELECT id FROM workers").await;
+    instruction(&h, start("long.sh", &worker)).await;
+    h.runtime.pass().await.unwrap();
+    if h.scalar("SELECT CAST(count(*) AS TEXT) FROM jobs").await == "1" {
+        h.runtime.pass().await.unwrap();
+    }
+    let seen = |name: &'static str| {
+        let path = slot.join(name);
+        async move {
+            for _ in 0..500 {
+                if path.exists() {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            false
+        }
+    };
+    assert!(seen("began").await);
+    h.runtime.close().await.unwrap();
+    let status = h
+        .scalar("SELECT status FROM jobs ORDER BY rowid DESC LIMIT 1")
+        .await;
+    assert_eq!(status, "interrupted");
+    assert!(!slot.join("finished").exists());
+    std::fs::write(slot.join("go"), "").unwrap();
+    assert!(seen("finished").await);
 }
 
 #[cfg(unix)]

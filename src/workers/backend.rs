@@ -148,6 +148,18 @@ impl Factory for BackendFactory {
     fn instructions(&self, config: &Config, worker: &WorkerRecord) -> anyhow::Result<String> {
         self.instructions.build(config, worker)
     }
+    fn detached(
+        &self,
+        spec: &WorkerSpec,
+        command: Vec<String>,
+    ) -> Result<crate::exec::process::Launch, WorkerFailure> {
+        let mut spec = spec.clone();
+        spec.mcp_servers.clear();
+        if !spec.confined() {
+            return Err(failure(Failure::Refusal, "detached_runs_unavailable", ""));
+        }
+        self.launcher.launch(&spec, command)
+    }
     fn create(&self, spec: WorkerSpec) -> Result<Arc<dyn Worker>, WorkerFailure> {
         Ok(Arc::new(JsonlWorker::new(
             spec,
