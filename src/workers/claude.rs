@@ -5,6 +5,8 @@ use fridica_agent::Backend;
 use serde_json::{json, Value};
 /// The CLI variable that sets where a session compacts, in tokens.
 pub const COMPACT_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
+/// The CLI tool that finds a deferred tool and loads its definition.
+pub const SEARCH_TOOL: &str = "ToolSearch";
 /// The driver's settings, and the compaction threshold of `[workers]`: every
 /// model call re-reads the session, so an uncapped one is paid for each turn.
 pub fn settings(spec: &WorkerSpec) -> Value {
@@ -21,9 +23,20 @@ pub fn command(spec: &WorkerSpec, resume: &str, session: &str, fork_from: &str) 
         session,
         fork_from,
     );
-    if let Some(at) = argv.iter().position(|a| a == "--settings") {
-        if let Some(value) = argv.get_mut(at + 1) {
-            *value = settings(spec).to_string();
+    let mut set = |flag: &str, change: &dyn Fn(&str) -> String| {
+        if let Some(at) = argv.iter().position(|a| a == flag) {
+            if let Some(value) = argv.get_mut(at + 1) {
+                *value = change(value);
+            }
+        }
+    };
+    set("--settings", &|_| settings(spec).to_string());
+    // Claude Code defers MCP tool definitions only when it has the tool that
+    // looks them up; the driver's fixed tool list leaves it out.
+    let mcp = !spec.mcp_servers.is_empty() && spec.workspace.policy.fetch_repos.is_empty();
+    if spec.defer_tools && mcp {
+        for flag in ["--tools", "--allowedTools"] {
+            set(flag, &|tools| format!("{tools},{SEARCH_TOOL}"));
         }
     }
     argv

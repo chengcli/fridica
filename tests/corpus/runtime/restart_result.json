@@ -248,6 +248,8 @@
           },
           "spec": {
             "backend": "codex",
+            "compact_tokens": 200000,
+            "defer_tools": true,
             "excluded_env": [
               "SLACK_APP_TOKEN",
               "SLACK_USER_TOKEN"
@@ -468,6 +470,8 @@
           "artifacts": [],
           "spec": {
             "backend": "codex",
+            "compact_tokens": 200000,
+            "defer_tools": true,
             "excluded_env": [
               "SLACK_APP_TOKEN",
               "SLACK_USER_TOKEN"
@@ -620,9 +624,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -794,9 +798,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -1665,6 +1669,8 @@
               },
               "spec": {
                 "backend": "codex",
+                "compact_tokens": 200000,
+                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -1841,9 +1847,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -2727,6 +2733,8 @@
               },
               "spec": {
                 "backend": "codex",
+                "compact_tokens": 200000,
+                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -2967,9 +2975,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -3853,6 +3861,8 @@
               },
               "spec": {
                 "backend": "codex",
+                "compact_tokens": 200000,
+                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -4093,9 +4103,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -5044,6 +5054,8 @@
               },
               "spec": {
                 "backend": "codex",
+                "compact_tokens": 200000,
+                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -5574,9 +5586,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -6525,6 +6537,8 @@
               },
               "spec": {
                 "backend": "codex",
+                "compact_tokens": 200000,
+                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -7055,9 +7069,9 @@
         "audit": [],
         "campaign_evidence": [],
         "campaign_mirrors": [],
-        "coordination_decisions": [],
         "channel_watermarks": [],
         "cooldowns": [],
+        "coordination_decisions": [],
         "health_events": [],
         "item_links": [],
         "job_progress": [],
@@ -8006,6 +8020,8 @@
               },
               "spec": {
                 "backend": "codex",
+                "compact_tokens": 200000,
+                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"

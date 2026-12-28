@@ -27,6 +27,9 @@ pub struct WorkerSpec {
     /// Context tokens at which a Claude session compacts; 0 is the CLI's own.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub compact_tokens: u64,
+    /// Claude looks MCP tools up when it needs them; off loads every one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub defer_tools: bool,
     pub job_timeout: f64,
     pub idle_timeout: f64,
     pub excluded_env: Vec<String>,

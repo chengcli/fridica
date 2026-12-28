@@ -111,7 +111,7 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
 }
 
 #[test]
-fn workers_settings_default_to_the_parents_and_bound_the_compaction_size() {
+fn workers_compact_and_defer_tools_by_default() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     setup(&root);
@@ -122,26 +122,22 @@ fn workers_settings_default_to_the_parents_and_bound_the_compaction_size() {
     };
     let workers = parse("").unwrap().workers;
     assert_eq!(
-        (workers.model.as_str(), workers.compact_tokens),
-        ("", 0),
-        "nothing changes without the section"
+        (workers.compact_tokens, workers.defer_tools),
+        (200_000, true)
     );
     for bad in [
         "compact_tokens=99999",
         "compact_tokens=1000001",
         "compact_tokens=-1",
-        "reasoning_effort='extreme'",
-        "tokens=1",
+        "defer_tools=1",
+        "model='sonnet'",
     ] {
         assert!(parse(&format!("[workers]\n{bad}")).is_err(), "{bad}");
     }
-    let workers = parse("[workers]\nmodel='sonnet'\ncompact_tokens=200000")
+    let workers = parse("[workers]\ncompact_tokens=0\ndefer_tools=false")
         .unwrap()
         .workers;
-    assert_eq!(
-        (workers.model.as_str(), workers.compact_tokens),
-        ("sonnet", 200_000)
-    );
+    assert_eq!((workers.compact_tokens, workers.defer_tools), (0, false));
 }
 
 #[test]

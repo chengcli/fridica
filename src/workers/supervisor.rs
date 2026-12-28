@@ -5,7 +5,6 @@ use super::{
     progress::Tracker,
     protocol::*,
 };
-use crate::config::workers::Settings as Workers;
 use crate::{
     config::{profiles::Profile, Config},
     core::{time::Clock, worker::*},
@@ -753,22 +752,20 @@ fn make_spec(
         workspace,
         backend: w.backend.clone(),
         instructions: String::new(),
-        // Workers on the parent's backend use `[workers]` model and effort,
-        // or the parent's; a model name means nothing to the other backend.
+        // Workers on the parent's backend use the parent's model and effort;
+        // a model name means nothing to the other backend.
         model: if same_backend {
-            Workers::or_parent(&config.workers.model, &config.parent.model)
+            config.parent.model.clone()
         } else {
             String::new()
         },
         reasoning_effort: if same_backend {
-            Workers::or_parent(
-                &config.workers.reasoning_effort,
-                &config.parent.reasoning_effort,
-            )
+            config.parent.reasoning_effort.clone()
         } else {
             String::new()
         },
         compact_tokens: config.workers.compact_tokens,
+        defer_tools: config.workers.defer_tools,
         job_timeout: config.limits.job_timeout,
         idle_timeout: config.limits.worker_idle,
         excluded_env: config.secret_env().into_iter().map(str::to_owned).collect(),

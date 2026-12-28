@@ -95,4 +95,28 @@ fn a_compaction_size_reaches_the_claude_session_and_nothing_else_changes() {
     for (i, (a, b)) in plain.iter().zip(&capped).enumerate() {
         assert!(i == at || a == b, "argument {i}");
     }
+    // Deferring needs the lookup tool, and only matters with MCP servers.
+    spec.defer_tools = true;
+    let servers = std::mem::take(&mut spec.mcp_servers);
+    assert_eq!(claude::command(&spec, "", "s", ""), capped);
+    spec.mcp_servers = if servers.is_empty() {
+        vec![serde_json::from_value(
+            json!({"name":"jira","command":"fridica","args":["jira-mcp"],"env_vars":[],"auto_approve":true}),
+        )
+        .unwrap()]
+    } else {
+        servers
+    };
+    spec.defer_tools = false;
+    let eager = claude::command(&spec, "", "s", "");
+    spec.defer_tools = true;
+    let deferred = claude::command(&spec, "", "s", "");
+    for flag in ["--tools", "--allowedTools"] {
+        let at = eager.iter().position(|s| s == flag).unwrap() + 1;
+        assert_eq!(deferred[at], format!("{},ToolSearch", eager[at]), "{flag}");
+    }
+    assert_eq!(
+        eager.iter().zip(&deferred).filter(|(a, b)| a != b).count(),
+        2
+    );
 }

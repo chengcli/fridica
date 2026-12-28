@@ -240,15 +240,13 @@ The generated template documents machine limits, load-aware placement, GPU confi
   ```
 
   A worker writes and tests a script in its folder. Fridica then starts it **in that worker's sandbox**, waits without using a model, posts the notes the script writes, and wakes the thread with the exit code and the end of the output. The run continues if Fridica restarts: the parent sends the same request again and it attaches to the run. The same script starts at most once unless it changes, and runs take turns. Stopping or interrupting the worker ends its run. This needs a Linux workspace on the daemon's own machine in `write` mode with GPU confinement. Anyone who can start worker jobs can start these runs, so set `[slack].delegate_channels` if that is too broad. Under the generated systemd service, `KillMode=control-group` ends the run with the daemon.
-- To spend less on workers, give them their own model and a session size limit:
+- Workers keep their sessions small by default. A worker re-reads its whole session on every model call, so a thread that keeps one session for days pays for all of it on each turn. A Claude worker therefore summarizes its session once the context passes 200,000 tokens, and loads an MCP tool's definition when it first looks the tool up instead of loading every definition at the start of each session. To change either:
 
   ```toml
   [workers]
-  model = "sonnet"           # "" (the default) uses parent.model
-  compact_tokens = 200000    # 0 (the default) leaves the CLI's threshold
+  compact_tokens = 0     # leave the CLI's own threshold; on a 1M-token model it is several times higher
+  defer_tools = false    # load every MCP tool definition up front
   ```
-
-  A worker re-reads its whole session on every model call, so a thread that keeps one session for days pays for all of it on each turn. `compact_tokens` makes a Claude worker summarize its session once the context passes that size; on a model with a 1M-token window the CLI's own threshold is several times higher. `model` and `reasoning_effort` apply to workers on the parent's backend and leave the parent as it is.
 - To use an existing Python virtual environment for worker commands and MCP servers, set `python_env = "~/pyenv"` in the machine table. Fridica activates it on the execution machine.
 - To keep working when a CLI login hits its usage limit, list the machine's logins in order: `profiles = [{ name = "a", backend = "claude" }, { name = "b", backend = "claude", home = "/home/me/.claude-b" }]`. `home` is that login's `CLAUDE_CONFIG_DIR` or `CODEX_HOME` on the execution host; leave it out to use the CLI's own default or your wrapper's choice. Credentials stay there. A new, unclaimed job skips a login whose usage limit has not reset, and starts a fresh session on the next one. Limits are remembered across restarts, per profile or per shared `pool = "name"`. A retry of a started attempt waits for its own login. A new job may also move to another backend listed on the machine only when both the machine and the job's workspace set `switch_backend = true`, for example `tasks = { path = "/data/tasks", switch_backend = true }`; the machine setting alone allows no task to switch. Leave `profiles` out if a wrapper chooses logins itself. When every eligible login is exhausted, jobs stay queued, and Fridica records a `worker_profiles_exhausted` health event naming the pools and the earliest reset. Without `profiles`, nothing changes. Under GPU confinement, only profiles without `home` are used.
 

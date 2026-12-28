@@ -227,7 +227,7 @@ pub struct Config {
     /// Whether, and for how long, a worker's prepared run may outlive its job.
     #[serde(default, skip_serializing_if = "super::detached::Settings::is_default")]
     pub detached: super::detached::Settings,
-    /// The model workers run and when their sessions compact.
+    /// What a worker session starts with and when it compacts.
     #[serde(default, skip_serializing_if = "super::workers::Settings::is_default")]
     pub workers: super::workers::Settings,
     pub path: PathBuf,
