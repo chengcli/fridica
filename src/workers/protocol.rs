@@ -24,6 +24,9 @@ pub struct WorkerSpec {
     pub instructions: String,
     pub model: String,
     pub reasoning_effort: String,
+    /// Context tokens at which a Claude session compacts; 0 is the CLI's own.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub compact_tokens: u64,
     pub job_timeout: f64,
     pub idle_timeout: f64,
     pub excluded_env: Vec<String>,
@@ -32,6 +35,9 @@ pub struct WorkerSpec {
     /// machines, whose launches are unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<crate::config::profiles::Profile>,
+}
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 impl WorkerSpec {
     pub fn create_cwd(&self) -> bool {

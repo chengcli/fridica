@@ -111,6 +111,40 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
 }
 
 #[test]
+fn workers_settings_default_to_the_parents_and_bound_the_compaction_size() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    setup(&root);
+    let source = basic(&root);
+    let parse = |section: &str| {
+        let source = format!("{source}\n{section}");
+        loader::parse(&source, &root.join("config.toml"), &context(&root))
+    };
+    let workers = parse("").unwrap().workers;
+    assert_eq!(
+        (workers.model.as_str(), workers.compact_tokens),
+        ("", 0),
+        "nothing changes without the section"
+    );
+    for bad in [
+        "compact_tokens=99999",
+        "compact_tokens=1000001",
+        "compact_tokens=-1",
+        "reasoning_effort='extreme'",
+        "tokens=1",
+    ] {
+        assert!(parse(&format!("[workers]\n{bad}")).is_err(), "{bad}");
+    }
+    let workers = parse("[workers]\nmodel='sonnet'\ncompact_tokens=200000")
+        .unwrap()
+        .workers;
+    assert_eq!(
+        (workers.model.as_str(), workers.compact_tokens),
+        ("sonnet", 200_000)
+    );
+}
+
+#[test]
 fn detached_runs_are_off_by_default_and_need_a_confined_local_workspace() {
     use fridica::config::detached::available;
     let temp = tempfile::tempdir().unwrap();

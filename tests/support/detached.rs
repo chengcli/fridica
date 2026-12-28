@@ -57,6 +57,7 @@ impl Fixture {
             instructions: String::new(),
             model: String::new(),
             reasoning_effort: String::new(),
+            compact_tokens: 0,
             job_timeout: 60.,
             idle_timeout: 60.,
             excluded_env: vec![],

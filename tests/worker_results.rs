@@ -70,3 +70,29 @@ fn frozen_worker_results_and_policy_envelopes_match() {
         );
     }
 }
+#[test]
+fn a_compaction_size_reaches_the_claude_session_and_nothing_else_changes() {
+    let corpus: Value = serde_json::from_str(include_str!("corpus/workers.json")).unwrap();
+    let case = corpus["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["spec"]["backend"] == "claude")
+        .unwrap();
+    let mut spec: WorkerSpec = serde_json::from_value(case["spec"].clone()).unwrap();
+    let plain = claude::command(&spec, "", "s", "");
+    spec.compact_tokens = 200_000;
+    let capped = claude::command(&spec, "", "s", "");
+    let at = plain.iter().position(|s| s == "--settings").unwrap() + 1;
+    let mut expected: Value = serde_json::from_str(&plain[at]).unwrap();
+    assert!(expected.get("env").is_none());
+    expected["env"] = json!({claude::COMPACT_ENV: "200000"});
+    assert_eq!(
+        serde_json::from_str::<Value>(&capped[at]).unwrap(),
+        expected
+    );
+    assert_eq!(claude::settings(&spec), expected);
+    for (i, (a, b)) in plain.iter().zip(&capped).enumerate() {
+        assert!(i == at || a == b, "argument {i}");
+    }
+}

@@ -17,6 +17,7 @@ pub mod provisions;
 pub mod roles;
 pub mod schema;
 pub mod setup;
+pub mod workers;
 pub use fridica_core::config::{registry, Attention};
 pub use loader::{load, LoadContext};
 pub use schema::Config;
