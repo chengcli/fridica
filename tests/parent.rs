@@ -1667,3 +1667,30 @@ exit 1
         );
     }
 }
+#[tokio::test]
+async fn triage_reads_the_conversation_and_not_the_threads_work() {
+    let h = Harness::new("claude", "", "", 5.).await;
+    let build = |call: &str| -> Value {
+        let mut r = request(call);
+        r.session["summary"] = json!("Heating rates for the CANOE run");
+        r.session["turns"] = json!(3);
+        r.session["work"]["workers"] = json!([{"id":"worker-old","status":"stopped"}]);
+        r.session["decisions"] = json!(["Use the flat kernel"]);
+        r.history = vec![json!({"text":"Earlier message","ts":"1"})];
+        r.linked = vec![json!({"text":"Linked message"})];
+        let prompt = parent::prompts::build(&h.config, &r).unwrap().0;
+        serde_json::from_str(prompt.split("\n\nData:\n").nth(1).unwrap()).unwrap()
+    };
+    let (triage, decide) = (build("triage"), build("decide"));
+    for key in [
+        "now", "owner_id", "profile", "memory", "trigger", "history", "linked",
+    ] {
+        assert_eq!(triage[key], decide[key], "{key}");
+    }
+    assert_eq!(
+        triage["session"],
+        json!({"channel":"CROOM","status":"new","turns":3,"summary":"Heating rates for the CANOE run"})
+    );
+    assert_eq!(triage.as_object().unwrap().len(), 8);
+    assert_eq!(decide["workers"][0]["id"], "worker-old");
+}
