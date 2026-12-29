@@ -995,3 +995,48 @@ async fn claude_mode_fallback_remains_visible_without_failing_the_job() {
         ));
     h.worker.close().await.unwrap();
 }
+
+/// Keeps the command a worker's process would start with, and starts nothing.
+#[derive(Default)]
+struct Refusing(Mutex<Vec<Vec<String>>>);
+impl Launcher for Refusing {
+    fn launch(&self, _: &WorkerSpec, command: Vec<String>) -> Result<Launch, WorkerFailure> {
+        self.0.lock().unwrap().push(command);
+        Err(WorkerFailure {
+            kind: Failure::Refusal,
+            code: "captured".into(),
+            backend_session_id: String::new(),
+        })
+    }
+}
+#[tokio::test]
+async fn a_launched_claude_worker_has_its_session_limits() {
+    let mut h = Harness::new("claude", BTreeMap::new(), 30.);
+    h.spec.compact_tokens = 200_000;
+    h.spec.mcp_servers = vec![serde_json::from_value(
+        json!({"name":"jira","command":"fridica","args":["jira-mcp"]}),
+    )
+    .unwrap()];
+    let launcher = Arc::new(Refusing::default());
+    h.worker = Arc::new(
+        JsonlWorker::new(
+            h.spec.clone(),
+            launcher.clone(),
+            Arc::new(SequenceIds::default()),
+            Options::default(),
+            h.wire.clone(),
+        )
+        .unwrap(),
+    );
+    let gate = Arc::new(Gate::new(ApprovalDecision::Deny));
+    assert_eq!(h.run("go", "", gate).await.unwrap_err().code, "captured");
+    let command = launcher.0.lock().unwrap()[0].clone();
+    let after = |flag: &str| {
+        let at = command.iter().position(|a| a == flag).unwrap();
+        command[at + 1].clone()
+    };
+    assert!(after("--tools").ends_with(",ToolSearch"));
+    assert!(after("--allowedTools").ends_with(",ToolSearch"));
+    let settings: Value = serde_json::from_str(&after("--settings")).unwrap();
+    assert_eq!(settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "200000");
+}

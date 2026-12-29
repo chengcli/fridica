@@ -17,12 +17,20 @@ pub fn settings(spec: &WorkerSpec) -> Value {
     settings
 }
 pub fn command(spec: &WorkerSpec, resume: &str, session: &str, fork_from: &str) -> Vec<String> {
-    let mut argv = fridica_agent::claude::command(
-        &driver_spec(spec, Backend::Claude),
-        resume,
-        session,
-        fork_from,
-    );
+    limited(
+        spec,
+        fridica_agent::claude::command(
+            &driver_spec(spec, Backend::Claude),
+            resume,
+            session,
+            fork_from,
+        ),
+    )
+}
+/// The driver's own command line with this worker's session limits. The driver
+/// builds the command inside its turn, so the launcher applies this to what it
+/// is handed.
+pub fn limited(spec: &WorkerSpec, mut argv: Vec<String>) -> Vec<String> {
     let mut set = |flag: &str, change: &dyn Fn(&str) -> String| {
         if let Some(at) = argv.iter().position(|a| a == flag) {
             if let Some(value) = argv.get_mut(at + 1) {

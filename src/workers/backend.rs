@@ -267,6 +267,11 @@ struct WorkerLauncher {
 }
 impl fridica_agent::Launcher for WorkerLauncher {
     fn launch(&self, command: Vec<String>) -> Result<Box<dyn Child>, LaunchError> {
+        let command = if self.spec.backend == "claude" {
+            super::claude::limited(&self.spec, command)
+        } else {
+            command
+        };
         let launch = self
             .launcher
             .launch(&self.spec, command)
