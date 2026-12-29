@@ -1332,22 +1332,19 @@ async fn workers_on_the_parents_backend_use_its_model_and_effort() {
     }
 }
 #[tokio::test]
-async fn workers_settings_reach_the_worker_and_leave_its_model_alone() {
-    for (compact, defer) in [(200_000, true), (0, false)] {
+async fn the_compaction_size_reaches_the_worker_and_its_model_is_the_parents() {
+    for compact in [200_000, 0] {
         let h = Harness::with(Arc::new(NoJobIo), |c| {
             c.parent.backend = "codex".into();
             c.parent.model = "gpt-test".into();
-            if !defer {
-                c.workers.compact_tokens = 0;
-                c.workers.defer_tools = false;
-            }
+            c.workers.compact_tokens = compact;
         })
         .await;
         h.add("a", "gpu", 1, false, 1).await;
         assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["a-0"]);
         let spec = h.factory.created.lock().unwrap()[0].spec.clone();
         assert_eq!(spec.model, "gpt-test");
-        assert_eq!((spec.compact_tokens, spec.defer_tools), (compact, defer));
+        assert_eq!(spec.compact_tokens, compact);
         h.supervisor.close().await.unwrap();
     }
 }

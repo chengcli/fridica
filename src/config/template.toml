@@ -118,8 +118,6 @@ project = "~/project"             # an existing directory; each job slot works i
 # [workers]                       # how large a worker's session is; a worker re-reads all of it on every model call
 # compact_tokens = 200000         # a Claude worker compacts its session past this many tokens of context (the default);
 #                                 # 0 leaves the CLI's threshold, which on a 1M-context model is several times higher
-# defer_tools = true              # a Claude worker loads an MCP tool's definition when it first looks the tool up (the
-#                                 # default); false loads every definition at the start of each session
 
 # [credentials]
 # host_only_env = ["ADS_TOKEN"]   # keep the host token local even when an attached MCP server requests it

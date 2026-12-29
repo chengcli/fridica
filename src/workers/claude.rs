@@ -32,9 +32,10 @@ pub fn command(spec: &WorkerSpec, resume: &str, session: &str, fork_from: &str) 
     };
     set("--settings", &|_| settings(spec).to_string());
     // Claude Code defers MCP tool definitions only when it has the tool that
-    // looks them up; the driver's fixed tool list leaves it out.
+    // looks them up; the driver's fixed tool list leaves it out, and every
+    // session would then start with every definition.
     let mcp = !spec.mcp_servers.is_empty() && spec.workspace.policy.fetch_repos.is_empty();
-    if spec.defer_tools && mcp {
+    if mcp {
         for flag in ["--tools", "--allowedTools"] {
             set(flag, &|tools| format!("{tools},{SEARCH_TOOL}"));
         }

@@ -249,7 +249,6 @@
           "spec": {
             "backend": "codex",
             "compact_tokens": 200000,
-            "defer_tools": true,
             "excluded_env": [
               "SLACK_APP_TOKEN",
               "SLACK_USER_TOKEN"
@@ -471,7 +470,6 @@
           "spec": {
             "backend": "codex",
             "compact_tokens": 200000,
-            "defer_tools": true,
             "excluded_env": [
               "SLACK_APP_TOKEN",
               "SLACK_USER_TOKEN"
@@ -1670,7 +1668,6 @@
               "spec": {
                 "backend": "codex",
                 "compact_tokens": 200000,
-                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -2799,7 +2796,6 @@
               "spec": {
                 "backend": "codex",
                 "compact_tokens": 200000,
-                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -4282,7 +4278,6 @@
               "spec": {
                 "backend": "codex",
                 "compact_tokens": 200000,
-                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"
@@ -5765,7 +5760,6 @@
               "spec": {
                 "backend": "codex",
                 "compact_tokens": 200000,
-                "defer_tools": true,
                 "excluded_env": [
                   "SLACK_APP_TOKEN",
                   "SLACK_USER_TOKEN"

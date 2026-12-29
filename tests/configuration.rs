@@ -111,7 +111,7 @@ fn jira_story_points_inherit_defaults_for_missing_tables_and_individual_fields()
 }
 
 #[test]
-fn workers_compact_and_defer_tools_by_default() {
+fn workers_compact_their_sessions_by_default() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     setup(&root);
@@ -120,24 +120,18 @@ fn workers_compact_and_defer_tools_by_default() {
         let source = format!("{source}\n{section}");
         loader::parse(&source, &root.join("config.toml"), &context(&root))
     };
-    let workers = parse("").unwrap().workers;
-    assert_eq!(
-        (workers.compact_tokens, workers.defer_tools),
-        (200_000, true)
-    );
+    assert_eq!(parse("").unwrap().workers.compact_tokens, 200_000);
     for bad in [
         "compact_tokens=99999",
         "compact_tokens=1000001",
         "compact_tokens=-1",
-        "defer_tools=1",
+        "defer_tools=false",
         "model='sonnet'",
     ] {
         assert!(parse(&format!("[workers]\n{bad}")).is_err(), "{bad}");
     }
-    let workers = parse("[workers]\ncompact_tokens=0\ndefer_tools=false")
-        .unwrap()
-        .workers;
-    assert_eq!((workers.compact_tokens, workers.defer_tools), (0, false));
+    let workers = parse("[workers]\ncompact_tokens=0").unwrap().workers;
+    assert_eq!(workers.compact_tokens, 0);
 }
 
 #[test]

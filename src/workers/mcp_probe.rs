@@ -61,7 +61,6 @@ pub(crate) fn launch(
         model: String::new(),
         reasoning_effort: String::new(),
         compact_tokens: 0,
-        defer_tools: false,
         job_timeout: 30.,
         idle_timeout: 30.,
         excluded_env: config.secret_env().iter().map(|s| s.to_string()).collect(),

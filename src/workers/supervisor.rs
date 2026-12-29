@@ -765,7 +765,6 @@ fn make_spec(
             String::new()
         },
         compact_tokens: config.workers.compact_tokens,
-        defer_tools: config.workers.defer_tools,
         job_timeout: config.limits.job_timeout,
         idle_timeout: config.limits.worker_idle,
         excluded_env: config.secret_env().into_iter().map(str::to_owned).collect(),

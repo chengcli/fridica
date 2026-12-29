@@ -95,28 +95,32 @@ fn a_compaction_size_reaches_the_claude_session_and_nothing_else_changes() {
     for (i, (a, b)) in plain.iter().zip(&capped).enumerate() {
         assert!(i == at || a == b, "argument {i}");
     }
-    // Deferring needs the lookup tool, and only matters with MCP servers.
-    spec.defer_tools = true;
-    let servers = std::mem::take(&mut spec.mcp_servers);
-    assert_eq!(claude::command(&spec, "", "s", ""), capped);
-    spec.mcp_servers = if servers.is_empty() {
-        vec![serde_json::from_value(
-            json!({"name":"jira","command":"fridica","args":["jira-mcp"],"env_vars":[],"auto_approve":true}),
-        )
-        .unwrap()]
-    } else {
-        servers
-    };
-    spec.defer_tools = false;
-    let eager = claude::command(&spec, "", "s", "");
-    spec.defer_tools = true;
-    let deferred = claude::command(&spec, "", "s", "");
+}
+#[test]
+fn a_claude_worker_with_mcp_servers_can_look_its_tools_up() {
+    let corpus: Value = serde_json::from_str(include_str!("corpus/workers.json")).unwrap();
+    let case = corpus["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["spec"]["backend"] == "claude")
+        .unwrap();
+    let mut spec: WorkerSpec = serde_json::from_value(case["spec"].clone()).unwrap();
+    spec.mcp_servers.clear();
+    let bare = claude::command(&spec, "", "s", "");
+    assert!(!bare.iter().any(|a| a.contains(claude::SEARCH_TOOL)));
+    spec.mcp_servers = vec![serde_json::from_value(
+        json!({"name":"jira","command":"fridica","args":["jira-mcp"],"env_vars":[],"auto_approve":false}),
+    )
+    .unwrap()];
+    let served = claude::command(&spec, "", "s", "");
     for flag in ["--tools", "--allowedTools"] {
-        let at = eager.iter().position(|s| s == flag).unwrap() + 1;
-        assert_eq!(deferred[at], format!("{},ToolSearch", eager[at]), "{flag}");
+        let at = bare.iter().position(|s| s == flag).unwrap() + 1;
+        assert_eq!(served[at], format!("{},ToolSearch", bare[at]), "{flag}");
     }
-    assert_eq!(
-        eager.iter().zip(&deferred).filter(|(a, b)| a != b).count(),
-        2
-    );
+    // A scoped fetch runs without MCP servers, so there is nothing to defer.
+    spec.workspace.policy.fetch_repos = vec!["owner/repo".into()];
+    assert!(!claude::command(&spec, "", "s", "")
+        .iter()
+        .any(|a| a.contains(claude::SEARCH_TOOL)));
 }
