@@ -115,6 +115,10 @@ project = "~/project"             # an existing directory; each job slot works i
 # max_hours = 24                  # longest time one run may take; 0 turns them off (the default). A run keeps the
 #                                 # worker's sandbox, so this needs a confined workspace on this machine (gpu_confine).
 
+# [workers]                       # how large a worker's session is; a worker re-reads all of it on every model call
+# compact_tokens = 200000         # a Claude worker compacts its session past this many tokens of context (the default);
+#                                 # 0 leaves the CLI's threshold, which on a 1M-context model is several times higher
+
 # [credentials]
 # host_only_env = ["ADS_TOKEN"]   # keep the host token local even when an attached MCP server requests it
 

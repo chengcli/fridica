@@ -1331,6 +1331,23 @@ async fn workers_on_the_parents_backend_use_its_model_and_effort() {
         h.supervisor.close().await.unwrap();
     }
 }
+#[tokio::test]
+async fn the_compaction_size_reaches_the_worker_and_its_model_is_the_parents() {
+    for compact in [200_000, 0] {
+        let h = Harness::with(Arc::new(NoJobIo), |c| {
+            c.parent.backend = "codex".into();
+            c.parent.model = "gpt-test".into();
+            c.workers.compact_tokens = compact;
+        })
+        .await;
+        h.add("a", "gpu", 1, false, 1).await;
+        assert_eq!(h.supervisor.schedule().await.unwrap(), vec!["a-0"]);
+        let spec = h.factory.created.lock().unwrap()[0].spec.clone();
+        assert_eq!(spec.model, "gpt-test");
+        assert_eq!(spec.compact_tokens, compact);
+        h.supervisor.close().await.unwrap();
+    }
+}
 
 #[tokio::test]
 async fn a_fork_worker_job_falls_back_to_the_thread_snapshot_when_the_source_cannot_be_forked() {

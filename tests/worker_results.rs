@@ -70,3 +70,57 @@ fn frozen_worker_results_and_policy_envelopes_match() {
         );
     }
 }
+#[test]
+fn a_compaction_size_reaches_the_claude_session_and_nothing_else_changes() {
+    let corpus: Value = serde_json::from_str(include_str!("corpus/workers.json")).unwrap();
+    let case = corpus["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["spec"]["backend"] == "claude")
+        .unwrap();
+    let mut spec: WorkerSpec = serde_json::from_value(case["spec"].clone()).unwrap();
+    let plain = claude::command(&spec, "", "s", "");
+    spec.compact_tokens = 200_000;
+    let capped = claude::command(&spec, "", "s", "");
+    let at = plain.iter().position(|s| s == "--settings").unwrap() + 1;
+    let mut expected: Value = serde_json::from_str(&plain[at]).unwrap();
+    assert!(expected.get("env").is_none());
+    expected["env"] = json!({claude::COMPACT_ENV: "200000"});
+    assert_eq!(
+        serde_json::from_str::<Value>(&capped[at]).unwrap(),
+        expected
+    );
+    assert_eq!(claude::settings(&spec), expected);
+    for (i, (a, b)) in plain.iter().zip(&capped).enumerate() {
+        assert!(i == at || a == b, "argument {i}");
+    }
+}
+#[test]
+fn a_claude_worker_with_mcp_servers_can_look_its_tools_up() {
+    let corpus: Value = serde_json::from_str(include_str!("corpus/workers.json")).unwrap();
+    let case = corpus["policies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["spec"]["backend"] == "claude")
+        .unwrap();
+    let mut spec: WorkerSpec = serde_json::from_value(case["spec"].clone()).unwrap();
+    spec.mcp_servers.clear();
+    let bare = claude::command(&spec, "", "s", "");
+    assert!(!bare.iter().any(|a| a.contains(claude::SEARCH_TOOL)));
+    spec.mcp_servers = vec![serde_json::from_value(
+        json!({"name":"jira","command":"fridica","args":["jira-mcp"],"env_vars":[],"auto_approve":false}),
+    )
+    .unwrap()];
+    let served = claude::command(&spec, "", "s", "");
+    for flag in ["--tools", "--allowedTools"] {
+        let at = bare.iter().position(|s| s == flag).unwrap() + 1;
+        assert_eq!(served[at], format!("{},ToolSearch", bare[at]), "{flag}");
+    }
+    // A scoped fetch runs without MCP servers, so there is nothing to defer.
+    spec.workspace.policy.fetch_repos = vec!["owner/repo".into()];
+    assert!(!claude::command(&spec, "", "s", "")
+        .iter()
+        .any(|a| a.contains(claude::SEARCH_TOOL)));
+}

@@ -93,6 +93,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
             "egress",
             "launches",
             "detached",
+            "workers",
         ],
         "top level",
     )?;
@@ -150,6 +151,8 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
     super::launches::validate(&launches, limits.job_timeout)?;
     let detached: super::detached::Settings = decode(root.get("detached"))?;
     detached.validate()?;
+    let workers: super::workers::Settings = decode(root.get("workers"))?;
+    workers.validate()?;
     let config = Config {
         owner,
         slack,
@@ -174,6 +177,7 @@ pub fn parse(source: &str, path: &Path, context: &LoadContext) -> Result<Config>
         egress,
         launches,
         detached,
+        workers,
         path,
         fingerprint: format!("{:x}", Sha256::digest(source.as_bytes())),
     };
