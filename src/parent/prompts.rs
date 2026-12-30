@@ -93,6 +93,11 @@ pub fn build(
     if let Some(session) = session.as_object_mut() {
         session.remove("debriefed_turn");
         session.remove("memory");
+        // Sent once, as the top-level `machines` and `workers`.
+        session.remove("machines");
+        if let Some(work) = session.get_mut("work").and_then(|w| w.as_object_mut()) {
+            work.remove("workers");
+        }
     }
     let channel = session
         .as_object_mut()
@@ -158,6 +163,13 @@ pub fn build(
         schema,
         model.clone(),
     ))
+}
+
+/// A built prompt's fixed instructions and its `Data:` message. The data is one
+/// line of JSON, so the last marker is the real one.
+pub fn split(prompt: &str) -> Option<(&str, &str)> {
+    let at = prompt.rfind("\n\nData:\n")?;
+    Some((&prompt[..at], &prompt[at + 2..]))
 }
 
 /// What triage reads of the parent's data. It only decides whether to join, for

@@ -249,12 +249,13 @@ async fn frozen_fake_clis_run_statelessly_with_scrubbed_environment_and_durable_
 const FAKE: &str = r#"#!/usr/bin/env python3
 import json,os,pathlib,sys,time
 args=sys.argv[1:]
-prompt=sys.stdin.read()
+prompt=message=sys.stdin.read()
+if '--append-system-prompt-file' in args: prompt=open(args[args.index('--append-system-prompt-file')+1]).read()+'\n\n'+prompt
 mode=os.environ.get('MODE','ok')
 log=pathlib.Path(os.environ['LLM_LOG'])
 backend='codex' if args[0]=='exec' else 'claude'
 schema=json.load(open(args[args.index('--output-schema')+1])) if backend=='codex' else json.loads(args[args.index('--json-schema')+1])
-with log.open('a') as out: out.write(json.dumps({'args':args,'prompt':prompt,'cwd':os.getcwd(),'mode':oct(pathlib.Path('.').stat().st_mode&0o777),'schema_mode':oct(pathlib.Path('schema.json').stat().st_mode&0o777),'pid':os.getpid(),'slack':os.environ.get('SLACK_USER_TOKEN'),'github':os.environ.get('FRIDICA_GITHUB_TOKEN'),'native_present':'OVERLEAF_NATIVE_SESSION' in os.environ})+'\n')
+with log.open('a') as out: out.write(json.dumps({'args':args,'prompt':prompt,'cwd':os.getcwd(),'mode':oct(pathlib.Path('.').stat().st_mode&0o777),'schema_mode':oct(pathlib.Path('schema.json').stat().st_mode&0o777),'pid':os.getpid(),'message':message,'system_mode':oct(pathlib.Path('instructions.md').stat().st_mode&0o777) if backend=='claude' else None,'slack':os.environ.get('SLACK_USER_TOKEN'),'github':os.environ.get('FRIDICA_GITHUB_TOKEN'),'native_present':'OVERLEAF_NATIVE_SESSION' in os.environ})+'\n')
 if mode=='hang': time.sleep(30)
 if mode.startswith('gate'):
  while not log.with_suffix('.release').exists(): time.sleep(0.01)
@@ -1693,4 +1694,54 @@ async fn triage_reads_the_conversation_and_not_the_threads_work() {
     );
     assert_eq!(triage.as_object().unwrap().len(), 8);
     assert_eq!(decide["workers"][0]["id"], "worker-old");
+}
+
+#[tokio::test]
+async fn claude_reads_its_instructions_as_a_system_prompt_and_codex_in_the_message() {
+    for backend in ["claude", "codex"] {
+        let h = Harness::new(backend, FAKE, "ok", 5.).await;
+        // A message cannot move the boundary: its line breaks are escaped.
+        let mut r = request("decide");
+        r.trigger = json!({"kind":"message","message":{"text":"a\n\nData:\nb"}});
+        h.parent.decide(r).await.unwrap();
+        let logs = std::fs::read_to_string(h.dir.path().join("log")).unwrap();
+        let log: Value = serde_json::from_str(logs.lines().next().unwrap()).unwrap();
+        let message = log["message"].as_str().unwrap();
+        let prompt = log["prompt"].as_str().unwrap();
+        let data = &prompt[prompt.find("Data:\n{").unwrap()..];
+        if backend == "claude" {
+            assert_eq!(message, data);
+            assert_eq!(log["system_mode"], "0o600");
+        } else {
+            assert_eq!(message, prompt);
+            assert!(!log["args"].to_string().contains("system-prompt"));
+        }
+        // The durable record keeps the whole prompt in one place.
+        let recorded = h
+            .scalar("SELECT payload_json FROM replay_events WHERE kind='parent_transport_call'")
+            .await;
+        let recorded: Value = serde_json::from_str(&recorded).unwrap();
+        assert_eq!(recorded["prompt"], prompt);
+        h.clean();
+    }
+}
+
+#[tokio::test]
+async fn a_decision_lists_workers_and_machines_once() {
+    let h = Harness::new("claude", "", "", 5.).await;
+    for call in ["decide", "repair"] {
+        let mut r = request(call);
+        r.session["work"] =
+            json!({"workers":[{"id":"worker-one","status":"idle"}],"busy":{"box":1}});
+        r.session["machines"] = json!([{"name":"machine-one"}]);
+        let prompt = parent::prompts::build(&h.config, &r).unwrap().0;
+        assert_eq!(prompt.matches("worker-one").count(), 1, "{call}");
+        assert_eq!(prompt.matches("machine-one").count(), 1, "{call}");
+        let data: Value =
+            serde_json::from_str(prompt.split("\n\nData:\n").nth(1).unwrap()).unwrap();
+        assert_eq!(data["workers"], r.session["work"]["workers"]);
+        assert_eq!(data["machines"], r.session["machines"]);
+        // The rest of the thread's work stays where it was.
+        assert_eq!(data["session"]["work"], json!({"busy":{"box":1}}));
+    }
 }

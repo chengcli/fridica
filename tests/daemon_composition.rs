@@ -27,6 +27,7 @@ const SESSION: &str = "TTEAM:CROOM:100.1";
 const PARENT: &str = r#"#!/usr/bin/python3
 import json, os, pathlib, sys
 prompt=sys.stdin.read()
+if '--append-system-prompt-file' in sys.argv: prompt=open(sys.argv[sys.argv.index('--append-system-prompt-file')+1]).read()+'\n\n'+prompt
 assert 'SLACK_USER_TOKEN' not in os.environ
 assert 'FRIDICA_GITHUB_TOKEN' not in os.environ
 with pathlib.Path(os.environ['PARENT_LOG']).open('a') as log:
