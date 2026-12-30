@@ -146,6 +146,9 @@ pub fn build(
             data["linked_threads"] = linked;
         }
     }
+    if request.call == "triage" {
+        data = triage_data(&data);
+    }
     Ok((
         format!(
             "{}\n\n{instructions}\n{UNTRUSTED}\n\nData:\n{}",
@@ -155,4 +158,29 @@ pub fn build(
         schema,
         model.clone(),
     ))
+}
+
+/// What triage reads of the parent's data. It only decides whether to join, for
+/// most messages of a thread, so it gets the conversation and what the thread is
+/// about; workers, results and obligations are for the decision that follows.
+fn triage_data(data: &serde_json::Value) -> serde_json::Value {
+    let pick = |from: &serde_json::Value, keys: &[&str]| -> serde_json::Value {
+        keys.iter()
+            .filter_map(|k| Some(((*k).to_owned(), from.get(*k)?.clone())))
+            .collect::<serde_json::Map<_, _>>()
+            .into()
+    };
+    let mut kept = pick(
+        data,
+        &[
+            "now", "owner_id", "profile", "memory", "trigger", "history", "linked",
+        ],
+    );
+    kept["session"] = pick(
+        &data["session"],
+        &[
+            "channel", "root_ts", "status", "turns", "context", "summary",
+        ],
+    );
+    kept
 }

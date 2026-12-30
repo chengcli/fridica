@@ -47,7 +47,9 @@ serves every thread at once.
    inbox rows in order, and `policy.gate()` decides what to do with the message:
    - `ignore` or `observe`;
    - `notice` for a blocked thread;
-   - `triage`, a cheap call that decides whether to join;
+   - `triage`, a cheap call that decides whether to join. It reads the message,
+     recent history, pinned memory and the thread's summary, not its workers,
+     results or obligations;
    - `respond`.
 3. **Parent.** `threads/context.py` builds a bounded `ParentContext` from:
    - the history;
