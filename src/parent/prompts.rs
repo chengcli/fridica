@@ -93,6 +93,11 @@ pub fn build(
     if let Some(session) = session.as_object_mut() {
         session.remove("debriefed_turn");
         session.remove("memory");
+        // Sent once, as the top-level `machines` and `workers`.
+        session.remove("machines");
+        if let Some(work) = session.get_mut("work").and_then(|w| w.as_object_mut()) {
+            work.remove("workers");
+        }
     }
     let channel = session
         .as_object_mut()

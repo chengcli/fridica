@@ -1725,3 +1725,23 @@ async fn claude_reads_its_instructions_as_a_system_prompt_and_codex_in_the_messa
         h.clean();
     }
 }
+
+#[tokio::test]
+async fn a_decision_lists_workers_and_machines_once() {
+    let h = Harness::new("claude", "", "", 5.).await;
+    for call in ["decide", "repair"] {
+        let mut r = request(call);
+        r.session["work"] =
+            json!({"workers":[{"id":"worker-one","status":"idle"}],"busy":{"box":1}});
+        r.session["machines"] = json!([{"name":"machine-one"}]);
+        let prompt = parent::prompts::build(&h.config, &r).unwrap().0;
+        assert_eq!(prompt.matches("worker-one").count(), 1, "{call}");
+        assert_eq!(prompt.matches("machine-one").count(), 1, "{call}");
+        let data: Value =
+            serde_json::from_str(prompt.split("\n\nData:\n").nth(1).unwrap()).unwrap();
+        assert_eq!(data["workers"], r.session["work"]["workers"]);
+        assert_eq!(data["machines"], r.session["machines"]);
+        // The rest of the thread's work stays where it was.
+        assert_eq!(data["session"]["work"], json!({"busy":{"box":1}}));
+    }
+}
