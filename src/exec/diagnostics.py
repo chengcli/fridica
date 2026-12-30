@@ -137,9 +137,9 @@ def signed_in(backend):
 
 def required_flags(request, backend):
     if backend == "claude":
-        required = ["--json-schema", "--setting-sources", "--strict-mcp-config"]
+        required = ["--json-schema", "--setting-sources", "--strict-mcp-config", "--append-system-prompt"]
         required += (["dontAsk"] if request["parent"] else
-                     ["--input-format", "--permission-prompts", "--append-system-prompt", "--session-id"])
+                     ["--input-format", "--permission-prompts", "--session-id"])
         return required
     if request["parent"]:
         return ["--ignore-user-config", "--ignore-rules", "--output-schema", "--ephemeral"]

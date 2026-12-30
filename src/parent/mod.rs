@@ -110,6 +110,8 @@ pub struct CliParent {
     options: Options,
     login: LoginGate,
 }
+/// The parent's instructions, beside `schema.json` in its private directory.
+const SYSTEM_FILE: &str = "instructions.md";
 fn failure(code: &str) -> ParentFailure {
     ParentFailure { code: code.into() }
 }
@@ -172,16 +174,19 @@ impl CliParent {
         let directory = temporary
             .tempdir_in(&self.options.temporary_root)
             .map_err(|_| failure("parent_temporary_directory_failed"))?;
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        options
-            .open(directory.path().join("schema.json"))
-            .and_then(|mut file| file.write_all(schema.to_string().as_bytes()))
+        let write = |name: &str, text: &str| {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            options
+                .open(directory.path().join(name))
+                .and_then(|mut file| file.write_all(text.as_bytes()))
+        };
+        write("schema.json", &schema.to_string())
             .map_err(|_| failure("parent_schema_write_failed"))?;
         let backend = &self.config.parent.backend;
         let executable = if backend == "codex" {
@@ -189,7 +194,7 @@ impl CliParent {
         } else {
             &self.options.claude
         };
-        let argv = cli::command(
+        let mut argv = cli::command(
             backend,
             executable,
             directory.path(),
@@ -197,6 +202,21 @@ impl CliParent {
             &model,
             &self.config.parent.reasoning_effort,
         )?;
+        // Claude Code caches the system prompt apart from the message, so the
+        // instructions, the same on every call, are not paid for each time.
+        let mut input = None;
+        if backend == "claude" {
+            if let Some((instructions, data)) = prompts::split(&prompt) {
+                write(SYSTEM_FILE, instructions)
+                    .map_err(|_| failure("parent_instructions_write_failed"))?;
+                let path = directory.path().join(SYSTEM_FILE);
+                argv.extend([
+                    "--append-system-prompt-file".into(),
+                    path.to_string_lossy().into_owned(),
+                ]);
+                input = Some(data.to_owned());
+            }
+        }
         let timeout = Duration::try_from_secs_f64(self.config.parent.timeout)
             .map_err(|_| failure("parent_invalid_timeout"))?;
         let environment = environment(&self.config, self.options.environment.clone());
@@ -208,7 +228,14 @@ impl CliParent {
             .await
             .map_err(|_| failure("parent_recording_failed"))?;
         let probe = self.login.enter(LOGIN_WAIT).await;
-        let completed = cli::execute(argv, directory.path(), environment, prompt, timeout).await;
+        let completed = cli::execute(
+            argv,
+            directory.path(),
+            environment,
+            input.unwrap_or(prompt),
+            timeout,
+        )
+        .await;
         let contended = completed
             .as_ref()
             .is_ok_and(|output| cli::auth_contended(backend, &output.stdout));

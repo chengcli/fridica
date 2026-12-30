@@ -160,6 +160,13 @@ pub fn build(
     ))
 }
 
+/// A built prompt's fixed instructions and its `Data:` message. The data is one
+/// line of JSON, so the last marker is the real one.
+pub fn split(prompt: &str) -> Option<(&str, &str)> {
+    let at = prompt.rfind("\n\nData:\n")?;
+    Some((&prompt[..at], &prompt[at + 2..]))
+}
+
 /// What triage reads of the parent's data. It only decides whether to join, for
 /// most messages of a thread, so it gets the conversation and what the thread is
 /// about; workers, results and obligations are for the decision that follows.
